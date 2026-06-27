@@ -444,6 +444,8 @@ class RuntimeVaultStore:
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise RuntimeVaultCryptoError("runtime vault decryption failed") from exc
+        if path_value != path or version_value != version:
+            raise RuntimeVaultCryptoError("runtime vault decryption failed")
         if expected_path != path_value:
             raise RuntimeVaultCryptoError("runtime vault decryption failed")
         if (aad.env, aad.service, aad.secret_name, aad.version, aad.key_id) != (

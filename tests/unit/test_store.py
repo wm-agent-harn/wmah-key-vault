@@ -377,3 +377,25 @@ def test_store_detects_metadata_tamper() -> None:
             await store.read_version(RUNTIME_SECRET_PATH, "rv_20260627_v1")
 
     asyncio.run(scenario())
+
+
+def test_store_rejects_replayed_record_under_wrong_version_key() -> None:
+    async def scenario() -> None:
+        redis = FakeRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_20260627_v1",
+            activate=True,
+        )
+        source_key = store.version_key(RUNTIME_SECRET_PATH, "rv_20260627_v1")
+        replay_key = store.version_key(RUNTIME_SECRET_PATH, "rv_20260627_v2")
+        redis.hashes[replay_key] = dict(redis.hashes[source_key])
+        with pytest.raises(RuntimeVaultCryptoError, match="runtime vault decryption failed"):
+            await store.read_version(RUNTIME_SECRET_PATH, "rv_20260627_v2")
+
+    asyncio.run(scenario())
