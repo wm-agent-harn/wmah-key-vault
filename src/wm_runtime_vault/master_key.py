@@ -62,6 +62,12 @@ def load_master_key_from_fd(fd: int) -> bytes:
             f"failed to read runtime vault master key fd {fd}"
         ) from exc
     try:
+        os.set_inheritable(fd, False)
+    except OSError as exc:
+        raise RuntimeVaultMasterKeySourceError(
+            f"failed to seal runtime vault master key fd {fd} before exec"
+        ) from exc
+    try:
         return load_runtime_vault_master_key(data)
     except ValueError as exc:
         raise RuntimeVaultMasterKeySourceError(str(exc)) from exc

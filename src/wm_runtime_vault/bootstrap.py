@@ -10,7 +10,7 @@ from typing import Any, Callable
 import redis.asyncio as redis
 
 from wm_runtime_vault.manifest import RuntimeVaultManifestBinding, RuntimeVaultRunnerError, load_runtime_vault_manifest
-from wm_runtime_vault.master_key import RuntimeVaultMasterKeySourceError, load_master_key
+from wm_runtime_vault.master_key import INHERITED_FDS_ENV, RuntimeVaultMasterKeySourceError, load_master_key
 from wm_runtime_vault.models import RuntimeVaultCryptoError, RuntimeVaultError, RuntimeVaultNotFoundError, RuntimeVaultResolvedSecret
 from wm_runtime_vault.store import RuntimeVaultStore
 
@@ -52,7 +52,7 @@ async def prepare_runtime_vault_command(
     primary_error: BaseException | None = None
     try:
         store = RuntimeVaultStore(redis_client, key_prefix=redis_key_prefix, master_key=master_key)
-        env = dict(os.environ if base_env is None else base_env)
+        env = _child_env(base_env)
         resolved: list[RuntimeVaultResolvedSecret] = []
         injected_env_vars: list[str] = []
         for binding in manifest.bindings:
@@ -147,6 +147,11 @@ async def _resolve_binding(
             raise
         return None
 
+
+def _child_env(base_env: dict[str, str] | None) -> dict[str, str]:
+    env = dict(os.environ if base_env is None else base_env)
+    env.pop(INHERITED_FDS_ENV, None)
+    return env
 
 
 def _log_runner_event(event: str, *, level: int, **extra: object) -> None:

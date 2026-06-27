@@ -66,6 +66,7 @@ def test_load_master_key_supports_fd_and_platform_credential_path(tmp_path: Path
     monkeypatch.setenv(master_key_module.INHERITED_FDS_ENV, str(fd_handle))
     try:
         assert load_master_key(master_key_file=None, master_key_fd=fd_handle) == RAW_MASTER_KEY
+        assert os.get_inheritable(fd_handle) is False
     finally:
         os.close(fd_handle)
 
