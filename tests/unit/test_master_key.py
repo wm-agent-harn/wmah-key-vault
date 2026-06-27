@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from wm_runtime_vault.crypto import load_runtime_vault_master_key
 from wm_runtime_vault import master_key as master_key_module
+from wm_runtime_vault.crypto import decrypt_secret_value, encrypt_secret_value, load_runtime_vault_master_key
 from wm_runtime_vault.master_key import RuntimeVaultMasterKeySourceError, load_master_key
+from wm_runtime_vault.models import RuntimeVaultAad, RuntimeVaultCryptoError, RuntimeVaultEnvelope
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
 
@@ -15,7 +16,35 @@ RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
 def test_load_runtime_vault_master_key_accepts_raw_and_base64url() -> None:
     encoded = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY"
     assert load_runtime_vault_master_key(RAW_MASTER_KEY) == RAW_MASTER_KEY
+    assert load_runtime_vault_master_key(RAW_MASTER_KEY + b"\n") == RAW_MASTER_KEY
     assert load_runtime_vault_master_key(encoded) == RAW_MASTER_KEY
+
+
+def test_decrypt_secret_value_normalizes_malformed_aad() -> None:
+    envelope = encrypt_secret_value(
+        master_key=RAW_MASTER_KEY,
+        value="postgres://user:pass@db/v1",
+        aad=RuntimeVaultAad(
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_20260627_v1",
+            key_id="runtime-vault-primary",
+        ),
+        created_at="2026-06-27T00:00:00+00:00",
+    )
+    malformed = RuntimeVaultEnvelope(
+        schema_version=envelope.schema_version,
+        alg=envelope.alg,
+        key_id=envelope.key_id,
+        nonce=envelope.nonce,
+        ciphertext=envelope.ciphertext,
+        aad={key: value for key, value in envelope.aad.items() if key != "key_id"},
+        created_at=envelope.created_at,
+    )
+
+    with pytest.raises(RuntimeVaultCryptoError, match="runtime vault decryption failed"):
+        decrypt_secret_value(master_key=RAW_MASTER_KEY, envelope=malformed)
 
 
 

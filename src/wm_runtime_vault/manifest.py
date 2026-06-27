@@ -12,8 +12,15 @@ RUNTIME_VAULT_FORBIDDEN_ENV_VARS = frozenset(
         "LAG_ADMIN_TOKEN",
         "LAG_PROVIDER_API_KEY",
         "LAG_SECRET_PEPPER",
+        "PATH",
+        "PYTHONHOME",
+        "PYTHONPATH",
         "WM_RUNTIME_VAULT_INHERITED_FDS",
     }
+)
+RUNTIME_VAULT_FORBIDDEN_ENV_VAR_PREFIXES = (
+    "DYLD_",
+    "LD_",
 )
 
 
@@ -48,7 +55,7 @@ def load_runtime_vault_manifest(path: str) -> RuntimeVaultManifest:
     try:
         data = _load_yaml_data(text)
     except Exception as exc:
-        raise RuntimeVaultRunnerError(f"failed to parse runtime vault manifest {path}") from exc
+        raise RuntimeVaultRunnerError(f"failed to parse runtime vault manifest {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise RuntimeVaultRunnerError("runtime vault manifest must be a mapping")
     source = data.get("env") or data.get("secrets") or data
@@ -64,7 +71,10 @@ def load_runtime_vault_manifest(path: str) -> RuntimeVaultManifest:
 
 
 def is_runtime_vault_forbidden_env_var(env_var: str) -> bool:
-    return env_var.strip().upper() in RUNTIME_VAULT_FORBIDDEN_ENV_VARS
+    normalized = env_var.strip().upper()
+    return normalized in RUNTIME_VAULT_FORBIDDEN_ENV_VARS or normalized.startswith(
+        RUNTIME_VAULT_FORBIDDEN_ENV_VAR_PREFIXES
+    )
 
 
 
@@ -142,7 +152,24 @@ def _load_yaml_data(text: str) -> Any:
         import yaml  # type: ignore
     except ImportError:
         return _parse_simple_yaml_mapping(text)
-    return yaml.safe_load(text)
+
+    class UniqueKeyLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_mapping(loader: UniqueKeyLoader, node: Any, deep: bool = False) -> dict[str, Any]:
+        mapping: dict[str, Any] = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise RuntimeVaultRunnerError(f"duplicate manifest key {key!r}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    UniqueKeyLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        _construct_mapping,
+    )
+    return yaml.load(text, Loader=UniqueKeyLoader)
 
 
 
@@ -169,11 +196,18 @@ def _parse_simple_yaml_mapping(text: str) -> dict[str, Any]:
         value = raw_value.strip()
         if not value:
             child: dict[str, Any] = {}
-            current[key] = child
+            _assign_unique_mapping_key(current, key, child, line_number=line_number)
             stack.append((indent, child))
             continue
-        current[key] = _parse_scalar(value)
+        _assign_unique_mapping_key(current, key, _parse_scalar(value), line_number=line_number)
     return root
+
+
+
+def _assign_unique_mapping_key(mapping: dict[str, Any], key: str, value: Any, *, line_number: int) -> None:
+    if key in mapping:
+        raise RuntimeVaultRunnerError(f"duplicate manifest key {key!r} at line {line_number}")
+    mapping[key] = value
 
 
 

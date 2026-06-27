@@ -76,7 +76,7 @@ class FakeRedis:
         prefixes = self.readable_prefixes if mode == "read" else self.writable_prefixes
         if prefixes is None:
             return
-        if not any(path.startswith(prefix) for prefix in prefixes):
+        if not any(path == prefix or path.startswith(f"{prefix.rstrip('/')}/") for prefix in prefixes):
             raise PermissionError(f"acl denied for {key}")
 
 

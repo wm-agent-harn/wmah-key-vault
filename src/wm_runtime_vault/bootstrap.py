@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from inspect import isawaitable
 from typing import Any, Callable
 
@@ -22,8 +22,8 @@ _RUNNER_LOGGER = logging.getLogger("wm_runtime_vault.audit")
 @dataclass(frozen=True)
 class RuntimeVaultPreparedCommand:
     argv: list[str]
-    env: dict[str, str]
-    resolved: list[RuntimeVaultResolvedSecret]
+    env: dict[str, str] = field(repr=False)
+    resolved: list[RuntimeVaultResolvedSecret] = field(repr=False)
 
 
 async def prepare_runtime_vault_command(
@@ -49,6 +49,7 @@ async def prepare_runtime_vault_command(
         redis_client = redis_factory(redis_url)
     except Exception as exc:
         raise RuntimeVaultRunnerError("failed to initialize runtime vault redis client") from exc
+    primary_error: BaseException | None = None
     try:
         store = RuntimeVaultStore(redis_client, key_prefix=redis_key_prefix, master_key=master_key)
         env = dict(os.environ if base_env is None else base_env)
@@ -74,10 +75,22 @@ async def prepare_runtime_vault_command(
             env[binding.env_var] = secret.value
             resolved.append(secret)
         return RuntimeVaultPreparedCommand(argv=list(argv), env=env, resolved=resolved)
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
-        close_result = redis_client.aclose()
-        if isawaitable(close_result):
-            await close_result
+        try:
+            close_result = redis_client.aclose()
+            if isawaitable(close_result):
+                await close_result
+        except Exception as close_exc:
+            if primary_error is None:
+                raise
+            _log_runner_event(
+                "runtime_vault_runner_close_failure",
+                level=logging.WARNING,
+                runtime_vault_error=str(close_exc),
+            )
 
 
 

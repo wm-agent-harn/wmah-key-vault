@@ -44,6 +44,10 @@ class FakeRedis:
         return set(self.sets.get(key, set()))
 
 
+class FakeRedisWithoutHsetnx(FakeRedis):
+    hsetnx = None
+
+
 
 def test_store_round_trip_requires_activation_for_latest_reads() -> None:
     async def scenario() -> None:
@@ -100,6 +104,24 @@ def test_store_uses_runtime_vault_namespace_and_rejects_version_conflicts() -> N
             await store.write_secret(
                 path=RUNTIME_SECRET_PATH,
                 value="postgres://user:pass@db/v2",
+                env="prod",
+                service="wm-lag",
+                secret_name="DATABASE_URL",
+                version="rv_20260627_v1",
+            )
+
+    asyncio.run(scenario())
+
+
+def test_store_requires_atomic_hsetnx_support() -> None:
+    async def scenario() -> None:
+        redis = FakeRedisWithoutHsetnx()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+
+        with pytest.raises(RuntimeError, match="must support hsetnx"):
+            await store.write_secret(
+                path=RUNTIME_SECRET_PATH,
+                value="postgres://user:pass@db/v1",
                 env="prod",
                 service="wm-lag",
                 secret_name="DATABASE_URL",

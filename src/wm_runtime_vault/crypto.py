@@ -20,6 +20,8 @@ def load_runtime_vault_master_key(raw_value: bytes | str) -> bytes:
         if len(raw_value) == 32:
             return raw_value
         candidate = raw_value.strip()
+        if len(candidate) == 32:
+            return candidate
     else:
         raw_bytes = raw_value.encode("utf-8")
         candidate = raw_bytes.strip()
@@ -64,10 +66,10 @@ def decrypt_secret_value(*, master_key: bytes, envelope: RuntimeVaultEnvelope) -
         raise RuntimeVaultCryptoError("runtime vault decryption failed")
     if envelope.alg != RUNTIME_VAULT_ALGORITHM:
         raise RuntimeVaultCryptoError("runtime vault decryption failed")
-    aad = RuntimeVaultAad.from_dict(envelope.aad)
-    if aad.key_id != envelope.key_id:
-        raise RuntimeVaultCryptoError("runtime vault decryption failed")
     try:
+        aad = RuntimeVaultAad.from_dict(envelope.aad)
+        if aad.key_id != envelope.key_id:
+            raise RuntimeVaultCryptoError("runtime vault decryption failed")
         plaintext = AESGCM(validate_runtime_vault_master_key(master_key)).decrypt(
             urlsafe_b64decode(envelope.nonce),
             urlsafe_b64decode(envelope.ciphertext),

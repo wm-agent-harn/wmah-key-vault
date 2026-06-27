@@ -279,7 +279,7 @@ class RuntimeVaultStore:
         if callable(hsetnx):
             claimed = await hsetnx(version_key, "_claim", "1")
             return bool(claimed)
-        return not await self._redis.exists(version_key)
+        raise RuntimeError("runtime vault redis client must support hsetnx for atomic version claims")
 
     async def _get_secret_version(self, path: str, version: str) -> RuntimeVaultSecretVersion | None:
         data = await self._redis.hgetall(self.version_key(path, version))

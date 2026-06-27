@@ -44,7 +44,7 @@ def test_decrypt_failure_logging_does_not_leak_plaintext(caplog) -> None:
 
 
 def test_runner_resolution_logging_does_not_leak_plaintext(caplog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    caplog.set_level(logging.ERROR, logger="wm_runtime_vault.audit")
+    caplog.set_level(logging.WARNING, logger="wm_runtime_vault.audit")
 
     async def scenario() -> None:
         state = SharedRedisState()
@@ -56,12 +56,12 @@ def test_runner_resolution_logging_does_not_leak_plaintext(caplog, tmp_path: Pat
             service="wm-lag",
             secret_name="DATABASE_URL",
             version="rv_log_v2",
-            activate=False,
+            activate=True,
         )
         manifest = tmp_path / "runtime-vault.yaml"
         manifest.write_text("DATABASE_URL:\n  path: prod/wm-lag/DATABASE_URL\n", encoding="utf-8")
-        monkeypatch.setattr("wm_runtime_vault.bootstrap.load_master_key", lambda **_kwargs: RAW_MASTER_KEY)
-        with pytest.raises(RuntimeVaultRunnerError, match="runtime vault secret not found"):
+        monkeypatch.setattr("wm_runtime_vault.bootstrap.load_master_key", lambda **_kwargs: OTHER_MASTER_KEY)
+        with pytest.raises(RuntimeVaultRunnerError, match="runtime vault decryption failed"):
             await prepare_runtime_vault_command(
                 redis_url="redis://example/0",
                 redis_key_prefix="lag",
@@ -72,5 +72,6 @@ def test_runner_resolution_logging_does_not_leak_plaintext(caplog, tmp_path: Pat
             )
 
     asyncio.run(scenario())
+    assert "runtime_vault_decrypt_failure" in caplog.text
     assert "runtime_vault_runner_resolution_failure" in caplog.text
     assert SECRET_VALUE not in caplog.text

@@ -117,6 +117,12 @@ OPTIONAL_MISSING:
         assert prepared.env["PINNED_DATABASE_URL"] == "postgres://user:pass@db/v2"
         assert prepared.env["FLAG"] == "enabled"
         assert "OPTIONAL_MISSING" not in prepared.env
+        prepared_repr = repr(prepared)
+        assert "env=" not in prepared_repr
+        assert "resolved=" not in prepared_repr
+        assert "postgres://user:pass@db/v1" not in prepared_repr
+        assert "postgres://user:pass@db/v2" not in prepared_repr
+        assert "enabled" not in prepared_repr
 
     asyncio.run(scenario())
 

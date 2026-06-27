@@ -4,7 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from wm_runtime_vault.manifest import RuntimeVaultRunnerError, load_runtime_vault_manifest
+from wm_runtime_vault.manifest import (
+    RuntimeVaultRunnerError,
+    _parse_simple_yaml_mapping,
+    load_runtime_vault_manifest,
+)
 
 
 def test_load_runtime_vault_manifest_parses_required_optional_and_active_only_versions(tmp_path: Path) -> None:
@@ -35,7 +39,6 @@ LATEST_ALIAS:
     ]
 
 
-
 def test_load_runtime_vault_manifest_rejects_duplicate_flags_and_forbidden_env_vars(tmp_path: Path) -> None:
     bad_flags = tmp_path / "bad-flags.yaml"
     bad_flags.write_text(
@@ -50,13 +53,36 @@ BAD_BINDING:
     with pytest.raises(RuntimeVaultRunnerError, match="cannot set both required and optional"):
         load_runtime_vault_manifest(str(bad_flags))
 
-    forbidden = tmp_path / "forbidden.yaml"
-    forbidden.write_text(
-        """
-LAG_PROVIDER_API_KEY:
+    for env_var in ("LAG_PROVIDER_API_KEY", "PATH", "DYLD_LIBRARY_PATH"):
+        forbidden = tmp_path / f"forbidden-{env_var}.yaml"
+        forbidden.write_text(
+            f"""
+{env_var}:
   path: prod/wm-lag/DATABASE_URL
+""".strip(),
+            encoding="utf-8",
+        )
+        with pytest.raises(RuntimeVaultRunnerError, match="bootstrap-protected env var"):
+            load_runtime_vault_manifest(str(forbidden))
+
+
+def test_load_runtime_vault_manifest_rejects_duplicate_keys_in_yaml_and_fallback_parser(tmp_path: Path) -> None:
+    duplicate_binding = tmp_path / "duplicate-binding.yaml"
+    duplicate_binding.write_text(
+        """
+DATABASE_URL: prod/wm-lag/DATABASE_URL
+DATABASE_URL: prod/wm-lag/OTHER_DATABASE_URL
 """.strip(),
         encoding="utf-8",
     )
-    with pytest.raises(RuntimeVaultRunnerError, match="gateway-only or bootstrap-protected env var"):
-        load_runtime_vault_manifest(str(forbidden))
+    with pytest.raises(RuntimeVaultRunnerError, match="duplicate manifest key 'DATABASE_URL'"):
+        load_runtime_vault_manifest(str(duplicate_binding))
+
+    with pytest.raises(RuntimeVaultRunnerError, match="duplicate manifest key 'path'"):
+        _parse_simple_yaml_mapping(
+            """
+DATABASE_URL:
+  path: prod/wm-lag/DATABASE_URL
+  path: prod/wm-lag/OTHER_DATABASE_URL
+""".strip()
+        )

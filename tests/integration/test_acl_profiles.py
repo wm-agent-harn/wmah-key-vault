@@ -16,6 +16,8 @@ RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
     ("allowed_prefixes", "manifest_path", "should_pass"),
     [
         (("prod/wm-lag/",), "prod/wm-lag/DATABASE_URL", True),
+        (("prod/wm-lag",), "prod/wm-lag/DATABASE_URL", True),
+        (("prod/wm-lag",), "prod/wm-lag-admin/DATABASE_URL", False),
         (("prod/wm-batch/",), "prod/wm-batch/BATCH_TOKEN", True),
         (("prod/wm-batch/",), "prod/wm-lag/DATABASE_URL", False),
     ],
