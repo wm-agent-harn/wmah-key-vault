@@ -430,31 +430,38 @@ class RuntimeVaultStore:
         try:
             envelope = RuntimeVaultEnvelope.from_dict(json.loads(data["envelope"]))
             aad = RuntimeVaultAad.from_dict(envelope.aad)
+            path_value = data["path"]
+            version_value = data["version"]
+            key_id_value = data["key_id"]
+            created_at_value = data["created_at"]
+            env_value = data["env"]
+            service_value = data["service"]
+            secret_name_value = data["secret_name"]
+            expected_path = build_runtime_vault_path(
+                env=env_value,
+                service=service_value,
+                secret_name=secret_name_value,
+            )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise RuntimeVaultCryptoError("runtime vault decryption failed") from exc
-        expected_path = build_runtime_vault_path(
-            env=data["env"],
-            service=data["service"],
-            secret_name=data["secret_name"],
-        )
-        if expected_path != data["path"]:
+        if expected_path != path_value:
             raise RuntimeVaultCryptoError("runtime vault decryption failed")
         if (aad.env, aad.service, aad.secret_name, aad.version, aad.key_id) != (
-            data["env"],
-            data["service"],
-            data["secret_name"],
-            data["version"],
-            data["key_id"],
+            env_value,
+            service_value,
+            secret_name_value,
+            version_value,
+            key_id_value,
         ):
             raise RuntimeVaultCryptoError("runtime vault decryption failed")
         return RuntimeVaultSecretVersion(
-            path=data["path"],
-            version=data["version"],
-            key_id=data["key_id"],
-            created_at=data["created_at"],
-            env=data["env"],
-            service=data["service"],
-            secret_name=data["secret_name"],
+            path=path_value,
+            version=version_value,
+            key_id=key_id_value,
+            created_at=created_at_value,
+            env=env_value,
+            service=service_value,
+            secret_name=secret_name_value,
             activated_at=data.get("activated_at") or None,
             activated_by=data.get("activated_by") or None,
             envelope=envelope,

@@ -67,6 +67,32 @@ def test_record_integrity_failure_logging_does_not_leak_plaintext(caplog) -> Non
     assert SECRET_VALUE not in caplog.text
 
 
+def test_malformed_record_metadata_logging_does_not_leak_plaintext(caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="wm_runtime_vault.audit")
+
+    async def scenario() -> None:
+        state = SharedRedisState()
+        redis = FakeRedis(state)
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=PATH,
+            value=SECRET_VALUE,
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_log_metadata_v1",
+            activate=True,
+        )
+        version_key = store.version_key(PATH, "rv_log_metadata_v1")
+        del state.hashes[version_key]["env"]
+        with pytest.raises(RuntimeVaultCryptoError, match="runtime vault decryption failed"):
+            await store.read_version(PATH, "rv_log_metadata_v1")
+
+    asyncio.run(scenario())
+    assert "runtime_vault_decrypt_failure" in caplog.text
+    assert SECRET_VALUE not in caplog.text
+
+
 
 def test_runner_resolution_logging_does_not_leak_plaintext(caplog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     caplog.set_level(logging.WARNING, logger="wm_runtime_vault.audit")
