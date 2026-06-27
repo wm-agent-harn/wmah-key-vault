@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+class RuntimeVaultError(Exception):
+    """Base runtime-vault error."""
+
+
+class RuntimeVaultCryptoError(RuntimeVaultError):
+    """Raised when encrypted runtime-vault data cannot be trusted or decrypted."""
+
+
+class RuntimeVaultNotFoundError(RuntimeVaultError):
+    def __init__(self, path: str, version: str | None = None) -> None:
+        self.path = path
+        self.version = version
+        target = f"{path}@{version}" if version is not None else path
+        super().__init__(f"runtime vault secret not found: {target}")
+
+
+class RuntimeVaultVersionConflictError(RuntimeVaultError):
+    def __init__(self, path: str, version: str) -> None:
+        self.path = path
+        self.version = version
+        super().__init__(f"runtime vault version already exists: {path}@{version}")
+
+
+@dataclass(frozen=True)
+class RuntimeVaultAad:
+    env: str
+    service: str
+    secret_name: str
+    version: str
+    key_id: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "env": self.env,
+            "service": self.service,
+            "secret_name": self.secret_name,
+            "version": self.version,
+            "key_id": self.key_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, str]) -> "RuntimeVaultAad":
+        required = ("env", "service", "secret_name", "version", "key_id")
+        missing = [field for field in required if not data.get(field)]
+        if missing:
+            raise ValueError(f"runtime vault aad missing fields: {', '.join(missing)}")
+        return cls(
+            env=str(data["env"]),
+            service=str(data["service"]),
+            secret_name=str(data["secret_name"]),
+            version=str(data["version"]),
+            key_id=str(data["key_id"]),
+        )
+
+
+@dataclass(frozen=True)
+class RuntimeVaultEnvelope:
+    schema_version: int
+    alg: str
+    key_id: str
+    nonce: str
+    ciphertext: str
+    aad: dict[str, str]
+    created_at: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "alg": self.alg,
+            "key_id": self.key_id,
+            "nonce": self.nonce,
+            "ciphertext": self.ciphertext,
+            "aad": self.aad,
+            "created_at": self.created_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "RuntimeVaultEnvelope":
+        aad = data.get("aad")
+        if not isinstance(aad, dict):
+            raise ValueError("runtime vault envelope aad must be an object")
+        normalized_aad = {str(key): str(value) for key, value in aad.items()}
+        RuntimeVaultAad.from_dict(normalized_aad)
+        return cls(
+            schema_version=int(data["schema_version"]),
+            alg=str(data["alg"]),
+            key_id=str(data["key_id"]),
+            nonce=str(data["nonce"]),
+            ciphertext=str(data["ciphertext"]),
+            aad=normalized_aad,
+            created_at=str(data["created_at"]),
+        )
+
+
+@dataclass(frozen=True)
+class RuntimeVaultSecretVersion:
+    path: str
+    version: str
+    key_id: str
+    created_at: str
+    env: str
+    service: str
+    secret_name: str
+    activated_at: str | None
+    activated_by: str | None
+    envelope: RuntimeVaultEnvelope
+
+    def metadata(self, *, active_version: str | None) -> "RuntimeVaultSecretMetadata":
+        return RuntimeVaultSecretMetadata(
+            path=self.path,
+            version=self.version,
+            key_id=self.key_id,
+            created_at=self.created_at,
+            activated_at=self.activated_at,
+            activated_by=self.activated_by,
+            env=self.env,
+            service=self.service,
+            secret_name=self.secret_name,
+            is_active=self.version == active_version,
+        )
+
+
+@dataclass(frozen=True)
+class RuntimeVaultSecretMetadata:
+    path: str
+    version: str
+    key_id: str
+    created_at: str
+    activated_at: str | None
+    activated_by: str | None
+    env: str
+    service: str
+    secret_name: str
+    is_active: bool
+
+
+@dataclass(frozen=True)
+class RuntimeVaultResolvedSecret:
+    path: str
+    version: str
+    value: str
+    key_id: str
+    created_at: str
+    activated_at: str | None
+    activated_by: str | None
+    env: str
+    service: str
+    secret_name: str
+    is_active: bool
+
+
+@dataclass(frozen=True)
+class RuntimeVaultActivation:
+    path: str
+    version: str
+    activated_at: str
+    activated_by: str | None
+    env: str
+    service: str
+    secret_name: str

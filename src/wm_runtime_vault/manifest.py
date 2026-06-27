@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from wm_runtime_vault.store import LATEST_VERSION, canonical_runtime_vault_path, canonical_specific_version
+
+RUNTIME_VAULT_FORBIDDEN_ENV_VARS = frozenset(
+    {
+        "LAG_ADMIN_TOKEN",
+        "LAG_PROVIDER_API_KEY",
+        "LAG_SECRET_PEPPER",
+        "WM_RUNTIME_VAULT_INHERITED_FDS",
+    }
+)
+
+
+class RuntimeVaultRunnerError(Exception):
+    """Raised when manifest/bootstrap preparation fails."""
+
+
+@dataclass(frozen=True)
+class RuntimeVaultManifestBinding:
+    env_var: str
+    path: str
+    required: bool
+    version: str | None
+
+    @property
+    def uses_active(self) -> bool:
+        return self.version is None
+
+
+@dataclass(frozen=True)
+class RuntimeVaultManifest:
+    bindings: list[RuntimeVaultManifestBinding]
+
+
+
+def load_runtime_vault_manifest(path: str) -> RuntimeVaultManifest:
+    manifest_path = Path(path)
+    try:
+        text = manifest_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeVaultRunnerError(f"failed to read runtime vault manifest {path}") from exc
+    try:
+        data = _load_yaml_data(text)
+    except Exception as exc:
+        raise RuntimeVaultRunnerError(f"failed to parse runtime vault manifest {path}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeVaultRunnerError("runtime vault manifest must be a mapping")
+    source = data.get("env") or data.get("secrets") or data
+    if not isinstance(source, dict):
+        raise RuntimeVaultRunnerError("runtime vault manifest env section must be a mapping")
+    bindings: list[RuntimeVaultManifestBinding] = []
+    for env_var, raw_binding in source.items():
+        bindings.append(_parse_binding(str(env_var), raw_binding))
+    if not bindings:
+        raise RuntimeVaultRunnerError("runtime vault manifest must define at least one binding")
+    return RuntimeVaultManifest(bindings=bindings)
+
+
+
+def is_runtime_vault_forbidden_env_var(env_var: str) -> bool:
+    return env_var.strip().upper() in RUNTIME_VAULT_FORBIDDEN_ENV_VARS
+
+
+
+def _parse_binding(env_var: str, raw_binding: Any) -> RuntimeVaultManifestBinding:
+    normalized_env_var = _validate_env_var_target(env_var)
+    if isinstance(raw_binding, str):
+        return RuntimeVaultManifestBinding(
+            env_var=normalized_env_var,
+            path=canonical_runtime_vault_path(raw_binding),
+            required=True,
+            version=None,
+        )
+    if not isinstance(raw_binding, dict):
+        raise RuntimeVaultRunnerError(f"manifest binding for {normalized_env_var} must be a string or mapping")
+    raw_path = raw_binding.get("path") or raw_binding.get("runtime_vault_path")
+    if not isinstance(raw_path, str):
+        raise RuntimeVaultRunnerError(f"manifest binding for {normalized_env_var} requires a string path")
+    required = _resolve_required_flag(normalized_env_var, raw_binding)
+    raw_version = raw_binding.get("version")
+    if raw_version is None:
+        raw_version = raw_binding.get("selector")
+    if raw_version is None or str(raw_version).strip() == "" or str(raw_version).strip() == LATEST_VERSION:
+        version = None
+    else:
+        version = canonical_specific_version(str(raw_version))
+    return RuntimeVaultManifestBinding(
+        env_var=normalized_env_var,
+        path=canonical_runtime_vault_path(raw_path),
+        required=required,
+        version=version,
+    )
+
+
+
+def _validate_env_var_target(env_var: str) -> str:
+    normalized = env_var.strip()
+    if not normalized or normalized != env_var:
+        raise RuntimeVaultRunnerError(f"invalid env var binding name: {env_var!r}")
+    if is_runtime_vault_forbidden_env_var(normalized):
+        raise RuntimeVaultRunnerError(
+            f"manifest binding for {env_var} targets a gateway-only or bootstrap-protected env var"
+        )
+    return normalized
+
+
+
+def _resolve_required_flag(env_var: str, raw_binding: dict[str, Any]) -> bool:
+    required_value = raw_binding.get("required")
+    optional_value = raw_binding.get("optional")
+    if required_value is not None and optional_value is not None:
+        raise RuntimeVaultRunnerError(f"manifest binding for {env_var} cannot set both required and optional")
+    if required_value is not None:
+        return _parse_bool(required_value, field_name=f"{env_var}.required")
+    if optional_value is not None:
+        return not _parse_bool(optional_value, field_name=f"{env_var}.optional")
+    return True
+
+
+
+def _parse_bool(value: Any, *, field_name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "yes", "on", "1"}:
+            return True
+        if lowered in {"false", "no", "off", "0"}:
+            return False
+    raise RuntimeVaultRunnerError(f"manifest field {field_name} must be boolean")
+
+
+
+def _load_yaml_data(text: str) -> Any:
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        return _parse_simple_yaml_mapping(text)
+    return yaml.safe_load(text)
+
+
+
+def _parse_simple_yaml_mapping(text: str) -> dict[str, Any]:
+    root: dict[str, Any] = {}
+    stack: list[tuple[int, dict[str, Any]]] = [(-1, root)]
+    for line_number, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "\t" in raw_line:
+            raise RuntimeVaultRunnerError(f"tabs are not supported in manifest line {line_number}")
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        while len(stack) > 1 and indent <= stack[-1][0]:
+            stack.pop()
+        if ":" not in stripped:
+            raise RuntimeVaultRunnerError(f"invalid manifest line {line_number}: {stripped}")
+        key, raw_value = stripped.split(":", 1)
+        key = key.strip()
+        if not key:
+            raise RuntimeVaultRunnerError(f"missing key in manifest line {line_number}")
+        current = stack[-1][1]
+        value = raw_value.strip()
+        if not value:
+            child: dict[str, Any] = {}
+            current[key] = child
+            stack.append((indent, child))
+            continue
+        current[key] = _parse_scalar(value)
+    return root
+
+
+
+def _parse_scalar(value: str) -> Any:
+    if value.startswith(("'", '"')) and value.endswith(("'", '"')) and len(value) >= 2:
+        return value[1:-1]
+    lowered = value.lower()
+    if lowered in {"true", "yes", "on"}:
+        return True
+    if lowered in {"false", "no", "off"}:
+        return False
+    if lowered in {"null", "none", "~"}:
+        return None
+    if value.startswith("{") or value.startswith("["):
+        return json.loads(value)
+    return value

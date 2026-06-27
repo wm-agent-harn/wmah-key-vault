@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+import argparse
+
+import pytest
+
+from wm_runtime_vault import cli_run
+
+
+
+def test_cli_run_parser_exposes_manifest_and_command_surface() -> None:
+    parser = cli_run.build_parser()
+    assert parser.prog == "wm-secret-run"
+    help_text = parser.format_help()
+    assert "write" not in help_text
+    assert "activate" not in help_text
+    assert "inspect" not in help_text
+
+
+
+def test_cli_run_requires_target_command() -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        cli_run.main([
+            "--redis-url",
+            "redis://example/0",
+            "--redis-key-prefix",
+            "lag",
+            "--manifest",
+            "runtime-vault.yaml",
+            "--master-key-fd",
+            "3",
+        ])
+    assert "target command is required" in str(excinfo.value)
+
+
+
+def test_cli_run_forwards_to_runtime_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, object] = {}
+
+    def fake_run_runtime_vault_command(**kwargs):
+        calls.update(kwargs)
+
+    monkeypatch.setattr(cli_run, "run_runtime_vault_command", fake_run_runtime_vault_command)
+
+    exit_code = cli_run.main([
+        "--redis-url",
+        "redis://example/0",
+        "--redis-key-prefix",
+        "lag",
+        "--manifest",
+        "runtime-vault.yaml",
+        "--master-key-fd",
+        "3",
+        "--",
+        "python3",
+        "-c",
+        "print('ok')",
+    ])
+    assert exit_code == 0
+    assert calls == {
+        "redis_url": "redis://example/0",
+        "redis_key_prefix": "lag",
+        "manifest_path": "runtime-vault.yaml",
+        "argv": ["python3", "-c", "print('ok')"],
+        "master_key_file": None,
+        "master_key_fd": 3,
+    }
