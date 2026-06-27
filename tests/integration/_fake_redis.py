@@ -52,6 +52,32 @@ class FakeRedis:
         await self._check("read", key)
         return set(self.state.sets.get(key, set()))
 
+    async def srem(self, key: str, *values: str) -> int:
+        await self._check("write", key)
+        bucket = self.state.sets.get(key)
+        if bucket is None:
+            return 0
+        removed = 0
+        for value in values:
+            if value in bucket:
+                bucket.remove(value)
+                removed += 1
+        if not bucket:
+            self.state.sets.pop(key, None)
+        return removed
+
+    async def delete(self, *keys: str) -> int:
+        removed = 0
+        for key in keys:
+            await self._check("write", key)
+            if key in self.state.hashes:
+                self.state.hashes.pop(key, None)
+                removed += 1
+            if key in self.state.sets:
+                self.state.sets.pop(key, None)
+                removed += 1
+        return removed
+
     async def hsetnx(self, key: str, field: str, value: str) -> int:
         await self._check("write", key)
         bucket = self.state.hashes[key]

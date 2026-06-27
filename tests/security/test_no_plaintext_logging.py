@@ -75,3 +75,95 @@ def test_runner_resolution_logging_does_not_leak_plaintext(caplog, tmp_path: Pat
     assert "runtime_vault_decrypt_failure" in caplog.text
     assert "runtime_vault_runner_resolution_failure" in caplog.text
     assert SECRET_VALUE not in caplog.text
+
+
+def test_success_logging_emits_audit_events_without_leaking_plaintext(
+    caplog,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caplog.set_level(logging.INFO, logger="wm_runtime_vault.audit")
+
+    async def scenario() -> None:
+        state = SharedRedisState()
+        store = RuntimeVaultStore(FakeRedis(state), key_prefix="lag", master_key=RAW_MASTER_KEY)
+        metadata = await store.write_secret(
+            path=PATH,
+            value=SECRET_VALUE,
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_log_success_v1",
+            activate=False,
+            actor="writer",
+        )
+        activation = await store.activate_secret(PATH, metadata.version, actor="operator")
+        manifest = tmp_path / "runtime-vault.yaml"
+        manifest.write_text("DATABASE_URL:\n  path: prod/wm-lag/DATABASE_URL\n", encoding="utf-8")
+        monkeypatch.setattr("wm_runtime_vault.bootstrap.load_master_key", lambda **_kwargs: RAW_MASTER_KEY)
+        prepared = await prepare_runtime_vault_command(
+            redis_url="redis://example/0",
+            redis_key_prefix="lag",
+            manifest_path=str(manifest),
+            argv=["python3", "-c", "print('ok')"],
+            master_key_fd=3,
+            redis_client_factory=lambda _url: FakeRedis(state),
+            base_env={},
+        )
+        assert activation.version == metadata.version
+        assert prepared.env["DATABASE_URL"] == SECRET_VALUE
+
+    asyncio.run(scenario())
+
+    events = [record.msg for record in caplog.records]
+    assert "runtime_vault_secret_write" in events
+    assert "runtime_vault_secret_activate" in events
+    assert "runtime_vault_runner_inject_success" in events
+
+    write_record = next(record for record in caplog.records if record.msg == "runtime_vault_secret_write")
+    assert write_record.runtime_vault_path == PATH
+    assert write_record.runtime_vault_version == "rv_log_success_v1"
+    assert write_record.runtime_vault_actor == "writer"
+    assert write_record.runtime_vault_activated is False
+
+    activate_record = next(record for record in caplog.records if record.msg == "runtime_vault_secret_activate")
+    assert activate_record.runtime_vault_path == PATH
+    assert activate_record.runtime_vault_version == "rv_log_success_v1"
+    assert activate_record.runtime_vault_actor == "operator"
+
+    inject_record = next(record for record in caplog.records if record.msg == "runtime_vault_runner_inject_success")
+    assert inject_record.runtime_vault_command == "python3"
+    assert inject_record.runtime_vault_secret_count == 1
+    assert inject_record.runtime_vault_env_vars == ("DATABASE_URL",)
+    assert SECRET_VALUE not in caplog.text
+
+
+def test_inline_activation_logging_emits_activate_event_without_leaking_plaintext(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="wm_runtime_vault.audit")
+
+    async def scenario() -> None:
+        state = SharedRedisState()
+        store = RuntimeVaultStore(FakeRedis(state), key_prefix="lag", master_key=RAW_MASTER_KEY)
+        metadata = await store.write_secret(
+            path=PATH,
+            value=SECRET_VALUE,
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_log_inline_activate_v1",
+            activate=True,
+            actor="writer",
+        )
+        assert metadata.is_active is True
+
+    asyncio.run(scenario())
+
+    events = [record.msg for record in caplog.records]
+    assert "runtime_vault_secret_write" in events
+    assert "runtime_vault_secret_activate" in events
+
+    activate_record = next(record for record in caplog.records if record.msg == "runtime_vault_secret_activate")
+    assert activate_record.runtime_vault_path == PATH
+    assert activate_record.runtime_vault_version == "rv_log_inline_activate_v1"
+    assert activate_record.runtime_vault_actor == "writer"
+    assert SECRET_VALUE not in caplog.text

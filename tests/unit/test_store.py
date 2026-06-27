@@ -43,11 +43,47 @@ class FakeRedis:
     async def smembers(self, key: str) -> set[str]:
         return set(self.sets.get(key, set()))
 
+    async def srem(self, key: str, *values: str) -> int:
+        bucket = self.sets.get(key)
+        if bucket is None:
+            return 0
+        removed = 0
+        for value in values:
+            if value in bucket:
+                bucket.remove(value)
+                removed += 1
+        if not bucket:
+            self.sets.pop(key, None)
+        return removed
+
+    async def delete(self, *keys: str) -> int:
+        removed = 0
+        for key in keys:
+            if key in self.hashes:
+                self.hashes.pop(key, None)
+                removed += 1
+            if key in self.sets:
+                self.sets.pop(key, None)
+                removed += 1
+        return removed
+
+
 
 class FakeRedisWithoutHsetnx(FakeRedis):
     hsetnx = None
 
 
+
+class FailOnceOnPathMetaWriteRedis(FakeRedis):
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+
+    async def hset(self, key: str, mapping: dict[str, str]) -> int:
+        if not self.failed and key.endswith(":meta"):
+            self.failed = True
+            raise RuntimeError("simulated path meta write failure")
+        return await super().hset(key, mapping)
 
 def test_store_round_trip_requires_activation_for_latest_reads() -> None:
     async def scenario() -> None:
@@ -109,6 +145,44 @@ def test_store_uses_runtime_vault_namespace_and_rejects_version_conflicts() -> N
                 secret_name="DATABASE_URL",
                 version="rv_20260627_v1",
             )
+
+    asyncio.run(scenario())
+
+
+def test_store_cleans_up_failed_partial_writes_and_allows_retry() -> None:
+    async def scenario() -> None:
+        redis = FailOnceOnPathMetaWriteRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+
+        with pytest.raises(RuntimeError, match="simulated path meta write failure"):
+            await store.write_secret(
+                path=RUNTIME_SECRET_PATH,
+                value="postgres://user:pass@db/v1",
+                env="prod",
+                service="wm-lag",
+                secret_name="DATABASE_URL",
+                version="rv_partial_cleanup_v1",
+            )
+
+        version_key = store.version_key(RUNTIME_SECRET_PATH, "rv_partial_cleanup_v1")
+        assert version_key not in redis.hashes
+        assert "rv_partial_cleanup_v1" not in await redis.smembers(store.path_versions_key(RUNTIME_SECRET_PATH))
+
+        secret = await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_partial_cleanup_v1",
+        )
+        assert secret.version == "rv_partial_cleanup_v1"
+        versions = await store.list_secret_versions(
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+        )
+        assert [item.version for item in versions] == ["rv_partial_cleanup_v1"]
 
     asyncio.run(scenario())
 

@@ -54,6 +54,7 @@ async def prepare_runtime_vault_command(
         store = RuntimeVaultStore(redis_client, key_prefix=redis_key_prefix, master_key=master_key)
         env = dict(os.environ if base_env is None else base_env)
         resolved: list[RuntimeVaultResolvedSecret] = []
+        injected_env_vars: list[str] = []
         for binding in manifest.bindings:
             try:
                 secret = await _resolve_binding(store, binding)
@@ -74,6 +75,14 @@ async def prepare_runtime_vault_command(
                 continue
             env[binding.env_var] = secret.value
             resolved.append(secret)
+            injected_env_vars.append(binding.env_var)
+        _log_runner_event(
+            "runtime_vault_runner_inject_success",
+            level=logging.INFO,
+            runtime_vault_command=argv[0],
+            runtime_vault_secret_count=len(resolved),
+            runtime_vault_env_vars=tuple(injected_env_vars),
+        )
         return RuntimeVaultPreparedCommand(argv=list(argv), env=env, resolved=resolved)
     except BaseException as exc:
         primary_error = exc

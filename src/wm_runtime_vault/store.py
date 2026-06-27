@@ -28,6 +28,17 @@ from wm_runtime_vault.models import (
 _AUDIT_LOGGER = logging.getLogger("wm_runtime_vault.audit")
 
 
+def _log_audit_event(event: str, *, level: int, **extra: object) -> None:
+    _AUDIT_LOGGER.log(
+        level,
+        event,
+        extra={
+            "runtime_vault_event": event,
+            **extra,
+        },
+    )
+
+
 class RuntimeVaultStore:
     def __init__(self, redis: Any, *, key_prefix: str, master_key: bytes) -> None:
         self._redis = redis
@@ -83,50 +94,93 @@ class RuntimeVaultStore:
             key_id=canonical_runtime_vault_field(key_id, field_name="key_id"),
         )
         version_key = self.version_key(canonical_path, resolved_version)
+        path_key = self.path_key(canonical_path)
+        path_versions_key = self.path_versions_key(canonical_path)
+        activation_key = self.activation_key(canonical_path)
+        previous_path_metadata = await self._redis.hgetall(path_key)
+        previous_activation = await self._redis.hgetall(activation_key) if activate else None
+        path_was_known = bool(previous_path_metadata) or canonical_path in await self._redis.smembers(self.all_paths_key)
         if not await self._claim_version_key(version_key):
             raise RuntimeVaultVersionConflictError(canonical_path, resolved_version)
-        created_at = utc_now_iso()
-        envelope = encrypt_secret_value(
-            master_key=self._master_key,
-            value=value,
-            aad=aad,
-            created_at=created_at,
-        )
-        version_record = RuntimeVaultSecretVersion(
-            path=canonical_path,
-            version=resolved_version,
-            key_id=aad.key_id,
-            created_at=created_at,
-            env=aad.env,
-            service=aad.service,
-            secret_name=aad.secret_name,
-            activated_at=created_at if activate else None,
-            activated_by=actor if activate else None,
-            envelope=envelope,
-        )
-        await self._redis.hset(
-            self.path_key(canonical_path),
-            mapping={
-                "path": canonical_path,
-                "env": aad.env,
-                "service": aad.service,
-                "secret_name": aad.secret_name,
-                "created_at": created_at,
-                "updated_at": created_at,
-            },
-        )
-        await self._redis.sadd(self.all_paths_key, canonical_path)
-        await self._redis.sadd(self.path_versions_key(canonical_path), resolved_version)
-        await self._redis.hset(version_key, mapping=self._record_mapping(version_record))
-        if activate:
-            await self._write_activation(
-                canonical_path,
+        try:
+            created_at = utc_now_iso()
+            envelope = encrypt_secret_value(
+                master_key=self._master_key,
+                value=value,
+                aad=aad,
+                created_at=created_at,
+            )
+            version_record = RuntimeVaultSecretVersion(
+                path=canonical_path,
                 version=resolved_version,
-                activated_at=created_at,
-                activated_by=actor,
+                key_id=aad.key_id,
+                created_at=created_at,
                 env=aad.env,
                 service=aad.service,
                 secret_name=aad.secret_name,
+                activated_at=created_at if activate else None,
+                activated_by=actor if activate else None,
+                envelope=envelope,
+            )
+            await self._redis.hset(version_key, mapping=self._record_mapping(version_record))
+            await self._redis.sadd(path_versions_key, resolved_version)
+            await self._redis.hset(
+                path_key,
+                mapping={
+                    "path": canonical_path,
+                    "env": aad.env,
+                    "service": aad.service,
+                    "secret_name": aad.secret_name,
+                    "created_at": created_at,
+                    "updated_at": created_at,
+                },
+            )
+            await self._redis.sadd(self.all_paths_key, canonical_path)
+            if activate:
+                await self._write_activation(
+                    canonical_path,
+                    version=resolved_version,
+                    activated_at=created_at,
+                    activated_by=actor,
+                    env=aad.env,
+                    service=aad.service,
+                    secret_name=aad.secret_name,
+                )
+        except Exception as exc:
+            _log_audit_event(
+                "runtime_vault_secret_write_failure",
+                level=logging.WARNING,
+                runtime_vault_path=canonical_path,
+                runtime_vault_version=resolved_version,
+                runtime_vault_error=str(exc),
+            )
+            await self._cleanup_failed_secret_write(
+                path=canonical_path,
+                version=resolved_version,
+                version_key=version_key,
+                path_key=path_key,
+                path_versions_key=path_versions_key,
+                activation_key=activation_key,
+                previous_path_metadata=previous_path_metadata,
+                previous_activation=previous_activation,
+                path_was_known=path_was_known,
+            )
+            raise
+        _log_audit_event(
+            "runtime_vault_secret_write",
+            level=logging.INFO,
+            runtime_vault_path=canonical_path,
+            runtime_vault_version=resolved_version,
+            runtime_vault_actor=actor or "",
+            runtime_vault_activated=activate,
+        )
+        if activate:
+            _log_audit_event(
+                "runtime_vault_secret_activate",
+                level=logging.INFO,
+                runtime_vault_path=canonical_path,
+                runtime_vault_version=resolved_version,
+                runtime_vault_actor=actor or "",
             )
         active_version = resolved_version if activate else None
         return version_record.metadata(active_version=active_version)
@@ -193,6 +247,13 @@ class RuntimeVaultStore:
         activation = await self.get_activation(canonical_path)
         if activation is None:
             raise RuntimeVaultNotFoundError(canonical_path, resolved_version)
+        _log_audit_event(
+            "runtime_vault_secret_activate",
+            level=logging.INFO,
+            runtime_vault_path=canonical_path,
+            runtime_vault_version=resolved_version,
+            runtime_vault_actor=actor or "",
+        )
         return activation
 
     async def set_active_version(
@@ -227,13 +288,11 @@ class RuntimeVaultStore:
         try:
             plaintext = decrypt_secret_value(master_key=self._master_key, envelope=record.envelope)
         except RuntimeVaultCryptoError:
-            _AUDIT_LOGGER.warning(
+            _log_audit_event(
                 "runtime_vault_decrypt_failure",
-                extra={
-                    "runtime_vault_event": "runtime_vault_decrypt_failure",
-                    "runtime_vault_path": canonical_path,
-                    "runtime_vault_version": resolved_version,
-                },
+                level=logging.WARNING,
+                runtime_vault_path=canonical_path,
+                runtime_vault_version=resolved_version,
             )
             raise
         return RuntimeVaultResolvedSecret(
@@ -280,6 +339,54 @@ class RuntimeVaultStore:
             claimed = await hsetnx(version_key, "_claim", "1")
             return bool(claimed)
         raise RuntimeError("runtime vault redis client must support hsetnx for atomic version claims")
+
+    async def _cleanup_failed_secret_write(
+        self,
+        *,
+        path: str,
+        version: str,
+        version_key: str,
+        path_key: str,
+        path_versions_key: str,
+        activation_key: str,
+        previous_path_metadata: dict[str, str],
+        previous_activation: dict[str, str] | None,
+        path_was_known: bool,
+    ) -> None:
+        try:
+            await self._delete_key(version_key)
+            await self._remove_set_member(path_versions_key, version)
+            if previous_path_metadata:
+                await self._redis.hset(path_key, mapping=previous_path_metadata)
+            else:
+                await self._delete_key(path_key)
+            if previous_activation is not None:
+                if previous_activation:
+                    await self._redis.hset(activation_key, mapping=previous_activation)
+                else:
+                    await self._delete_key(activation_key)
+            if not path_was_known:
+                await self._remove_set_member(self.all_paths_key, path)
+        except Exception as cleanup_exc:
+            _log_audit_event(
+                "runtime_vault_secret_write_cleanup_failure",
+                level=logging.WARNING,
+                runtime_vault_path=path,
+                runtime_vault_version=version,
+                runtime_vault_error=str(cleanup_exc),
+            )
+
+    async def _delete_key(self, key: str) -> None:
+        delete = getattr(self._redis, "delete", None)
+        if not callable(delete):
+            raise RuntimeError("runtime vault redis client must support delete for failed write cleanup")
+        await delete(key)
+
+    async def _remove_set_member(self, key: str, value: str) -> None:
+        srem = getattr(self._redis, "srem", None)
+        if not callable(srem):
+            raise RuntimeError("runtime vault redis client must support srem for failed write cleanup")
+        await srem(key, value)
 
     async def _get_secret_version(self, path: str, version: str) -> RuntimeVaultSecretVersion | None:
         data = await self._redis.hgetall(self.version_key(path, version))
