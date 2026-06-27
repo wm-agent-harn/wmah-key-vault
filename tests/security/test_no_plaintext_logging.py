@@ -9,7 +9,7 @@ import pytest
 from wm_runtime_vault.bootstrap import RuntimeVaultRunnerError, prepare_runtime_vault_command
 from wm_runtime_vault.models import RuntimeVaultCryptoError
 from wm_runtime_vault.store import RuntimeVaultStore
-from tests.integration._fake_redis import FakeRedis, SharedRedisState
+from tests.integration._fake_redis import FakeRedis, SharedRedisState, tamper_envelope_service
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
 OTHER_MASTER_KEY = b"abcdef0123456789abcdef0123456789"
@@ -36,6 +36,31 @@ def test_decrypt_failure_logging_does_not_leak_plaintext(caplog) -> None:
         reader_store = RuntimeVaultStore(FakeRedis(state), key_prefix="lag", master_key=OTHER_MASTER_KEY)
         with pytest.raises(RuntimeVaultCryptoError, match="runtime vault decryption failed"):
             await reader_store.read_version(PATH, "rv_log_v1")
+
+    asyncio.run(scenario())
+    assert "runtime_vault_decrypt_failure" in caplog.text
+    assert SECRET_VALUE not in caplog.text
+
+
+def test_record_integrity_failure_logging_does_not_leak_plaintext(caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="wm_runtime_vault.audit")
+
+    async def scenario() -> None:
+        state = SharedRedisState()
+        redis = FakeRedis(state)
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=PATH,
+            value=SECRET_VALUE,
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_log_integrity_v1",
+            activate=True,
+        )
+        tamper_envelope_service(redis, store.version_key(PATH, "rv_log_integrity_v1"), "other-service")
+        with pytest.raises(RuntimeVaultCryptoError, match="runtime vault decryption failed"):
+            await store.read_version(PATH, "rv_log_integrity_v1")
 
     asyncio.run(scenario())
     assert "runtime_vault_decrypt_failure" in caplog.text

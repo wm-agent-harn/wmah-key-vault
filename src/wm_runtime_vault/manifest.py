@@ -58,7 +58,12 @@ def load_runtime_vault_manifest(path: str) -> RuntimeVaultManifest:
         raise RuntimeVaultRunnerError(f"failed to parse runtime vault manifest {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise RuntimeVaultRunnerError("runtime vault manifest must be a mapping")
-    source = data.get("env") or data.get("secrets") or data
+    if "env" in data:
+        source = data["env"]
+    elif "secrets" in data:
+        source = data["secrets"]
+    else:
+        source = data
     if not isinstance(source, dict):
         raise RuntimeVaultRunnerError("runtime vault manifest env section must be a mapping")
     bindings: list[RuntimeVaultManifestBinding] = []

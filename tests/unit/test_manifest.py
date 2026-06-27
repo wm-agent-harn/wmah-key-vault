@@ -39,6 +39,31 @@ LATEST_ALIAS:
     ]
 
 
+def test_load_runtime_vault_manifest_honors_explicit_env_and_secrets_sections(tmp_path: Path) -> None:
+    explicit_env = tmp_path / "explicit-env.yaml"
+    explicit_env.write_text(
+        """
+env: {}
+DATABASE_URL: prod/wm-lag/DATABASE_URL
+""".strip(),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeVaultRunnerError, match="must define at least one binding"):
+        load_runtime_vault_manifest(str(explicit_env))
+
+    explicit_secrets = tmp_path / "explicit-secrets.yaml"
+    explicit_secrets.write_text(
+        """
+env: null
+secrets:
+  DATABASE_URL: prod/wm-lag/DATABASE_URL
+""".strip(),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeVaultRunnerError, match="env section must be a mapping"):
+        load_runtime_vault_manifest(str(explicit_secrets))
+
+
 def test_load_runtime_vault_manifest_rejects_duplicate_flags_and_forbidden_env_vars(tmp_path: Path) -> None:
     bad_flags = tmp_path / "bad-flags.yaml"
     bad_flags.write_text(

@@ -85,6 +85,31 @@ class FailOnceOnPathMetaWriteRedis(FakeRedis):
             raise RuntimeError("simulated path meta write failure")
         return await super().hset(key, mapping)
 
+
+class FailPathWriteAfterConcurrentSuccessRedis(FakeRedis):
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+        self.concurrent_store: RuntimeVaultStore | None = None
+
+    async def hset(self, key: str, mapping: dict[str, str]) -> int:
+        if not self.failed and key.endswith(":meta"):
+            self.failed = True
+            assert self.concurrent_store is not None
+            await self.concurrent_store.write_secret(
+                path=RUNTIME_SECRET_PATH,
+                value="postgres://user:pass@db/v2",
+                env="prod",
+                service="wm-lag",
+                secret_name="DATABASE_URL",
+                version="rv_concurrent_success_v2",
+                activate=True,
+                actor="second-writer",
+            )
+            raise RuntimeError("simulated concurrent path meta write failure")
+        return await super().hset(key, mapping)
+
+
 def test_store_round_trip_requires_activation_for_latest_reads() -> None:
     async def scenario() -> None:
         redis = FakeRedis()
@@ -183,6 +208,43 @@ def test_store_cleans_up_failed_partial_writes_and_allows_retry() -> None:
             secret_name="DATABASE_URL",
         )
         assert [item.version for item in versions] == ["rv_partial_cleanup_v1"]
+
+    asyncio.run(scenario())
+
+
+def test_failed_write_cleanup_preserves_concurrent_successful_updates() -> None:
+    async def scenario() -> None:
+        redis = FailPathWriteAfterConcurrentSuccessRedis()
+        first_store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        concurrent_store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        redis.concurrent_store = concurrent_store
+
+        with pytest.raises(RuntimeError, match="simulated concurrent path meta write failure"):
+            await first_store.write_secret(
+                path=RUNTIME_SECRET_PATH,
+                value="postgres://user:pass@db/v1",
+                env="prod",
+                service="wm-lag",
+                secret_name="DATABASE_URL",
+                version="rv_failed_cleanup_v1",
+                activate=True,
+                actor="first-writer",
+            )
+
+        activation = await concurrent_store.get_activation(RUNTIME_SECRET_PATH)
+        assert activation is not None
+        assert activation.version == "rv_concurrent_success_v2"
+        resolved = await concurrent_store.read_latest(RUNTIME_SECRET_PATH)
+        assert resolved.version == "rv_concurrent_success_v2"
+        assert resolved.is_active is True
+        assert RUNTIME_SECRET_PATH in await redis.smembers(first_store.all_paths_key)
+        versions = await concurrent_store.list_secret_versions(
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+        )
+        assert [item.version for item in versions] == ["rv_concurrent_success_v2"]
+        assert versions[0].is_active is True
 
     asyncio.run(scenario())
 
