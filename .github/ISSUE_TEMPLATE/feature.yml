@@ -1,0 +1,81 @@
+name: Feature request
+description: Request a new capability, user-visible behavior, workflow improvement, or product-level enhancement.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for new capabilities, user-visible behavior, workflow improvements, or product-level enhancements.
+        새 기능, 사용자에게 보이는 동작, 워크플로 개선, 제품 수준 개선에 사용합니다.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / 문제
+      description: |
+        Be concise. Describe the user or workflow problem, not just the desired solution.
+        간결하게 적습니다. 원하는 해결책만 쓰지 말고 사용자 문제나 워크플로 문제를 적습니다.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired Outcome / 원하는 결과
+      description: |
+        Describe the observable result. Avoid implementation details unless required.
+        관찰 가능한 결과를 적습니다. 꼭 필요하지 않으면 구현 세부사항은 피합니다.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope / 범위
+      description: |
+        Separate what is included from what is explicitly excluded.
+        포함되는 범위와 제외되는 범위를 분리해서 적습니다.
+      placeholder: |
+        In scope:
+        -
+
+        Out of scope:
+        -
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria / 완료 조건
+      description: |
+        Use testable checks. Prefer outcomes over implementation steps.
+        검증 가능한 조건으로 적습니다. 구현 단계보다 결과 중심으로 적습니다.
+      placeholder: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Proposed Approach / 제안 접근법 (Optional)
+      description: |
+        Include only if a specific implementation approach is required or strongly preferred.
+        특정 구현 방식이 필요하거나 강하게 선호될 때만 적습니다.
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered / 검토한 대안 (Optional)
+      description: |
+        List meaningful alternatives and why they were not chosen. Keep it short.
+        의미 있는 대안과 선택하지 않은 이유를 짧게 적습니다.
+    validations:
+      required: false
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation / 검증
+      description: |
+        Describe how the completed feature should be verified.
+        완료된 기능을 어떻게 검증해야 하는지 적습니다.
+    validations:
+      required: true

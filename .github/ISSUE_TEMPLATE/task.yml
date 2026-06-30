@@ -1,0 +1,72 @@
+name: Task
+description: Track maintenance, refactoring, documentation, setup, tooling, cleanup, investigation, or operational work.
+title: "[Task] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for maintenance, refactoring, documentation, setup, tooling, cleanup, investigation, or operational work.
+        유지보수, 리팩터링, 문서, 설정, 도구, 정리, 조사, 운영 작업에 사용합니다.
+  - type: textarea
+    id: context
+    attributes:
+      label: Context / 배경
+      description: |
+        Be concise. Explain why this task is needed now.
+        간결하게 적습니다. 이 작업이 지금 필요한 이유를 적습니다.
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal / 목표
+      description: |
+        Describe the concrete end state. Avoid vague process descriptions.
+        완료 후의 구체적인 상태를 적습니다. 모호한 진행 설명은 피합니다.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope / 범위
+      description: |
+        Separate what is included from what is explicitly excluded.
+        포함되는 범위와 제외되는 범위를 분리해서 적습니다.
+      placeholder: |
+        In scope:
+        -
+
+        Out of scope:
+        -
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria / 완료 조건
+      description: |
+        Use testable checks. Each item should help decide whether the task is done.
+        검증 가능한 조건으로 적습니다. 각 항목은 완료 여부 판단에 도움이 되어야 합니다.
+      placeholder: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation / 검증
+      description: |
+        List commands, checks, or evidence expected before completion.
+        완료 전에 필요한 명령, 확인 절차, 근거를 적습니다.
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies or Blockers / 의존성 또는 차단 요소 (Optional)
+      description: |
+        Include only dependencies, blockers, sequencing constraints, or required decisions.
+        의존성, 차단 요소, 순서 제약, 필요한 결정만 적습니다.
+    validations:
+      required: false

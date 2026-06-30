@@ -1,0 +1,75 @@
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Editor and IDE files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Agent tooling local state
+.claude/
+
+# Environment and secret files
+# Never commit env files (including .env.example). Production injects secrets via
+# the runtime-vault manifest (infra/runtime-vault, wm-secret-run); local dev uses
+# a gitignored .env. The required env-var contract lives in the vault manifest.
+.env
+.env.*
+*.env
+*.key
+*.pem
+id_rsa
+id_rsa.pub
+credentials.json
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local runtime state
+.omx/
+.gjc/
+.github.example/
+
+# Dependencies
+node_modules/
+.venv/
+venv/
+env/
+
+# Python cache and build outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+wheels/
+
+# JavaScript and frontend build outputs
+.next/
+.nuxt/
+.svelte-kit/
+.vite/
+coverage/
+
+# Generic build and temporary outputs
+dist/
+build/
+target/
+.cache/
+tmp/
+temp/
+
+# Vendor API reference exports (large binary docs kept local, not in VCS)
+data/docs/*.xlsx
