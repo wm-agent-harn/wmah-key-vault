@@ -13,9 +13,9 @@ Thumbs.db
 .claude/
 
 # Environment and secret files
-# Never commit env files (including .env.example). Production injects secrets via
-# the runtime-vault manifest (infra/runtime-vault, wm-secret-run); local dev uses
-# a gitignored .env. The required env-var contract lives in the vault manifest.
+# Never commit env files (including .env.example). Production secret bootstrap
+# is provided by this repository's wm-secret-run manifest; local dev uses a
+# gitignored .env. The required env-var contract lives in the key-vault manifest.
 .env
 .env.*
 *.env
@@ -70,6 +70,3 @@ target/
 .cache/
 tmp/
 temp/
-
-# Vendor API reference exports (large binary docs kept local, not in VCS)
-data/docs/*.xlsx
