@@ -22,4 +22,7 @@ Current Phase 1 implementation in this project now includes:
 - `wm-secret-run` for external bootstrap exec only
 - Redis-backed encrypted runtime-vault storage with a dedicated `runtime_vault` namespace
 - manifest-driven active-only bootstrap resolution and fail-closed runner behavior
+- privileged mutations are pinned to approved Lua scripts and executed through an EVALSHA-only admin path
+- `wm-secret-run` requires host-owned `WM_RUNTIME_VAULT_RUNNER_PROVENANCE` (`gateway_bootstrap` or `batch_bootstrap`) and verifies `ACL WHOAMI` before manifest load
+- Redis ACLs constrain command/key-family scope, while approved Lua SHA exactness stays application-enforced
 - focused unit / integration / security coverage for the current Phase 1 surface

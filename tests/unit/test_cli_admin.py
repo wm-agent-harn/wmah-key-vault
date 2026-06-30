@@ -3,48 +3,15 @@ from __future__ import annotations
 import io
 import json
 import sys
-from collections import defaultdict
 
 import pytest
 
+from tests.integration._fake_redis import FakeRedis
 from wm_runtime_vault import cli_admin
 
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
 SECRET_PATH = "prod/wm-lag/DATABASE_URL"
-
-
-class FakeRedis:
-    def __init__(self) -> None:
-        self.hashes: dict[str, dict[str, str]] = defaultdict(dict)
-        self.sets: dict[str, set[str]] = defaultdict(set)
-
-    async def exists(self, key: str) -> int:
-        return int(key in self.hashes)
-
-    async def hset(self, key: str, mapping: dict[str, str]) -> int:
-        self.hashes[key].update(mapping)
-        return len(mapping)
-
-    async def hgetall(self, key: str) -> dict[str, str]:
-        return dict(self.hashes.get(key, {}))
-
-    async def sadd(self, key: str, *values: str) -> int:
-        self.sets[key].update(values)
-        return len(values)
-
-    async def smembers(self, key: str) -> set[str]:
-        return set(self.sets.get(key, set()))
-
-    async def hsetnx(self, key: str, field: str, value: str) -> int:
-        bucket = self.hashes[key]
-        if field in bucket:
-            return 0
-        bucket[field] = value
-        return 1
-
-    async def aclose(self) -> None:
-        return None
 
 
 @pytest.fixture

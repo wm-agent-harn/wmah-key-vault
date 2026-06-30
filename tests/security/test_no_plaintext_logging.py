@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.integration._fake_redis import FakeRedis, SharedRedisState, runner_env, tamper_envelope_service
 from wm_runtime_vault.bootstrap import RuntimeVaultRunnerError, prepare_runtime_vault_command
 from wm_runtime_vault.models import RuntimeVaultCryptoError
 from wm_runtime_vault.store import RuntimeVaultStore
-from tests.integration._fake_redis import FakeRedis, SharedRedisState, tamper_envelope_service
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
 OTHER_MASTER_KEY = b"abcdef0123456789abcdef0123456789"
@@ -119,6 +119,7 @@ def test_runner_resolution_logging_does_not_leak_plaintext(caplog, tmp_path: Pat
                 manifest_path=str(manifest),
                 argv=["python3", "-c", "print('ok')"],
                 master_key_fd=3,
+                base_env=runner_env(),
                 redis_client_factory=lambda _url: FakeRedis(state),
             )
 
@@ -159,7 +160,7 @@ def test_success_logging_emits_audit_events_without_leaking_plaintext(
             argv=["python3", "-c", "print('ok')"],
             master_key_fd=3,
             redis_client_factory=lambda _url: FakeRedis(state),
-            base_env={},
+            base_env=runner_env(),
         )
         assert activation.version == metadata.version
         assert prepared.env["DATABASE_URL"] == SECRET_VALUE
@@ -186,6 +187,8 @@ def test_success_logging_emits_audit_events_without_leaking_plaintext(
     assert inject_record.runtime_vault_command == "python3"
     assert inject_record.runtime_vault_secret_count == 1
     assert inject_record.runtime_vault_env_vars == ("DATABASE_URL",)
+    assert inject_record.runtime_vault_runner_principal == "rv_gateway"
+    assert inject_record.runtime_vault_runner_provenance == "gateway_bootstrap"
     assert SECRET_VALUE not in caplog.text
 
 
