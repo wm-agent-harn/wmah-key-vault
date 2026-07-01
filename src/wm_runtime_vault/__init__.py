@@ -1,4 +1,4 @@
-"""Repo-shared runtime-vault/bootstrap package for wm-agent-harness."""
+"""Shared key-vault/bootstrap package for WMAH services."""
 
 __all__ = ["__version__"]
 

@@ -1,7 +1,7 @@
 [project]
-name = "wm-agent-harness-runtime-vault"
+name = "wmah-key-vault"
 version = "0.1.0"
-description = "Repo-shared Redis-backed runtime-vault/bootstrap utility for wm-agent-harness"
+description = "Shared Redis-backed key-vault/bootstrap utility for WMAH"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

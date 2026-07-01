@@ -374,7 +374,7 @@ wheels = [
 ]
 
 [[package]]
-name = "wm-agent-harness-runtime-vault"
+name = "wmah-key-vault"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
