@@ -79,10 +79,32 @@ def _is_allowed_platform_credential_fd(fd: int) -> bool:
             return False
         if fd not in _declared_inherited_fds():
             return False
-        target = Path(os.readlink(f"/proc/self/fd/{fd}")).resolve()
+        target = _resolve_fd_target(fd)
     except OSError:
         return False
     return _is_allowed_platform_credential_path(target)
+
+
+def _resolve_fd_target(fd: int) -> Path:
+    try:
+        return Path(os.readlink(f"/proc/self/fd/{fd}")).resolve()
+    except OSError:
+        pass
+
+    try:
+        import fcntl
+
+        f_getpath = getattr(fcntl, "F_GETPATH", None)
+        if f_getpath is None:
+            raise OSError("F_GETPATH is unavailable")
+        raw_path = fcntl.fcntl(fd, f_getpath, b"\0" * 1024)
+    except (ImportError, OSError):
+        raise OSError(f"failed to resolve runtime vault master key fd {fd}") from None
+
+    target = raw_path.split(b"\0", 1)[0].decode()
+    if not target:
+        raise OSError(f"failed to resolve runtime vault master key fd {fd}")
+    return Path(target).resolve()
 
 
 

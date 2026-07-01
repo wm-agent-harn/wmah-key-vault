@@ -1,6 +1,6 @@
 # Team Development Guide
 
-이 문서는 `wm-agent-harness` 저장소의 팀 개발 규칙을 설명합니다.
+이 문서는 `wmah-key-vault` 저장소의 팀 개발 규칙을 설명합니다.
 외부 기여 안내가 아니라, 팀원이 같은 방식으로 이슈를 만들고 브랜치를 나누고 PR을 검토하기 위한 기준입니다.
 
 현재 저장소의 Python runtime/test 코드는 Python 3.10+를 최소 실행 버전으로 사용합니다.
