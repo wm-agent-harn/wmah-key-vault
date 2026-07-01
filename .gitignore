@@ -38,6 +38,9 @@ pnpm-debug.log*
 .gjc/
 .github.example/
 
+# Locally generated agent docs (not committed)
+AGENTS.md
+
 # Dependencies
 node_modules/
 .venv/
