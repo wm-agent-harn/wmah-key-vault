@@ -1,11 +1,27 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass, field
 from inspect import isawaitable
 from typing import Any, Callable
 from urllib.parse import unquote
+
+from redis.exceptions import NoScriptError
+
+from wm_runtime_vault.bootstrap import (
+    BATCH_BOOTSTRAP_PRINCIPAL_ENV,
+    GATEWAY_BOOTSTRAP_PRINCIPAL_ENV,
+    RUNNER_PROVENANCE_ENV,
+)
+from wm_runtime_vault.store import (
+    ACTIVATE_VERSION_LUA_SHA,
+    WRITE_VERSION_LUA_SHA,
+)
+
+DEFAULT_GATEWAY_PRINCIPAL = "rv_gateway"
+DEFAULT_BATCH_PRINCIPAL = "rv_batch"
 
 
 @dataclass
@@ -23,12 +39,24 @@ class FakeRedis:
         writable_prefixes: tuple[str, ...] | None = None,
         fail_key_predicate: Callable[[str, str], bool] | None = None,
         before_op_hook: Callable[[str, str], Any] | None = None,
+        username: str = DEFAULT_GATEWAY_PRINCIPAL,
     ) -> None:
         self.state = state or SharedRedisState()
         self.readable_prefixes = readable_prefixes
         self.writable_prefixes = writable_prefixes
         self.fail_key_predicate = fail_key_predicate
         self.before_op_hook = before_op_hook
+        self.username = username
+        self.loaded_scripts: dict[str, str] = {}
+        self.command_log: list[tuple[str, ...]] = []
+
+    @property
+    def hashes(self) -> dict[str, dict[str, str]]:
+        return self.state.hashes
+
+    @property
+    def sets(self) -> dict[str, set[str]]:
+        return self.state.sets
 
     async def exists(self, key: str) -> int:
         await self._check("read", key)
@@ -86,6 +114,28 @@ class FakeRedis:
         bucket[field] = value
         return 1
 
+    async def script_load(self, script: str) -> str:
+        sha = hashlib.sha1(script.encode("utf-8"), usedforsecurity=False).hexdigest()
+        self.loaded_scripts[sha] = script
+        self.command_log.append(("script_load", sha))
+        return sha
+
+    async def evalsha(self, sha: str, numkeys: int, *keys_and_args: str) -> int:
+        if sha not in self.loaded_scripts:
+            raise NoScriptError()
+        self.command_log.append(("evalsha", sha))
+        keys = list(keys_and_args[:numkeys])
+        args = list(keys_and_args[numkeys:])
+        if sha == WRITE_VERSION_LUA_SHA:
+            return await self._eval_write_version(keys, args)
+        if sha == ACTIVATE_VERSION_LUA_SHA:
+            return await self._eval_activate_version(keys, args)
+        raise RuntimeError(f"unexpected script sha {sha}")
+
+    async def acl_whoami(self) -> str:
+        self.command_log.append(("acl_whoami", self.username))
+        return self.username
+
     async def aclose(self) -> None:
         return None
 
@@ -105,6 +155,76 @@ class FakeRedis:
         if not any(path == prefix or path.startswith(f"{prefix.rstrip('/')}/") for prefix in prefixes):
             raise PermissionError(f"acl denied for {key}")
 
+    async def _eval_write_version(self, keys: list[str], args: list[str]) -> int:
+        version_key, path_versions_key, path_key, all_paths_key, activation_key = keys
+        path, version, key_id, created_at, env, service, secret_name, activated_at, activated_by, envelope, activate = args
+        await self._check("write", version_key)
+        if version_key in self.state.hashes:
+            return 0
+        self.state.hashes[version_key] = {
+            "path": path,
+            "version": version,
+            "key_id": key_id,
+            "created_at": created_at,
+            "env": env,
+            "service": service,
+            "secret_name": secret_name,
+            "activated_at": activated_at,
+            "activated_by": activated_by,
+            "envelope": envelope,
+        }
+        await self._check("write", path_versions_key)
+        self.state.sets[path_versions_key].add(version)
+        await self._check("write", path_key)
+        self.state.hashes[path_key].update(
+            {
+                "path": path,
+                "env": env,
+                "service": service,
+                "secret_name": secret_name,
+                "created_at": created_at,
+                "updated_at": created_at,
+            }
+        )
+        await self._check("write", all_paths_key)
+        self.state.sets[all_paths_key].add(path)
+        if activate == "1":
+            await self._check("write", activation_key)
+            self.state.hashes[activation_key].update(
+                {
+                    "path": path,
+                    "version": version,
+                    "activated_at": activated_at,
+                    "activated_by": activated_by,
+                    "env": env,
+                    "service": service,
+                    "secret_name": secret_name,
+                }
+            )
+        return 1
+
+    async def _eval_activate_version(self, keys: list[str], args: list[str]) -> int:
+        version_key, activation_key = keys
+        activated_at, activated_by = args
+        await self._check("write", version_key)
+        bucket = self.state.hashes.get(version_key)
+        if not bucket:
+            return 0
+        bucket.update({"activated_at": activated_at, "activated_by": activated_by})
+        await self._check("write", activation_key)
+        self.state.hashes[activation_key].update(
+            {
+                "path": bucket["path"],
+                "version": bucket["version"],
+                "activated_at": activated_at,
+                "activated_by": activated_by,
+                "env": bucket["env"],
+                "service": bucket["service"],
+                "secret_name": bucket["secret_name"],
+            }
+        )
+        return 1
+
 
 
 def _extract_runtime_vault_path(key: str) -> str | None:
@@ -120,3 +240,20 @@ def tamper_envelope_service(redis: FakeRedis, version_key: str, service: str) ->
     envelope = json.loads(redis.state.hashes[version_key]["envelope"])
     envelope["aad"]["service"] = service
     redis.state.hashes[version_key]["envelope"] = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
+
+
+def runner_env(
+    *,
+    provenance: str = "gateway_bootstrap",
+    gateway_principal: str = DEFAULT_GATEWAY_PRINCIPAL,
+    batch_principal: str = DEFAULT_BATCH_PRINCIPAL,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    env = {
+        RUNNER_PROVENANCE_ENV: provenance,
+        GATEWAY_BOOTSTRAP_PRINCIPAL_ENV: gateway_principal,
+        BATCH_BOOTSTRAP_PRINCIPAL_ENV: batch_principal,
+    }
+    if extra:
+        env.update(extra)
+    return env

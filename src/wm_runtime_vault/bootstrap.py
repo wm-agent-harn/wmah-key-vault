@@ -17,6 +17,21 @@ from wm_runtime_vault.store import RuntimeVaultStore
 RedisClientFactory = Callable[[str], Any]
 
 _RUNNER_LOGGER = logging.getLogger("wm_runtime_vault.audit")
+RUNNER_PROVENANCE_ENV = "WM_RUNTIME_VAULT_RUNNER_PROVENANCE"
+GATEWAY_BOOTSTRAP_PRINCIPAL_ENV = "WM_RUNTIME_VAULT_GATEWAY_BOOTSTRAP_REDIS_PRINCIPAL"
+BATCH_BOOTSTRAP_PRINCIPAL_ENV = "WM_RUNTIME_VAULT_BATCH_BOOTSTRAP_REDIS_PRINCIPAL"
+RUNNER_PROVENANCE_TO_PRINCIPAL_ENV = {
+    "gateway_bootstrap": GATEWAY_BOOTSTRAP_PRINCIPAL_ENV,
+    "batch_bootstrap": BATCH_BOOTSTRAP_PRINCIPAL_ENV,
+}
+RUNNER_CONTROL_ENV_VARS = frozenset(
+    {
+        INHERITED_FDS_ENV,
+        RUNNER_PROVENANCE_ENV,
+        GATEWAY_BOOTSTRAP_PRINCIPAL_ENV,
+        BATCH_BOOTSTRAP_PRINCIPAL_ENV,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -24,6 +39,12 @@ class RuntimeVaultPreparedCommand:
     argv: list[str]
     env: dict[str, str] = field(repr=False)
     resolved: list[RuntimeVaultResolvedSecret] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class RuntimeVaultRunnerIdentity:
+    provenance: str
+    expected_principal: str
 
 
 async def prepare_runtime_vault_command(
@@ -39,11 +60,8 @@ async def prepare_runtime_vault_command(
 ) -> RuntimeVaultPreparedCommand:
     if not argv:
         raise RuntimeVaultRunnerError("target command is required")
-    manifest = load_runtime_vault_manifest(manifest_path)
-    try:
-        master_key = load_master_key(master_key_file=master_key_file, master_key_fd=master_key_fd)
-    except RuntimeVaultMasterKeySourceError as exc:
-        raise RuntimeVaultRunnerError(str(exc)) from exc
+    runner_env = _runner_environment(base_env)
+    runner_identity = _load_runner_identity(runner_env)
     redis_factory = redis_client_factory or (lambda url: redis.from_url(url, decode_responses=True))
     try:
         redis_client = redis_factory(redis_url)
@@ -51,8 +69,14 @@ async def prepare_runtime_vault_command(
         raise RuntimeVaultRunnerError("failed to initialize runtime vault redis client") from exc
     primary_error: BaseException | None = None
     try:
+        actual_principal = await _verify_runner_principal(redis_client, runner_identity)
+        manifest = load_runtime_vault_manifest(manifest_path)
+        try:
+            master_key = load_master_key(master_key_file=master_key_file, master_key_fd=master_key_fd)
+        except RuntimeVaultMasterKeySourceError as exc:
+            raise RuntimeVaultRunnerError(str(exc)) from exc
         store = RuntimeVaultStore(redis_client, key_prefix=redis_key_prefix, master_key=master_key)
-        env = _child_env(base_env)
+        env = _child_env(runner_env)
         resolved: list[RuntimeVaultResolvedSecret] = []
         injected_env_vars: list[str] = []
         for binding in manifest.bindings:
@@ -65,6 +89,8 @@ async def prepare_runtime_vault_command(
                     runtime_vault_env_var=binding.env_var,
                     runtime_vault_path=binding.path,
                     runtime_vault_version=binding.version or "active",
+                    runtime_vault_runner_principal=actual_principal,
+                    runtime_vault_runner_provenance=runner_identity.provenance,
                     runtime_vault_error=str(exc),
                 )
                 if isinstance(exc, (RuntimeVaultNotFoundError, RuntimeVaultCryptoError, RuntimeVaultError, RuntimeVaultRunnerError)):
@@ -82,6 +108,8 @@ async def prepare_runtime_vault_command(
             runtime_vault_command=argv[0],
             runtime_vault_secret_count=len(resolved),
             runtime_vault_env_vars=tuple(injected_env_vars),
+            runtime_vault_runner_principal=actual_principal,
+            runtime_vault_runner_provenance=runner_identity.provenance,
         )
         return RuntimeVaultPreparedCommand(argv=list(argv), env=env, resolved=resolved)
     except BaseException as exc:
@@ -149,8 +177,9 @@ async def _resolve_binding(
 
 
 def _child_env(base_env: dict[str, str] | None) -> dict[str, str]:
-    env = dict(os.environ if base_env is None else base_env)
-    env.pop(INHERITED_FDS_ENV, None)
+    env = _runner_environment(base_env)
+    for env_var in RUNNER_CONTROL_ENV_VARS:
+        env.pop(env_var, None)
     return env
 
 
@@ -163,3 +192,55 @@ def _log_runner_event(event: str, *, level: int, **extra: object) -> None:
             **extra,
         },
     )
+
+
+def _runner_environment(base_env: dict[str, str] | None) -> dict[str, str]:
+    return dict(os.environ if base_env is None else base_env)
+
+
+def _load_runner_identity(base_env: dict[str, str]) -> RuntimeVaultRunnerIdentity:
+    provenance = base_env.get(RUNNER_PROVENANCE_ENV, "").strip()
+    if not provenance:
+        raise RuntimeVaultRunnerError(f"{RUNNER_PROVENANCE_ENV} is required")
+    principal_env_var = RUNNER_PROVENANCE_TO_PRINCIPAL_ENV.get(provenance)
+    if principal_env_var is None:
+        allowed = ", ".join(RUNNER_PROVENANCE_TO_PRINCIPAL_ENV)
+        raise RuntimeVaultRunnerError(
+            f"{RUNNER_PROVENANCE_ENV} must be one of: {allowed}"
+        )
+    expected_principal = base_env.get(principal_env_var, "").strip()
+    if not expected_principal:
+        raise RuntimeVaultRunnerError(
+            f"{principal_env_var} is required for {provenance} provenance"
+        )
+    return RuntimeVaultRunnerIdentity(
+        provenance=provenance,
+        expected_principal=expected_principal,
+    )
+
+
+async def _verify_runner_principal(
+    redis_client: Any,
+    runner_identity: RuntimeVaultRunnerIdentity,
+) -> str:
+    acl_whoami = getattr(redis_client, "acl_whoami", None)
+    if not callable(acl_whoami):
+        raise RuntimeVaultRunnerError("runtime vault redis client must support ACL WHOAMI")
+    try:
+        actual_principal = await acl_whoami()
+    except Exception as exc:
+        raise RuntimeVaultRunnerError("runtime vault runner principal verification failed") from exc
+    normalized_principal = _normalize_principal(actual_principal)
+    if normalized_principal != runner_identity.expected_principal:
+        raise RuntimeVaultRunnerError(
+            "runtime vault runner principal mismatch for "
+            f"{runner_identity.provenance}: expected {runner_identity.expected_principal}, "
+            f"got {normalized_principal or '<empty>'}"
+        )
+    return normalized_principal
+
+
+def _normalize_principal(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8").strip()
+    return str(value).strip()

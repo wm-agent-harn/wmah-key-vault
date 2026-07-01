@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.integration._fake_redis import FakeRedis, SharedRedisState, runner_env
 from wm_runtime_vault.bootstrap import RuntimeVaultRunnerError, prepare_runtime_vault_command
 from wm_runtime_vault.models import RuntimeVaultCryptoError
 from wm_runtime_vault.store import RuntimeVaultStore
-from tests.integration._fake_redis import FakeRedis, SharedRedisState
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
 OTHER_MASTER_KEY = b"abcdef0123456789abcdef0123456789"
@@ -75,6 +75,7 @@ def test_generic_redis_failure_is_wrapped(tmp_path: Path, monkeypatch: pytest.Mo
                 manifest_path=str(manifest),
                 argv=["python3", "-c", "print('ok')"],
                 master_key_fd=3,
+                base_env=runner_env(),
                 redis_client_factory=lambda _url: FakeRedis(state, fail_key_predicate=lambda mode, key: mode == 'read' and key.endswith(':active')),
             )
 
@@ -104,6 +105,7 @@ def test_partial_read_failure_after_active_lookup_is_wrapped(tmp_path: Path, mon
                 manifest_path=str(manifest),
                 argv=["python3", "-c", "print('ok')"],
                 master_key_fd=3,
+                base_env=runner_env(),
                 redis_client_factory=lambda _url: FakeRedis(state, fail_key_predicate=lambda mode, key: mode == 'read' and ':version:' in key),
             )
 
@@ -135,6 +137,7 @@ def test_close_failure_does_not_mask_resolution_error(caplog, tmp_path: Path, mo
                 manifest_path=str(manifest),
                 argv=["python3", "-c", "print('ok')"],
                 master_key_fd=3,
+                base_env=runner_env(),
                 redis_client_factory=lambda _url: ClosingRedis(state),
             )
 
@@ -152,6 +155,7 @@ def load_prepare(manifest: Path):
             manifest_path=str(manifest),
             argv=["python3", "-c", "print('ok')"],
             master_key_fd=3,
+            base_env=runner_env(),
             redis_client_factory=lambda _url: FakeRedis(SharedRedisState()),
         )
     return _prepare()

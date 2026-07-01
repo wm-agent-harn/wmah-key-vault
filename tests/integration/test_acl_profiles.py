@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.integration._fake_redis import FakeRedis, SharedRedisState, runner_env
 from wm_runtime_vault.bootstrap import RuntimeVaultRunnerError, prepare_runtime_vault_command
 from wm_runtime_vault.store import RuntimeVaultStore
-from tests.integration._fake_redis import FakeRedis, SharedRedisState
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
 
@@ -30,6 +30,8 @@ def test_admin_gateway_and_batch_profiles_respect_acl_boundaries(
     should_pass: bool,
 ) -> None:
     async def scenario() -> None:
+        provenance = "batch_bootstrap" if any("wm-batch" in prefix for prefix in allowed_prefixes) else "gateway_bootstrap"
+        username = "rv_batch" if provenance == "batch_bootstrap" else "rv_gateway"
         state = SharedRedisState()
         admin_redis = FakeRedis(state, readable_prefixes=("prod/",), writable_prefixes=("prod/",))
         store = RuntimeVaultStore(admin_redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
@@ -61,7 +63,12 @@ def test_admin_gateway_and_batch_profiles_respect_acl_boundaries(
         manifest = tmp_path / "runtime-vault.yaml"
         manifest.write_text(f"SECRET_VALUE:\n  path: {manifest_path}\n", encoding="utf-8")
         monkeypatch.setattr("wm_runtime_vault.bootstrap.load_master_key", lambda **_kwargs: RAW_MASTER_KEY)
-        redis_factory = lambda _url: FakeRedis(state, readable_prefixes=allowed_prefixes, writable_prefixes=())
+        redis_factory = lambda _url: FakeRedis(
+            state,
+            readable_prefixes=allowed_prefixes,
+            writable_prefixes=(),
+            username=username,
+        )
 
         if should_pass:
             prepared = await prepare_runtime_vault_command(
@@ -70,6 +77,7 @@ def test_admin_gateway_and_batch_profiles_respect_acl_boundaries(
                 manifest_path=str(manifest),
                 argv=["python3", "-c", "print('ok')"],
                 master_key_fd=3,
+                base_env=runner_env(provenance=provenance),
                 redis_client_factory=redis_factory,
             )
             assert prepared.env["SECRET_VALUE"]
@@ -81,6 +89,7 @@ def test_admin_gateway_and_batch_profiles_respect_acl_boundaries(
                     manifest_path=str(manifest),
                     argv=["python3", "-c", "print('ok')"],
                     master_key_fd=3,
+                    base_env=runner_env(provenance=provenance),
                     redis_client_factory=redis_factory,
                 )
 
