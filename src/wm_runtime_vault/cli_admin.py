@@ -16,6 +16,7 @@ from wm_runtime_vault.master_key import RuntimeVaultMasterKeySourceError, load_m
 from wm_runtime_vault.models import RuntimeVaultError
 from wm_runtime_vault.store import (
     RuntimeVaultStore,
+    canonical_runtime_vault_prefix,
     canonical_runtime_vault_path,
 )
 
@@ -42,6 +43,19 @@ def build_parser() -> argparse.ArgumentParser:
     activate_parser.add_argument("path")
     activate_parser.add_argument("--version", required=True)
 
+    get_parser = subparsers.add_parser(
+        "get",
+        help="Return plaintext secret data; avoid piping this output to shared logs.",
+    )
+    get_parser.add_argument("path")
+    get_parser.add_argument("--version")
+
+    list_parser = subparsers.add_parser("list")
+    list_parser.add_argument("prefix")
+
+    delete_parser = subparsers.add_parser("delete")
+    delete_parser.add_argument("path")
+
     inspect_parser = subparsers.add_parser("inspect")
     inspect_parser.add_argument("path")
 
@@ -64,6 +78,12 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
             return await _run_write(store, args)
         if args.command == "activate":
             return await _run_activate(store, args)
+        if args.command == "get":
+            return await _run_get(store, args)
+        if args.command == "list":
+            return await _run_list(store, args)
+        if args.command == "delete":
+            return await _run_delete(store, args)
         return await _run_inspect(store, args)
     finally:
         close_result = redis_client.aclose()
@@ -95,6 +115,26 @@ async def _run_activate(store: RuntimeVaultStore, args: argparse.Namespace) -> d
         version=args.version,
     )
     return {"path": path, "activation": asdict(activation)}
+
+
+async def _run_get(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:
+    path, _, _, _ = _split_path(args.path)
+    if args.version:
+        return asdict(await store.read_version(path, args.version))
+    return asdict(await store.read_latest(path))
+
+
+async def _run_list(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:
+    prefix = canonical_runtime_vault_prefix(args.prefix)
+    return {
+        "prefix": prefix,
+        "paths": await store.list_paths(prefix),
+    }
+
+
+async def _run_delete(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:
+    path, _, _, _ = _split_path(args.path)
+    return asdict(await store.delete_secret(path))
 
 
 async def _run_inspect(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:

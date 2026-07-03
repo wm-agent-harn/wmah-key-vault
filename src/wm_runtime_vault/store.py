@@ -23,6 +23,7 @@ from wm_runtime_vault.models import (
     RuntimeVaultEnvelope,
     RuntimeVaultNotFoundError,
     RuntimeVaultResolvedSecret,
+    RuntimeVaultSecretDeletion,
     RuntimeVaultSecretMetadata,
     RuntimeVaultSecretVersion,
     RuntimeVaultVersionConflictError,
@@ -113,6 +114,48 @@ ACTIVATE_VERSION_LUA_SHA = hashlib.sha1(
     usedforsecurity=False,
 ).hexdigest()
 
+DELETE_SECRET_LUA = """
+local function urlencode(value)
+  local encoded = {}
+  for index = 1, #value do
+    local byte = string.byte(value, index)
+    if
+      (byte >= 48 and byte <= 57) or
+      (byte >= 65 and byte <= 90) or
+      (byte >= 97 and byte <= 122) or
+      byte == 45 or
+      byte == 46 or
+      byte == 95 or
+      byte == 126
+    then
+      encoded[#encoded + 1] = string.char(byte)
+    else
+      encoded[#encoded + 1] = string.format("%%%02X", byte)
+    end
+  end
+  return table.concat(encoded)
+end
+
+local versions = redis.call("SMEMBERS", KEYS[1])
+if
+  #versions == 0 and
+  redis.call("EXISTS", KEYS[2]) == 0 and
+  redis.call("EXISTS", KEYS[3]) == 0
+then
+  return 0
+end
+for _, version in ipairs(versions) do
+  redis.call("DEL", ARGV[1] .. urlencode(version))
+end
+redis.call("DEL", KEYS[1], KEYS[2], KEYS[3])
+redis.call("SREM", KEYS[4], ARGV[2])
+return 1
+""".strip()
+DELETE_SECRET_LUA_SHA = hashlib.sha1(
+    DELETE_SECRET_LUA.encode("utf-8"),
+    usedforsecurity=False,
+).hexdigest()
+
 
 def _log_audit_event(event: str, *, level: int, **extra: object) -> None:
     _AUDIT_LOGGER.log(
@@ -141,8 +184,11 @@ class RuntimeVaultStore:
     def path_versions_key(self, path: str) -> str:
         return f"{self._prefix}:secret:{_path_part(path)}:versions"
 
+    def version_key_prefix(self, path: str) -> str:
+        return f"{self._prefix}:secret:{_path_part(path)}:version:"
+
     def version_key(self, path: str, version: str) -> str:
-        return f"{self._prefix}:secret:{_path_part(path)}:version:{_version_part(version)}"
+        return f"{self.version_key_prefix(path)}{_version_part(version)}"
 
     def activation_key(self, path: str) -> str:
         return f"{self._prefix}:secret:{_path_part(path)}:active"
@@ -275,6 +321,21 @@ class RuntimeVaultStore:
             secret_name=data["secret_name"],
         )
 
+    async def list_paths(self, prefix: str) -> list[str]:
+        canonical_prefix = canonical_runtime_vault_prefix(prefix)
+        paths = sorted(
+            path
+            for path in await self._redis.smembers(self.all_paths_key)
+            if path == canonical_prefix or path.startswith(f"{canonical_prefix}/")
+        )
+        _log_audit_event(
+            "runtime_vault_read_access",
+            level=logging.INFO,
+            runtime_vault_prefix=canonical_prefix,
+            runtime_vault_path_count=len(paths),
+        )
+        return paths
+
     async def activate_secret(
         self,
         path: str,
@@ -343,6 +404,14 @@ class RuntimeVaultStore:
                 runtime_vault_version=resolved_version,
             )
             raise
+        is_active = activation is not None and activation.version == record.version
+        _log_audit_event(
+            "runtime_vault_read_access",
+            level=logging.INFO,
+            runtime_vault_path=record.path,
+            runtime_vault_version=record.version,
+            runtime_vault_is_active=is_active,
+        )
         return RuntimeVaultResolvedSecret(
             path=record.path,
             version=record.version,
@@ -354,8 +423,36 @@ class RuntimeVaultStore:
             env=record.env,
             service=record.service,
             secret_name=record.secret_name,
-            is_active=activation is not None and activation.version == record.version,
+            is_active=is_active,
         )
+
+    async def delete_secret(self, path: str) -> RuntimeVaultSecretDeletion:
+        canonical_path = canonical_runtime_vault_path(path)
+        path_versions_key = self.path_versions_key(canonical_path)
+        versions = tuple(sorted(await self._redis.smembers(path_versions_key)))
+        activation = await self.get_activation(canonical_path)
+        deleted = await self._delete_path(
+            path_versions_key=path_versions_key,
+            path_key=self.path_key(canonical_path),
+            activation_key=self.activation_key(canonical_path),
+            version_key_prefix=self.version_key_prefix(canonical_path),
+            path=canonical_path,
+        )
+        if not deleted:
+            raise RuntimeVaultNotFoundError(canonical_path)
+        deletion = RuntimeVaultSecretDeletion(
+            path=canonical_path,
+            deleted_versions=versions,
+            active_version=activation.version if activation is not None else None,
+        )
+        _log_audit_event(
+            "runtime_vault_secret_delete",
+            level=logging.INFO,
+            runtime_vault_path=canonical_path,
+            runtime_vault_deleted_version_count=len(deletion.deleted_versions),
+            runtime_vault_active_version=deletion.active_version or "",
+        )
+        return deletion
 
     async def _write_version(
         self,
@@ -412,6 +509,31 @@ class RuntimeVaultStore:
                 activation_key,
                 activated_at,
                 activated_by or "",
+            ],
+        )
+        return _script_result_succeeded(result)
+
+    async def _delete_path(
+        self,
+        *,
+        path_versions_key: str,
+        path_key: str,
+        activation_key: str,
+        version_key_prefix: str,
+        path: str,
+    ) -> bool:
+        result = await self._eval_pinned_script(
+            script_name="delete_secret",
+            script=DELETE_SECRET_LUA,
+            expected_sha=DELETE_SECRET_LUA_SHA,
+            numkeys=4,
+            keys_and_args=[
+                path_versions_key,
+                path_key,
+                activation_key,
+                self.all_paths_key,
+                version_key_prefix,
+                path,
             ],
         )
         return _script_result_succeeded(result)
@@ -531,6 +653,27 @@ def canonical_runtime_vault_path(path: str) -> str:
     if any(not part for part in parts):
         raise ValueError("runtime vault path segments must be non-empty")
     return "/".join(parts)
+
+
+def canonical_runtime_vault_prefix(prefix: str) -> str:
+    stripped = prefix.strip().strip("/")
+    if not stripped:
+        raise ValueError("runtime vault prefix is required")
+    parts = [part.strip() for part in stripped.split("/")]
+    if len(parts) not in (1, 2, 3):
+        raise ValueError(
+            "runtime vault prefix must contain env or env/service or env/service/secret_name"
+        )
+    if any(not part for part in parts):
+        raise ValueError("runtime vault prefix segments must be non-empty")
+    canonical_parts = [
+        canonical_runtime_vault_field(parts[0], field_name="env"),
+    ]
+    if len(parts) >= 2:
+        canonical_parts.append(canonical_runtime_vault_field(parts[1], field_name="service"))
+    if len(parts) == 3:
+        canonical_parts.append(canonical_secret_name(parts[2]))
+    return "/".join(canonical_parts)
 
 
 def canonical_runtime_vault_version(version: str | None) -> str:

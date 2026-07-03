@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from inspect import isawaitable
 from typing import Any, Callable
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from redis.exceptions import NoScriptError
 
@@ -17,6 +17,7 @@ from wm_runtime_vault.bootstrap import (
 )
 from wm_runtime_vault.store import (
     ACTIVATE_VERSION_LUA_SHA,
+    DELETE_SECRET_LUA_SHA,
     WRITE_VERSION_LUA_SHA,
 )
 
@@ -130,6 +131,8 @@ class FakeRedis:
             return await self._eval_write_version(keys, args)
         if sha == ACTIVATE_VERSION_LUA_SHA:
             return await self._eval_activate_version(keys, args)
+        if sha == DELETE_SECRET_LUA_SHA:
+            return await self._eval_delete_secret(keys, args)
         raise RuntimeError(f"unexpected script sha {sha}")
 
     async def acl_whoami(self) -> str:
@@ -223,6 +226,30 @@ class FakeRedis:
                 "secret_name": bucket["secret_name"],
             }
         )
+        return 1
+
+    async def _eval_delete_secret(self, keys: list[str], args: list[str]) -> int:
+        path_versions_key, path_key, activation_key, all_paths_key = keys
+        version_key_prefix, path = args
+        versions = sorted(self.state.sets.get(path_versions_key, set()))
+        if not versions and path_key not in self.state.hashes and activation_key not in self.state.hashes:
+            return 0
+        for version in versions:
+            version_key = f"{version_key_prefix}{quote(version, safe='')}"
+            await self._check("write", version_key)
+            self.state.hashes.pop(version_key, None)
+        await self._check("write", path_versions_key)
+        self.state.sets.pop(path_versions_key, None)
+        await self._check("write", path_key)
+        self.state.hashes.pop(path_key, None)
+        await self._check("write", activation_key)
+        self.state.hashes.pop(activation_key, None)
+        await self._check("write", all_paths_key)
+        bucket = self.state.sets.get(all_paths_key)
+        if bucket is not None and path in bucket:
+            bucket.remove(path)
+            if not bucket:
+                self.state.sets.pop(all_paths_key, None)
         return 1
 
 

@@ -156,6 +156,13 @@ class RuntimeVaultResolvedSecret:
 
 
 @dataclass(frozen=True)
+class RuntimeVaultSecretDeletion:
+    path: str
+    deleted_versions: tuple[str, ...]
+    active_version: str | None
+
+
+@dataclass(frozen=True)
 class RuntimeVaultActivation:
     path: str
     version: str
