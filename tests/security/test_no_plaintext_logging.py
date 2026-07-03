@@ -233,6 +233,7 @@ def test_read_list_delete_logging_do_not_leak_plaintext(caplog) -> None:
     delete_record = next(record for record in caplog.records if record.msg == "runtime_vault_secret_delete")
     assert delete_record.runtime_vault_path == PATH
     assert delete_record.runtime_vault_deleted_version_count == 1
+    assert delete_record.runtime_vault_active_version == "rv_log_delete_v1"
     assert SECRET_VALUE not in caplog.text
 
 

@@ -178,6 +178,27 @@ def test_store_delete_secret_uses_pinned_evalsha_script() -> None:
     asyncio.run(scenario())
 
 
+def test_store_delete_secret_cleans_stale_path_index_entries() -> None:
+    async def scenario() -> None:
+        redis = FakeRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        stale_path = "prod/wm-lag/STALE_ONLY"
+        await redis.sadd(store.all_paths_key, stale_path)
+
+        assert await store.list_paths("prod/wm-lag") == [stale_path]
+
+        deletion = await store.delete_secret(stale_path)
+
+        assert deletion.path == stale_path
+        assert deletion.deleted_versions == ()
+        assert deletion.active_version is None
+        assert await store.list_paths("prod/wm-lag") == []
+        with pytest.raises(RuntimeVaultNotFoundError, match="runtime vault secret not found"):
+            await store.delete_secret(stale_path)
+
+    asyncio.run(scenario())
+
+
 def test_store_rejects_version_conflicts_under_pinned_write_script() -> None:
     async def scenario() -> None:
         redis = FakeRedis()

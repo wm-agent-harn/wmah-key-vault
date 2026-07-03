@@ -121,7 +121,7 @@ class FakeRedis:
         self.command_log.append(("script_load", sha))
         return sha
 
-    async def evalsha(self, sha: str, numkeys: int, *keys_and_args: str) -> int:
+    async def evalsha(self, sha: str, numkeys: int, *keys_and_args: str) -> Any:
         if sha not in self.loaded_scripts:
             raise NoScriptError()
         self.command_log.append(("evalsha", sha))
@@ -228,11 +228,19 @@ class FakeRedis:
         )
         return 1
 
-    async def _eval_delete_secret(self, keys: list[str], args: list[str]) -> int:
+    async def _eval_delete_secret(self, keys: list[str], args: list[str]) -> int | list[Any]:
         path_versions_key, path_key, activation_key, all_paths_key = keys
         version_key_prefix, path = args
         versions = sorted(self.state.sets.get(path_versions_key, set()))
-        if not versions and path_key not in self.state.hashes and activation_key not in self.state.hashes:
+        active_version = self.state.hashes.get(activation_key, {}).get("version", "")
+        bucket = self.state.sets.get(all_paths_key)
+        path_in_index = bucket is not None and path in bucket
+        if (
+            not versions
+            and path_key not in self.state.hashes
+            and activation_key not in self.state.hashes
+            and not path_in_index
+        ):
             return 0
         for version in versions:
             version_key = f"{version_key_prefix}{quote(version, safe='')}"
@@ -250,7 +258,7 @@ class FakeRedis:
             bucket.remove(path)
             if not bucket:
                 self.state.sets.pop(all_paths_key, None)
-        return 1
+        return [1, active_version, *versions]
 
 
 

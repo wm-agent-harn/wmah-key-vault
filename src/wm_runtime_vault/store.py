@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
@@ -30,6 +31,12 @@ from wm_runtime_vault.models import (
 )
 
 _AUDIT_LOGGER = logging.getLogger("wm_runtime_vault.audit")
+
+
+@dataclass(frozen=True)
+class _RuntimeVaultDeleteScriptResult:
+    deleted_versions: tuple[str, ...]
+    active_version: str | None
 
 WRITE_VERSION_LUA = """
 if redis.call("EXISTS", KEYS[1]) == 1 then
@@ -137,10 +144,19 @@ local function urlencode(value)
 end
 
 local versions = redis.call("SMEMBERS", KEYS[1])
+table.sort(versions)
+local path_exists = redis.call("EXISTS", KEYS[2]) == 1
+local activation_exists = redis.call("EXISTS", KEYS[3]) == 1
+local path_in_index = redis.call("SISMEMBER", KEYS[4], ARGV[2]) == 1
+local active_version = ""
+if activation_exists then
+  active_version = redis.call("HGET", KEYS[3], "version") or ""
+end
 if
   #versions == 0 and
-  redis.call("EXISTS", KEYS[2]) == 0 and
-  redis.call("EXISTS", KEYS[3]) == 0
+  not path_exists and
+  not activation_exists and
+  not path_in_index
 then
   return 0
 end
@@ -149,7 +165,11 @@ for _, version in ipairs(versions) do
 end
 redis.call("DEL", KEYS[1], KEYS[2], KEYS[3])
 redis.call("SREM", KEYS[4], ARGV[2])
-return 1
+local result = {1, active_version}
+for _, version in ipairs(versions) do
+  result[#result + 1] = version
+end
+return result
 """.strip()
 DELETE_SECRET_LUA_SHA = hashlib.sha1(
     DELETE_SECRET_LUA.encode("utf-8"),
@@ -428,11 +448,8 @@ class RuntimeVaultStore:
 
     async def delete_secret(self, path: str) -> RuntimeVaultSecretDeletion:
         canonical_path = canonical_runtime_vault_path(path)
-        path_versions_key = self.path_versions_key(canonical_path)
-        versions = tuple(sorted(await self._redis.smembers(path_versions_key)))
-        activation = await self.get_activation(canonical_path)
         deleted = await self._delete_path(
-            path_versions_key=path_versions_key,
+            path_versions_key=self.path_versions_key(canonical_path),
             path_key=self.path_key(canonical_path),
             activation_key=self.activation_key(canonical_path),
             version_key_prefix=self.version_key_prefix(canonical_path),
@@ -442,8 +459,8 @@ class RuntimeVaultStore:
             raise RuntimeVaultNotFoundError(canonical_path)
         deletion = RuntimeVaultSecretDeletion(
             path=canonical_path,
-            deleted_versions=versions,
-            active_version=activation.version if activation is not None else None,
+            deleted_versions=deleted.deleted_versions,
+            active_version=deleted.active_version,
         )
         _log_audit_event(
             "runtime_vault_secret_delete",
@@ -521,7 +538,7 @@ class RuntimeVaultStore:
         activation_key: str,
         version_key_prefix: str,
         path: str,
-    ) -> bool:
+    ) -> _RuntimeVaultDeleteScriptResult | None:
         result = await self._eval_pinned_script(
             script_name="delete_secret",
             script=DELETE_SECRET_LUA,
@@ -536,7 +553,9 @@ class RuntimeVaultStore:
                 path,
             ],
         )
-        return _script_result_succeeded(result)
+        if not _script_result_succeeded(result):
+            return None
+        return _parse_delete_secret_script_result(result)
 
     async def _eval_pinned_script(
         self,
@@ -725,4 +744,30 @@ def _version_part(version: str) -> str:
 def _script_result_succeeded(result: Any) -> bool:
     if isinstance(result, bytes):
         result = result.decode("utf-8")
+    if isinstance(result, (list, tuple)):
+        if not result:
+            return False
+        return _script_result_succeeded(result[0])
     return str(result) == "1"
+
+
+def _parse_delete_secret_script_result(result: Any) -> _RuntimeVaultDeleteScriptResult:
+    if not isinstance(result, (list, tuple)) or len(result) < 2:
+        raise RuntimeError("runtime vault delete_secret script returned malformed payload")
+    marker = _script_result_item(result[0])
+    if marker != "1":
+        raise RuntimeError(f"runtime vault delete_secret script returned unexpected status {marker!r}")
+    active_version = _script_result_item(result[1]) or None
+    deleted_versions = tuple(_script_result_item(item) for item in result[2:])
+    return _RuntimeVaultDeleteScriptResult(
+        deleted_versions=deleted_versions,
+        active_version=active_version,
+    )
+
+
+def _script_result_item(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    return str(value)

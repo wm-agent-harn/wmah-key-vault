@@ -229,6 +229,30 @@ def test_real_redis_read_list_delete_contracts(
     asyncio.run(scenario())
 
 
+def test_real_redis_delete_cleans_stale_path_index_entries(
+    real_redis_urls: dict[str, str],
+) -> None:
+    async def scenario() -> None:
+        admin_client = redis.from_url(real_redis_urls["admin"], decode_responses=True)
+        try:
+            admin_store = RuntimeVaultStore(admin_client, key_prefix="lag", master_key=RAW_MASTER_KEY)
+            stale_path = "prod/wm-lag/STALE_ONLY"
+            await admin_client.sadd(admin_store.all_paths_key, stale_path)
+
+            assert await admin_store.list_paths("prod/wm-lag") == [stale_path]
+
+            deletion = await admin_store.delete_secret(stale_path)
+            assert deletion.deleted_versions == ()
+            assert deletion.active_version is None
+            assert await admin_store.list_paths("prod/wm-lag") == []
+            with pytest.raises(RuntimeVaultNotFoundError, match="runtime vault secret not found"):
+                await admin_store.delete_secret(stale_path)
+        finally:
+            await admin_client.aclose()
+
+    asyncio.run(scenario())
+
+
 def _wait_for_port(host_port: int) -> None:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
