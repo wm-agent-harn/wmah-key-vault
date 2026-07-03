@@ -14,6 +14,7 @@ import redis.asyncio as redis
 
 from tests.integration._fake_redis import runner_env
 from wm_runtime_vault.bootstrap import RuntimeVaultRunnerError, prepare_runtime_vault_command
+from wm_runtime_vault.models import RuntimeVaultNotFoundError
 from wm_runtime_vault.store import RuntimeVaultStore
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
@@ -177,6 +178,77 @@ def test_real_redis_mutation_and_runner_provenance_contracts(
                 master_key_fd=3,
                 base_env=runner_env(provenance="batch_bootstrap"),
             )
+
+    asyncio.run(scenario())
+
+
+def test_real_redis_read_list_delete_contracts(
+    real_redis_urls: dict[str, str],
+) -> None:
+    async def scenario() -> None:
+        admin_client = redis.from_url(real_redis_urls["admin"], decode_responses=True)
+        try:
+            admin_store = RuntimeVaultStore(admin_client, key_prefix="lag", master_key=RAW_MASTER_KEY)
+            await admin_store.write_secret(
+                path="prod/wm-lag/DATABASE_URL",
+                value="postgres://gateway-user:pw@db/v2",
+                env="prod",
+                service="wm-lag",
+                secret_name="DATABASE_URL",
+                version="rv_real_read_v1",
+                activate=True,
+            )
+            await admin_store.write_secret(
+                path="prod/wm-lag/API_TOKEN",
+                value="api-token-v2",
+                env="prod",
+                service="wm-lag",
+                secret_name="API_TOKEN",
+                version="rv real delete v1",
+                activate=True,
+            )
+
+            resolved = await admin_store.read_latest("prod/wm-lag/DATABASE_URL")
+            assert resolved.value == "postgres://gateway-user:pw@db/v2"
+
+            paths = await admin_store.list_paths("prod/wm-lag")
+            assert paths == [
+                "prod/wm-lag/API_TOKEN",
+                "prod/wm-lag/DATABASE_URL",
+            ]
+
+            deletion = await admin_store.delete_secret("prod/wm-lag/API_TOKEN")
+            assert deletion.deleted_versions == ("rv real delete v1",)
+            assert deletion.active_version == "rv real delete v1"
+            assert await admin_store.list_paths("prod/wm-lag") == ["prod/wm-lag/DATABASE_URL"]
+            with pytest.raises(RuntimeVaultNotFoundError, match="runtime vault secret not found"):
+                await admin_store.read_latest("prod/wm-lag/API_TOKEN")
+        finally:
+            await admin_client.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_real_redis_delete_cleans_stale_path_index_entries(
+    real_redis_urls: dict[str, str],
+) -> None:
+    async def scenario() -> None:
+        admin_client = redis.from_url(real_redis_urls["admin"], decode_responses=True)
+        try:
+            admin_store = RuntimeVaultStore(admin_client, key_prefix="lag", master_key=RAW_MASTER_KEY)
+            stale_path = "prod/wm-lag/STALE_ONLY"
+            await admin_client.sadd(admin_store.all_paths_key, stale_path)
+
+            assert await admin_store.list_paths("prod/wm-lag") == [stale_path]
+
+            deletion = await admin_store.delete_secret(stale_path)
+            assert deletion.deleted_versions == ()
+            assert deletion.active_version is None
+            assert await admin_store.list_paths("prod/wm-lag") == []
+            with pytest.raises(RuntimeVaultNotFoundError, match="runtime vault secret not found"):
+                await admin_store.delete_secret(stale_path)
+        finally:
+            await admin_client.aclose()
 
     asyncio.run(scenario())
 

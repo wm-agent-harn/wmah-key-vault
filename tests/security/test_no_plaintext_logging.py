@@ -170,6 +170,7 @@ def test_success_logging_emits_audit_events_without_leaking_plaintext(
     events = [record.msg for record in caplog.records]
     assert "runtime_vault_secret_write" in events
     assert "runtime_vault_secret_activate" in events
+    assert "runtime_vault_read_access" in events
     assert "runtime_vault_runner_inject_success" in events
 
     write_record = next(record for record in caplog.records if record.msg == "runtime_vault_secret_write")
@@ -189,6 +190,50 @@ def test_success_logging_emits_audit_events_without_leaking_plaintext(
     assert inject_record.runtime_vault_env_vars == ("DATABASE_URL",)
     assert inject_record.runtime_vault_runner_principal == "rv_gateway"
     assert inject_record.runtime_vault_runner_provenance == "gateway_bootstrap"
+    assert SECRET_VALUE not in caplog.text
+
+
+def test_read_list_delete_logging_do_not_leak_plaintext(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="wm_runtime_vault.audit")
+
+    async def scenario() -> None:
+        state = SharedRedisState()
+        store = RuntimeVaultStore(FakeRedis(state), key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=PATH,
+            value=SECRET_VALUE,
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_log_delete_v1",
+            activate=True,
+        )
+        resolved = await store.read_latest(PATH)
+        paths = await store.list_paths("prod/wm-lag")
+        deletion = await store.delete_secret(PATH)
+
+        assert resolved.value == SECRET_VALUE
+        assert paths == [PATH]
+        assert deletion.deleted_versions == ("rv_log_delete_v1",)
+
+    asyncio.run(scenario())
+
+    events = [record.msg for record in caplog.records]
+    assert "runtime_vault_read_access" in events
+    assert "runtime_vault_secret_delete" in events
+
+    list_record = next(
+        record
+        for record in caplog.records
+        if record.msg == "runtime_vault_read_access" and hasattr(record, "runtime_vault_prefix")
+    )
+    assert list_record.runtime_vault_prefix == "prod/wm-lag"
+    assert list_record.runtime_vault_path_count == 1
+
+    delete_record = next(record for record in caplog.records if record.msg == "runtime_vault_secret_delete")
+    assert delete_record.runtime_vault_path == PATH
+    assert delete_record.runtime_vault_deleted_version_count == 1
+    assert delete_record.runtime_vault_active_version == "rv_log_delete_v1"
     assert SECRET_VALUE not in caplog.text
 
 

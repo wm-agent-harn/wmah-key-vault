@@ -13,8 +13,10 @@ from wm_runtime_vault.models import (
 )
 from wm_runtime_vault.store import (
     ACTIVATE_VERSION_LUA_SHA,
+    DELETE_SECRET_LUA_SHA,
     WRITE_VERSION_LUA_SHA,
     RuntimeVaultStore,
+    canonical_runtime_vault_prefix,
 )
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
@@ -92,6 +94,107 @@ def test_store_uses_runtime_vault_namespace_and_pinned_evalsha_scripts() -> None
             ("script_load", WRITE_VERSION_LUA_SHA),
             ("script_load", ACTIVATE_VERSION_LUA_SHA),
         ]
+
+    asyncio.run(scenario())
+
+
+def test_store_lists_paths_by_prefix() -> None:
+    async def scenario() -> None:
+        redis = FakeRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_20260627_v1",
+        )
+        await store.write_secret(
+            path="prod/wm-lag/API_TOKEN",
+            value="api-token-v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="API_TOKEN",
+            version="rv_20260627_api_v1",
+        )
+        await store.write_secret(
+            path="prod/wm-batch/BATCH_TOKEN",
+            value="batch-token-v1",
+            env="prod",
+            service="wm-batch",
+            secret_name="BATCH_TOKEN",
+            version="rv_20260627_batch_v1",
+        )
+
+        assert canonical_runtime_vault_prefix(" prod/wm-lag ") == "prod/wm-lag"
+        assert await store.list_paths("prod/wm-lag") == [
+            "prod/wm-lag/API_TOKEN",
+            "prod/wm-lag/DATABASE_URL",
+        ]
+        assert await store.list_paths("prod") == [
+            "prod/wm-batch/BATCH_TOKEN",
+            "prod/wm-lag/API_TOKEN",
+            "prod/wm-lag/DATABASE_URL",
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_store_delete_secret_uses_pinned_evalsha_script() -> None:
+    async def scenario() -> None:
+        redis = FakeRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv delete v1",
+            activate=True,
+        )
+        await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v2",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_delete_v2",
+            activate=False,
+        )
+
+        deletion = await store.delete_secret(RUNTIME_SECRET_PATH)
+
+        assert deletion.path == RUNTIME_SECRET_PATH
+        assert deletion.deleted_versions == ("rv delete v1", "rv_delete_v2")
+        assert deletion.active_version == "rv delete v1"
+        with pytest.raises(RuntimeVaultNotFoundError, match="runtime vault secret not found"):
+            await store.read_latest(RUNTIME_SECRET_PATH)
+        assert await store.list_paths("prod/wm-lag") == []
+        assert ("evalsha", DELETE_SECRET_LUA_SHA) in redis.command_log
+        assert ("script_load", DELETE_SECRET_LUA_SHA) in redis.command_log
+
+    asyncio.run(scenario())
+
+
+def test_store_delete_secret_cleans_stale_path_index_entries() -> None:
+    async def scenario() -> None:
+        redis = FakeRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        stale_path = "prod/wm-lag/STALE_ONLY"
+        await redis.sadd(store.all_paths_key, stale_path)
+
+        assert await store.list_paths("prod/wm-lag") == [stale_path]
+
+        deletion = await store.delete_secret(stale_path)
+
+        assert deletion.path == stale_path
+        assert deletion.deleted_versions == ()
+        assert deletion.active_version is None
+        assert await store.list_paths("prod/wm-lag") == []
+        with pytest.raises(RuntimeVaultNotFoundError, match="runtime vault secret not found"):
+            await store.delete_secret(stale_path)
 
     asyncio.run(scenario())
 
@@ -242,6 +345,13 @@ def test_store_rejects_invalid_env_service_and_version_inputs() -> None:
             )
 
     asyncio.run(scenario())
+
+
+def test_store_rejects_invalid_prefix_shape() -> None:
+    with pytest.raises(ValueError, match="env or env/service or env/service/secret_name"):
+        canonical_runtime_vault_prefix("prod/wm-lag/DATABASE_URL/extra")
+    with pytest.raises(ValueError, match="prefix is required"):
+        canonical_runtime_vault_prefix(" / ")
 
 
 def test_store_detects_metadata_tamper() -> None:
