@@ -361,18 +361,24 @@ class RuntimeVaultStore:
         versions = await self._redis.smembers(self.path_versions_key(canonical_path))
         if version is not None:
             resolved_version = canonical_specific_version(version)
-            if resolved_version in versions and await self._redis.hgetall(
+            if resolved_version not in versions or not await self._redis.hgetall(
                 self.version_key(canonical_path, resolved_version)
             ):
-                return "ok"
-            return "version_not_found" if versions else "path_not_found"
-        if not versions:
-            return "path_not_found"
-        activation = await self.get_activation(canonical_path)
-        if activation is None:
-            return "no_active_version"
-        if not await self._redis.hgetall(self.version_key(canonical_path, activation.version)):
-            return "active_version_missing"
+                return "version_not_found" if versions else "path_not_found"
+            target_version = resolved_version
+        else:
+            if not versions:
+                return "path_not_found"
+            activation = await self.get_activation(canonical_path)
+            if activation is None:
+                return "no_active_version"
+            if not await self._redis.hgetall(self.version_key(canonical_path, activation.version)):
+                return "active_version_missing"
+            target_version = activation.version
+        try:
+            await self.read_version(canonical_path, target_version)
+        except RuntimeVaultCryptoError:
+            return "decrypt_failed"
         return "ok"
 
     async def activate_secret(

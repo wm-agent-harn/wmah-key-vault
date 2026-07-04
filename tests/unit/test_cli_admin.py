@@ -555,3 +555,32 @@ def test_env_check_rejects_empty_env_flag(fake_redis: FakeRedis, tmp_path) -> No
             ]
         )
     assert "runtime vault env is required" in str(excinfo.value)
+
+
+def test_env_check_reports_decrypt_failed_with_wrong_master_key(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, tmp_path, capsys) -> None:
+    monkeypatch.setenv("WM_SECRET_VALUE", "postgres://user:pass@db/v1")
+    base_argv = [
+        "--redis-url",
+        "redis://example/0",
+        "--redis-key-prefix",
+        "lag",
+        "--master-key-fd",
+        "3",
+    ]
+    cli_admin.main(
+        base_argv
+        + ["write", SECRET_PATH, "--value-env", "WM_SECRET_VALUE", "--activate", "--version", "rv_20260704_v1"]
+    )
+    capsys.readouterr()
+
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(f"DATABASE_URL: {SECRET_PATH}", encoding="utf-8")
+
+    monkeypatch.setattr(cli_admin, "load_master_key", lambda **_kwargs: b"fedcba9876543210fedcba9876543210")
+    exit_code = cli_admin.main(base_argv + ["env", "check", str(manifest_path)])
+    assert exit_code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["failures"] == [
+        {"env_var": "DATABASE_URL", "path": SECRET_PATH, "reason": "decrypt_failed"}
+    ]
