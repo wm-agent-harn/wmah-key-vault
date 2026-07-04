@@ -338,3 +338,37 @@ def test_prepare_runtime_vault_command_verifies_runner_principal_before_manifest
     asyncio.run(scenario())
     assert manifest_loaded is False
     assert master_key_loaded is False
+
+
+def test_prepare_runtime_vault_command_resolves_non_secret_default_without_vault_lookup(tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        # Vault is intentionally empty: a required non-secret binding must
+        # resolve from its manifest default with no vault lookup at all.
+        manifest_path = tmp_path / "runtime-vault.yaml"
+        manifest_path.write_text(
+            """
+LOG_LEVEL:
+  secret: false
+  default: info
+  description: plain config injected without vault lookup
+  owner: wm-infra
+""".strip(),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "wm_runtime_vault.bootstrap.load_master_key",
+            lambda **_kwargs: RAW_MASTER_KEY,
+        )
+        prepared = await prepare_runtime_vault_command(
+            redis_url="redis://example/0",
+            redis_key_prefix="lag",
+            manifest_path=str(manifest_path),
+            argv=["python3", "-c", "print('ok')"],
+            master_key_fd=3,
+            base_env=runner_env(extra={master_key_module.INHERITED_FDS_ENV: "3"}),
+            redis_client_factory=lambda _url: fake_redis,
+        )
+        assert prepared.env["LOG_LEVEL"] == "info"
+        assert prepared.resolved == []
+
+    asyncio.run(scenario())

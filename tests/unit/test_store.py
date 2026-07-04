@@ -397,3 +397,29 @@ def test_store_rejects_replayed_record_under_wrong_version_key() -> None:
             await store.read_version(RUNTIME_SECRET_PATH, "rv_20260627_v2")
 
     asyncio.run(scenario())
+
+
+def test_resolution_status_reports_decrypt_failed_and_active_version_missing() -> None:
+    async def scenario() -> None:
+        redis = FakeRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_20260627_v1",
+            activate=True,
+        )
+        assert await store.resolution_status(RUNTIME_SECRET_PATH) == "ok"
+        assert await store.resolution_status(RUNTIME_SECRET_PATH, "rv_20260627_v1") == "ok"
+
+        wrong_key_store = RuntimeVaultStore(redis, key_prefix="lag", master_key=b"fedcba9876543210fedcba9876543210")
+        assert await wrong_key_store.resolution_status(RUNTIME_SECRET_PATH) == "decrypt_failed"
+        assert await wrong_key_store.resolution_status(RUNTIME_SECRET_PATH, "rv_20260627_v1") == "decrypt_failed"
+
+        del redis.hashes[store.version_key(RUNTIME_SECRET_PATH, "rv_20260627_v1")]
+        assert await store.resolution_status(RUNTIME_SECRET_PATH) == "active_version_missing"
+
+    asyncio.run(scenario())

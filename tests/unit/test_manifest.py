@@ -111,3 +111,137 @@ DATABASE_URL:
   path: prod/wm-lag/OTHER_DATABASE_URL
 """.strip()
         )
+
+def test_load_runtime_vault_manifest_parses_metadata_fields_and_shorthand_defaults(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL:
+  path: prod/wm-lag/DATABASE_URL
+  description: primary database connection string
+  owner: wm-infra
+SHORTHAND: prod/wm-lag/SHORTHAND
+""".strip(),
+        encoding="utf-8",
+    )
+
+    manifest = load_runtime_vault_manifest(str(manifest_path))
+    dict_binding, shorthand_binding = manifest.bindings
+    assert dict_binding.description == "primary database connection string"
+    assert dict_binding.owner == "wm-infra"
+    assert dict_binding.secret is True
+    assert dict_binding.default is None
+    assert shorthand_binding.description is None
+    assert shorthand_binding.owner is None
+    assert shorthand_binding.secret is True
+    assert shorthand_binding.default is None
+    assert shorthand_binding.required is True
+
+
+def test_load_runtime_vault_manifest_parses_non_secret_binding_with_default(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+LOG_LEVEL:
+  secret: false
+  default: info
+  description: plain config, never stored in vault
+""".strip(),
+        encoding="utf-8",
+    )
+
+    manifest = load_runtime_vault_manifest(str(manifest_path))
+    binding = manifest.bindings[0]
+    assert binding.secret is False
+    assert binding.default == "info"
+    assert binding.path is None
+    assert binding.version is None
+    assert binding.required is True
+
+
+def test_load_runtime_vault_manifest_rejects_invalid_secret_default_combinations(tmp_path: Path) -> None:
+    cases = [
+        (
+            "no-default",
+            """
+LOG_LEVEL:
+  secret: false
+""",
+            "requires a default when secret is false",
+        ),
+        (
+            "path-on-non-secret",
+            """
+LOG_LEVEL:
+  secret: false
+  default: info
+  path: prod/wm-lag/LOG_LEVEL
+""",
+            "must not set path when secret is false",
+        ),
+        (
+            "version-on-non-secret",
+            """
+LOG_LEVEL:
+  secret: false
+  default: info
+  version: rv_20260701_v1
+""",
+            "must not set version when secret is false",
+        ),
+        (
+            "default-on-secret",
+            """
+DATABASE_URL:
+  path: prod/wm-lag/DATABASE_URL
+  default: postgres://localhost/dev
+""",
+            "must not set default when secret is true",
+        ),
+        (
+            "non-string-default",
+            """
+HTTP_PORT:
+  secret: false
+  default: 8080
+""",
+            "HTTP_PORT.default must be a non-empty string",
+        ),
+        (
+            "non-string-description",
+            """
+DATABASE_URL:
+  path: prod/wm-lag/DATABASE_URL
+  description: true
+""",
+            "DATABASE_URL.description must be a non-empty string",
+        ),
+    ]
+    for name, body, match in cases:
+        manifest_path = tmp_path / f"{name}.yaml"
+        manifest_path.write_text(body.strip(), encoding="utf-8")
+        with pytest.raises(RuntimeVaultRunnerError, match=match):
+            load_runtime_vault_manifest(str(manifest_path))
+
+
+def test_fallback_parser_parses_numeric_scalars_like_yaml() -> None:
+    parsed = _parse_simple_yaml_mapping(
+        """
+HTTP_PORT:
+  secret: false
+  default: 8080
+RATIO:
+  secret: false
+  default: 0.25
+DATABASE_URL:
+  path: prod/wm-lag/DATABASE_URL
+  required: 1
+""".strip()
+    )
+    assert parsed["HTTP_PORT"]["default"] == 8080
+    assert isinstance(parsed["HTTP_PORT"]["default"], int)
+    assert parsed["RATIO"]["default"] == 0.25
+    assert isinstance(parsed["RATIO"]["default"], float)
+    assert parsed["DATABASE_URL"]["required"] == 1
+    assert isinstance(parsed["DATABASE_URL"]["required"], int)
+    assert parsed["DATABASE_URL"]["path"] == "prod/wm-lag/DATABASE_URL"

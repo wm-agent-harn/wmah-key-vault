@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,9 +32,13 @@ class RuntimeVaultRunnerError(Exception):
 @dataclass(frozen=True)
 class RuntimeVaultManifestBinding:
     env_var: str
-    path: str
+    path: str | None
     required: bool
     version: str | None
+    description: str | None = None
+    owner: str | None = None
+    secret: bool = True
+    default: str | None = None
 
     @property
     def uses_active(self) -> bool:
@@ -94,10 +99,42 @@ def _parse_binding(env_var: str, raw_binding: Any) -> RuntimeVaultManifestBindin
         )
     if not isinstance(raw_binding, dict):
         raise RuntimeVaultRunnerError(f"manifest binding for {normalized_env_var} must be a string or mapping")
+    description = _optional_string_field(normalized_env_var, raw_binding, "description")
+    owner = _optional_string_field(normalized_env_var, raw_binding, "owner")
+    default = _optional_string_field(normalized_env_var, raw_binding, "default")
+    raw_secret = raw_binding.get("secret")
+    secret = True if raw_secret is None else _parse_bool(raw_secret, field_name=f"{normalized_env_var}.secret")
+    required = _resolve_required_flag(normalized_env_var, raw_binding)
+    if not secret:
+        if raw_binding.get("path") is not None or raw_binding.get("runtime_vault_path") is not None:
+            raise RuntimeVaultRunnerError(
+                f"manifest binding for {normalized_env_var} must not set path when secret is false"
+            )
+        if raw_binding.get("version") is not None or raw_binding.get("selector") is not None:
+            raise RuntimeVaultRunnerError(
+                f"manifest binding for {normalized_env_var} must not set version when secret is false"
+            )
+        if default is None:
+            raise RuntimeVaultRunnerError(
+                f"manifest binding for {normalized_env_var} requires a default when secret is false"
+            )
+        return RuntimeVaultManifestBinding(
+            env_var=normalized_env_var,
+            path=None,
+            required=required,
+            version=None,
+            description=description,
+            owner=owner,
+            secret=False,
+            default=default,
+        )
+    if default is not None:
+        raise RuntimeVaultRunnerError(
+            f"manifest binding for {normalized_env_var} must not set default when secret is true"
+        )
     raw_path = raw_binding.get("path") or raw_binding.get("runtime_vault_path")
     if not isinstance(raw_path, str):
         raise RuntimeVaultRunnerError(f"manifest binding for {normalized_env_var} requires a string path")
-    required = _resolve_required_flag(normalized_env_var, raw_binding)
     raw_version = raw_binding.get("version")
     if raw_version is None:
         raw_version = raw_binding.get("selector")
@@ -110,6 +147,8 @@ def _parse_binding(env_var: str, raw_binding: Any) -> RuntimeVaultManifestBindin
         path=canonical_runtime_vault_path(raw_path),
         required=required,
         version=version,
+        description=description,
+        owner=owner,
     )
 
 
@@ -123,6 +162,16 @@ def _validate_env_var_target(env_var: str) -> str:
             f"manifest binding for {env_var} targets a gateway-only or bootstrap-protected env var"
         )
     return normalized
+
+
+
+def _optional_string_field(env_var: str, raw_binding: dict[str, Any], field: str) -> str | None:
+    value = raw_binding.get(field)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeVaultRunnerError(f"manifest field {env_var}.{field} must be a non-empty string")
+    return value
 
 
 
@@ -228,4 +277,8 @@ def _parse_scalar(value: str) -> Any:
         return None
     if value.startswith("{") or value.startswith("["):
         return json.loads(value)
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)", value):
+        return int(value)
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)\.[0-9]+", value):
+        return float(value)
     return value
