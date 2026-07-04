@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -276,4 +277,8 @@ def _parse_scalar(value: str) -> Any:
         return None
     if value.startswith("{") or value.startswith("["):
         return json.loads(value)
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)", value):
+        return int(value)
+    if re.fullmatch(r"-?(?:0|[1-9][0-9]*)\.[0-9]+", value):
+        return float(value)
     return value

@@ -222,3 +222,26 @@ DATABASE_URL:
         manifest_path.write_text(body.strip(), encoding="utf-8")
         with pytest.raises(RuntimeVaultRunnerError, match=match):
             load_runtime_vault_manifest(str(manifest_path))
+
+
+def test_fallback_parser_parses_numeric_scalars_like_yaml() -> None:
+    parsed = _parse_simple_yaml_mapping(
+        """
+HTTP_PORT:
+  secret: false
+  default: 8080
+RATIO:
+  secret: false
+  default: 0.25
+DATABASE_URL:
+  path: prod/wm-lag/DATABASE_URL
+  required: 1
+""".strip()
+    )
+    assert parsed["HTTP_PORT"]["default"] == 8080
+    assert isinstance(parsed["HTTP_PORT"]["default"], int)
+    assert parsed["RATIO"]["default"] == 0.25
+    assert isinstance(parsed["RATIO"]["default"], float)
+    assert parsed["DATABASE_URL"]["required"] == 1
+    assert isinstance(parsed["DATABASE_URL"]["required"], int)
+    assert parsed["DATABASE_URL"]["path"] == "prod/wm-lag/DATABASE_URL"
