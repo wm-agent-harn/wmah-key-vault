@@ -80,6 +80,17 @@ async def prepare_runtime_vault_command(
         resolved: list[RuntimeVaultResolvedSecret] = []
         injected_env_vars: list[str] = []
         for binding in manifest.bindings:
+            if not binding.secret:
+                if binding.default is None:
+                    if binding.required:
+                        raise RuntimeVaultRunnerError(
+                            f"manifest binding for {binding.env_var} requires a default when secret is false"
+                        )
+                    env.pop(binding.env_var, None)
+                    continue
+                env[binding.env_var] = binding.default
+                injected_env_vars.append(binding.env_var)
+                continue
             try:
                 secret = await _resolve_binding(store, binding)
             except Exception as exc:
@@ -166,8 +177,10 @@ async def _resolve_binding(
     store: RuntimeVaultStore,
     binding: RuntimeVaultManifestBinding,
 ) -> RuntimeVaultResolvedSecret | None:
+    if binding.path is None:
+        raise RuntimeVaultRunnerError(f"manifest binding for {binding.env_var} requires a path")
     try:
-        if binding.uses_active:
+        if binding.version is None:
             return await store.read_latest(binding.path)
         return await store.read_version(binding.path, binding.version)
     except RuntimeVaultNotFoundError:

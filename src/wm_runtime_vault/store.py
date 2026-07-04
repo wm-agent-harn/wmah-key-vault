@@ -356,6 +356,25 @@ class RuntimeVaultStore:
         )
         return paths
 
+    async def resolution_status(self, path: str, version: str | None = None) -> str:
+        canonical_path = canonical_runtime_vault_path(path)
+        versions = await self._redis.smembers(self.path_versions_key(canonical_path))
+        if version is not None:
+            resolved_version = canonical_specific_version(version)
+            if resolved_version in versions and await self._redis.hgetall(
+                self.version_key(canonical_path, resolved_version)
+            ):
+                return "ok"
+            return "version_not_found" if versions else "path_not_found"
+        if not versions:
+            return "path_not_found"
+        activation = await self.get_activation(canonical_path)
+        if activation is None:
+            return "no_active_version"
+        if not await self._redis.hgetall(self.version_key(canonical_path, activation.version)):
+            return "active_version_missing"
+        return "ok"
+
     async def activate_secret(
         self,
         path: str,

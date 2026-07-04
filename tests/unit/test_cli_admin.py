@@ -374,3 +374,184 @@ def test_parser_rejects_raw_value_literal_flag(fake_redis: FakeRedis) -> None:
             ]
         )
     assert excinfo.value.code == 2
+
+
+def test_env_validate_needs_no_redis_or_master_key(tmp_path, capsys) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL: prod/wm-lag/DATABASE_URL
+LOG_LEVEL:
+  secret: false
+  default: info
+""".strip(),
+        encoding="utf-8",
+    )
+
+    exit_code = cli_admin.main(["env", "validate", str(manifest_path)])
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["bindings"] == [
+        {
+            "env_var": "DATABASE_URL",
+            "path": SECRET_PATH,
+            "secret": True,
+            "required": True,
+            "version": None,
+        },
+        {
+            "env_var": "LOG_LEVEL",
+            "path": None,
+            "secret": False,
+            "required": True,
+            "version": None,
+        },
+    ]
+
+
+def test_env_validate_rejects_invalid_manifest(tmp_path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+LOG_LEVEL:
+  secret: false
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_admin.main(["env", "validate", str(manifest_path)])
+    assert "requires a default when secret is false" in str(excinfo.value)
+
+
+def test_env_check_requires_redis_arguments(tmp_path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text("DATABASE_URL: prod/wm-lag/DATABASE_URL", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_admin.main(["env", "check", str(manifest_path)])
+    assert "--redis-url and --redis-key-prefix are required" in str(excinfo.value)
+
+
+def test_env_check_reports_two_tier_failures_then_passes(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, tmp_path, capsys) -> None:
+    monkeypatch.setenv("WM_SECRET_VALUE", "postgres://user:pass@db/v1")
+    monkeypatch.setenv("WM_API_TOKEN", "api-token-v1")
+    base_argv = [
+        "--redis-url",
+        "redis://example/0",
+        "--redis-key-prefix",
+        "lag",
+        "--master-key-fd",
+        "3",
+    ]
+    cli_admin.main(
+        base_argv
+        + ["write", SECRET_PATH, "--value-env", "WM_SECRET_VALUE", "--activate", "--version", "rv_20260704_v1"]
+    )
+    capsys.readouterr()
+    cli_admin.main(
+        base_argv + ["write", SECOND_SECRET_PATH, "--value-env", "WM_API_TOKEN", "--version", "rv_20260704_api"]
+    )
+    capsys.readouterr()
+
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        f"""
+DATABASE_URL: {SECRET_PATH}
+API_TOKEN: {SECOND_SECRET_PATH}
+MISSING_SECRET: prod/wm-lag/DOES_NOT_EXIST
+PINNED_MISSING:
+  path: {SECRET_PATH}
+  version: rv_never_written
+OPTIONAL_MISSING:
+  path: prod/wm-lag/OPTIONAL_ABSENT
+  optional: true
+LOG_LEVEL:
+  secret: false
+  default: info
+""".strip(),
+        encoding="utf-8",
+    )
+
+    exit_code = cli_admin.main(base_argv + ["env", "check", str(manifest_path)])
+    assert exit_code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["checked"] == 5
+    assert payload["failures"] == [
+        {"env_var": "API_TOKEN", "path": SECOND_SECRET_PATH, "reason": "no_active_version"},
+        {"env_var": "MISSING_SECRET", "path": "prod/wm-lag/DOES_NOT_EXIST", "reason": "path_not_found"},
+        {"env_var": "PINNED_MISSING", "path": SECRET_PATH, "reason": "version_not_found"},
+    ]
+
+    cli_admin.main(base_argv + ["activate", SECOND_SECRET_PATH, "--version", "rv_20260704_api"])
+    capsys.readouterr()
+
+    passing_manifest = tmp_path / "passing.yaml"
+    passing_manifest.write_text(
+        f"""
+DATABASE_URL: {SECRET_PATH}
+API_TOKEN: {SECOND_SECRET_PATH}
+LOG_LEVEL:
+  secret: false
+  default: info
+""".strip(),
+        encoding="utf-8",
+    )
+    exit_code = cli_admin.main(base_argv + ["env", "check", str(passing_manifest)])
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["failures"] == []
+
+
+def test_env_check_reports_env_mismatch(fake_redis: FakeRedis, tmp_path, capsys) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(f"DATABASE_URL: {SECRET_PATH}", encoding="utf-8")
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-url",
+            "redis://example/0",
+            "--redis-key-prefix",
+            "lag",
+            "--master-key-fd",
+            "3",
+            "env",
+            "check",
+            str(manifest_path),
+            "--env",
+            "staging",
+        ]
+    )
+    assert exit_code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["env"] == "staging"
+    assert payload["failures"] == [
+        {"env_var": "DATABASE_URL", "path": SECRET_PATH, "reason": "env_mismatch"}
+    ]
+
+
+def test_env_check_rejects_empty_env_flag(fake_redis: FakeRedis, tmp_path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(f"DATABASE_URL: {SECRET_PATH}", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_admin.main(
+            [
+                "--redis-url",
+                "redis://example/0",
+                "--redis-key-prefix",
+                "lag",
+                "--master-key-fd",
+                "3",
+                "env",
+                "check",
+                str(manifest_path),
+                "--env",
+                "",
+            ]
+        )
+    assert "runtime vault env is required" in str(excinfo.value)

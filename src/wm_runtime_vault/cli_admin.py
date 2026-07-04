@@ -12,10 +12,12 @@ from typing import Any
 import redis.asyncio as redis
 
 from wm_runtime_vault.crypto import DEFAULT_RUNTIME_VAULT_KEY_ID
+from wm_runtime_vault.manifest import RuntimeVaultRunnerError, load_runtime_vault_manifest
 from wm_runtime_vault.master_key import RuntimeVaultMasterKeySourceError, load_master_key
 from wm_runtime_vault.models import RuntimeVaultError
 from wm_runtime_vault.store import (
     RuntimeVaultStore,
+    canonical_runtime_vault_field,
     canonical_runtime_vault_prefix,
     canonical_runtime_vault_path,
 )
@@ -23,8 +25,8 @@ from wm_runtime_vault.store import (
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wm-secret")
-    parser.add_argument("--redis-url", required=True)
-    parser.add_argument("--redis-key-prefix", required=True)
+    parser.add_argument("--redis-url")
+    parser.add_argument("--redis-key-prefix")
     parser.add_argument("--master-key-file")
     parser.add_argument("--master-key-fd", type=int)
 
@@ -59,10 +61,33 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_parser = subparsers.add_parser("inspect")
     inspect_parser.add_argument("path")
 
+    env_parser = subparsers.add_parser("env", help="Manifest env-contract commands.")
+    env_subparsers = env_parser.add_subparsers(dest="env_command", required=True)
+
+    env_validate_parser = env_subparsers.add_parser(
+        "validate",
+        help="Statically validate a runtime vault manifest; no Redis connection needed.",
+    )
+    env_validate_parser.add_argument("manifest_path")
+
+    env_check_parser = env_subparsers.add_parser(
+        "check",
+        help="Check that every required secret binding in a manifest resolves in the vault.",
+    )
+    env_check_parser.add_argument("manifest_path")
+    env_check_parser.add_argument(
+        "--env",
+        help="Expected env segment; binding paths outside this env are reported as failures.",
+    )
+
     return parser
 
 
 async def run_command(args: argparse.Namespace) -> dict[str, Any]:
+    if args.command == "env" and args.env_command == "validate":
+        return _run_env_validate(args)
+    if not args.redis_url or not args.redis_key_prefix:
+        raise ValueError("--redis-url and --redis-key-prefix are required for this command")
     redis_client = redis.from_url(args.redis_url, decode_responses=True)
     try:
         master_key = load_master_key(
@@ -84,6 +109,8 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
             return await _run_list(store, args)
         if args.command == "delete":
             return await _run_delete(store, args)
+        if args.command == "env":
+            return await _run_env_check(store, args)
         return await _run_inspect(store, args)
     finally:
         close_result = redis_client.aclose()
@@ -155,6 +182,57 @@ async def _run_inspect(store: RuntimeVaultStore, args: argparse.Namespace) -> di
 
 
 
+def _run_env_validate(args: argparse.Namespace) -> dict[str, Any]:
+    manifest = load_runtime_vault_manifest(args.manifest_path)
+    return {
+        "manifest": args.manifest_path,
+        "ok": True,
+        "bindings": [
+            {
+                "env_var": binding.env_var,
+                "path": binding.path,
+                "secret": binding.secret,
+                "required": binding.required,
+                "version": binding.version,
+            }
+            for binding in manifest.bindings
+        ],
+    }
+
+
+async def _run_env_check(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:
+    manifest = load_runtime_vault_manifest(args.manifest_path)
+    expected_env = (
+        canonical_runtime_vault_field(args.env, field_name="env") if args.env is not None else None
+    )
+    checked = 0
+    failures: list[dict[str, Any]] = []
+    for binding in manifest.bindings:
+        if not binding.secret:
+            checked += 1
+            continue
+        if not binding.required or binding.path is None:
+            continue
+        checked += 1
+        if expected_env is not None and binding.path.split("/", 1)[0] != expected_env:
+            failures.append(
+                {"env_var": binding.env_var, "path": binding.path, "reason": "env_mismatch"}
+            )
+            continue
+        status = await store.resolution_status(binding.path, binding.version)
+        if status != "ok":
+            failures.append(
+                {"env_var": binding.env_var, "path": binding.path, "reason": status}
+            )
+    return {
+        "manifest": args.manifest_path,
+        "env": expected_env,
+        "ok": not failures,
+        "checked": checked,
+        "failures": failures,
+    }
+
+
 def _split_path(path: str) -> tuple[str, str, str, str]:
     canonical_path = canonical_runtime_vault_path(path)
     env, service, secret_name = canonical_path.split("/", 2)
@@ -181,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         payload = asyncio.run(run_command(args))
-    except (RuntimeVaultError, RuntimeVaultMasterKeySourceError, ValueError) as exc:
+    except (RuntimeVaultError, RuntimeVaultMasterKeySourceError, RuntimeVaultRunnerError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
     print(json.dumps(payload, indent=2, sort_keys=True))
-    return 0
+    return 0 if payload.get("ok", True) else 1
