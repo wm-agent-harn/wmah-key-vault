@@ -205,15 +205,18 @@ async def _run_env_check(store: RuntimeVaultStore, args: argparse.Namespace) -> 
     expected_env = (
         canonical_runtime_vault_field(args.env, field_name="env") if args.env is not None else None
     )
-    checked = 0
+    checked_secret = 0
+    checked_non_secret = 0
+    skipped_optional = 0
     failures: list[dict[str, Any]] = []
     for binding in manifest.bindings:
         if not binding.secret:
-            checked += 1
+            checked_non_secret += 1
             continue
         if not binding.required or binding.path is None:
+            skipped_optional += 1
             continue
-        checked += 1
+        checked_secret += 1
         if expected_env is not None and binding.path.split("/", 1)[0] != expected_env:
             failures.append(
                 {"env_var": binding.env_var, "path": binding.path, "reason": "env_mismatch"}
@@ -228,7 +231,9 @@ async def _run_env_check(store: RuntimeVaultStore, args: argparse.Namespace) -> 
         "manifest": args.manifest_path,
         "env": expected_env,
         "ok": not failures,
-        "checked": checked,
+        "checked_secret": checked_secret,
+        "checked_non_secret": checked_non_secret,
+        "skipped_optional": skipped_optional,
         "failures": failures,
     }
 
