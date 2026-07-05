@@ -8,6 +8,7 @@ import pytest
 
 from tests.integration._fake_redis import FakeRedis
 from wm_runtime_vault import cli_admin
+from wm_runtime_vault.manifest import RuntimeVaultManifest, RuntimeVaultManifestBinding
 
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
@@ -624,3 +625,96 @@ def test_env_check_reports_decrypt_failed_with_wrong_master_key(fake_redis: Fake
     assert payload["failures"] == [
         {"env_var": "DATABASE_URL", "path": SECRET_PATH, "reason": "decrypt_failed"}
     ]
+
+
+def test_env_check_required_secret_without_path_fails_not_skipped(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Manifest loading enforces a string path for secret bindings, so a required
+    # secret with path=None is only reachable if that invariant breaks upstream;
+    # inject the state directly to pin the defensive behaviour.
+    manifest = RuntimeVaultManifest(
+        bindings=[
+            RuntimeVaultManifestBinding(
+                env_var="DATABASE_URL",
+                path=None,
+                required=True,
+                version=None,
+            ),
+            RuntimeVaultManifestBinding(
+                env_var="LOG_LEVEL",
+                path=None,
+                required=True,
+                version=None,
+                secret=False,
+                default="info",
+            ),
+        ]
+    )
+    monkeypatch.setattr(cli_admin, "load_runtime_vault_manifest", lambda _path: manifest)
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-url",
+            "redis://example/0",
+            "--redis-key-prefix",
+            "lag",
+            "--master-key-fd",
+            "3",
+            "env",
+            "check",
+            "unused-by-monkeypatch.yaml",
+        ]
+    )
+    assert exit_code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["checked_secret"] == 1
+    assert payload["checked_non_secret"] == 1
+    assert payload["skipped_optional"] == 0
+    assert payload["failures"] == [
+        {"env_var": "DATABASE_URL", "path": None, "reason": "required_secret_without_path"}
+    ]
+
+
+def test_env_check_skipped_optional_counts_only_non_required(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    manifest = RuntimeVaultManifest(
+        bindings=[
+            RuntimeVaultManifestBinding(
+                env_var="OPTIONAL_WITH_PATH",
+                path=SECRET_PATH,
+                required=False,
+                version=None,
+            ),
+            RuntimeVaultManifestBinding(
+                env_var="OPTIONAL_WITHOUT_PATH",
+                path=None,
+                required=False,
+                version=None,
+            ),
+        ]
+    )
+    monkeypatch.setattr(cli_admin, "load_runtime_vault_manifest", lambda _path: manifest)
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-url",
+            "redis://example/0",
+            "--redis-key-prefix",
+            "lag",
+            "--master-key-fd",
+            "3",
+            "env",
+            "check",
+            "unused-by-monkeypatch.yaml",
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["checked_secret"] == 0
+    assert payload["checked_non_secret"] == 0
+    assert payload["skipped_optional"] == 2
+    assert payload["failures"] == []
