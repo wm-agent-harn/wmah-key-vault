@@ -479,7 +479,10 @@ LOG_LEVEL:
     assert exit_code == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
-    assert payload["checked"] == 5
+    assert "checked" not in payload
+    assert payload["checked_secret"] == 4
+    assert payload["checked_non_secret"] == 1
+    assert payload["skipped_optional"] == 1
     assert payload["failures"] == [
         {"env_var": "API_TOKEN", "path": SECOND_SECRET_PATH, "reason": "no_active_version"},
         {"env_var": "MISSING_SECRET", "path": "prod/wm-lag/DOES_NOT_EXIST", "reason": "path_not_found"},
@@ -504,6 +507,43 @@ LOG_LEVEL:
     assert exit_code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
+    assert payload["checked_secret"] == 2
+    assert payload["checked_non_secret"] == 1
+    assert payload["skipped_optional"] == 0
+    assert payload["failures"] == []
+
+
+def test_env_check_counts_optional_non_secret_as_non_secret(fake_redis: FakeRedis, tmp_path, capsys) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+LOG_LEVEL:
+  secret: false
+  optional: true
+  default: info
+""".strip(),
+        encoding="utf-8",
+    )
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-url",
+            "redis://example/0",
+            "--redis-key-prefix",
+            "lag",
+            "--master-key-fd",
+            "3",
+            "env",
+            "check",
+            str(manifest_path),
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["checked_secret"] == 0
+    assert payload["checked_non_secret"] == 1
+    assert payload["skipped_optional"] == 0
     assert payload["failures"] == []
 
 
