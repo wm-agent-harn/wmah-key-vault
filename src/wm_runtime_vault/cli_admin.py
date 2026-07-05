@@ -213,10 +213,15 @@ async def _run_env_check(store: RuntimeVaultStore, args: argparse.Namespace) -> 
         if not binding.secret:
             checked_non_secret += 1
             continue
-        if not binding.required or binding.path is None:
+        if not binding.required:
             skipped_optional += 1
             continue
         checked_secret += 1
+        if binding.path is None:
+            failures.append(
+                {"env_var": binding.env_var, "path": None, "reason": "required_secret_without_path"}
+            )
+            continue
         if expected_env is not None and binding.path.split("/", 1)[0] != expected_env:
             failures.append(
                 {"env_var": binding.env_var, "path": binding.path, "reason": "env_mismatch"}
