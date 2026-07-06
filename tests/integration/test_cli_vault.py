@@ -72,3 +72,24 @@ def test_wm_vault_init_force_overwrites(
     assert cli_vault.main(["init", "--force"]) == 0
     capsys.readouterr()
     assert _dev_key_path(tmp_path).read_bytes() != first
+
+
+def test_wm_vault_init_refuses_to_write_through_a_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    dev_dir = tmp_path / ".wmah-key-vault"
+    dev_dir.mkdir(mode=0o700)
+    outside_target = tmp_path / "evil-target"
+    key_path = dev_dir / "master.key"
+    key_path.symlink_to(outside_target)
+
+    # A symlink at the key path must never be written through (O_EXCL / O_NOFOLLOW).
+    with pytest.raises(SystemExit):
+        cli_vault.main(["init"])
+    assert not outside_target.exists()
+
+    # --force must refuse to follow the symlink rather than overwrite its target.
+    with pytest.raises(SystemExit):
+        cli_vault.main(["init", "--force"])
+    assert not outside_target.exists()

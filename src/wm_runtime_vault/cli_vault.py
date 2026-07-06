@@ -37,19 +37,28 @@ def build_parser() -> argparse.ArgumentParser:
 def _run_init(args: argparse.Namespace) -> dict[str, Any]:
     key_dir = dev_only_master_key_dir()
     key_path = dev_only_master_key_path()
-    if key_path.exists() and not args.force:
-        raise RuntimeVaultMasterKeySourceError(
-            f"dev master key already exists at {key_path}; pass --force to overwrite"
-        )
     key_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     key_dir.chmod(0o700)
     key_material = secrets.token_bytes(MASTER_KEY_BYTES)
-    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # Atomic, symlink-safe creation: O_EXCL makes the overwrite-refusal race-free,
+    # O_NOFOLLOW refuses to write key material through a symlink at the key path.
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
+    open_flags |= os.O_TRUNC if args.force else os.O_EXCL
     try:
+        fd = os.open(key_path, open_flags, 0o600)
+    except FileExistsError as exc:
+        raise RuntimeVaultMasterKeySourceError(
+            f"dev master key already exists at {key_path}; pass --force to overwrite"
+        ) from exc
+    except OSError as exc:
+        raise RuntimeVaultMasterKeySourceError(
+            f"failed to create dev master key at {key_path}: {exc}"
+        ) from exc
+    try:
+        os.fchmod(fd, 0o600)
         os.write(fd, key_material)
     finally:
         os.close(fd)
-    key_path.chmod(0o600)
     # Verify the key round-trips through the explicit dev opt-in gate only.
     loaded = load_master_key_from_credential_path(str(key_path), allow_dev_key=True)
     if loaded != key_material:
