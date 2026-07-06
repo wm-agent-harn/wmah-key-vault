@@ -200,7 +200,9 @@ async def _resolve_binding(
     binding: RuntimeVaultManifestBinding,
 ) -> RuntimeVaultResolvedSecret | None:
     if binding.path is None:
-        raise RuntimeVaultRunnerError(f"manifest binding for {binding.env_var} requires a path")
+        if binding.required:
+            raise RuntimeVaultRunnerError(f"manifest binding for {binding.env_var} requires a path")
+        return None
     try:
         if binding.version is None:
             return await store.read_latest(binding.path)

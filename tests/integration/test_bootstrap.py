@@ -459,6 +459,39 @@ OPTIONAL_TOKEN:
     asyncio.run(scenario())
 
 
+def test_prepare_runtime_vault_command_skips_optional_template_when_env_absent(
+    tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        # An optional binding whose vault_path_template cannot resolve (no --env
+        # supplied) must be skipped (env var unset), not crash the whole run.
+        manifest_path = tmp_path / "runtime-vault.yaml"
+        manifest_path.write_text(
+            """
+OPTIONAL_TOKEN:
+  vault_path_template: "{env}/wm-lag/OPTIONAL_TOKEN"
+  optional: true
+""".strip(),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "wm_runtime_vault.bootstrap.load_master_key",
+            lambda **_kwargs: RAW_MASTER_KEY,
+        )
+        prepared = await prepare_runtime_vault_command(
+            redis_url="redis://example/0",
+            redis_key_prefix="lag",
+            manifest_path=str(manifest_path),
+            argv=["python3", "-c", "print('ok')"],
+            master_key_fd=3,
+            base_env=runner_env(),
+            redis_client_factory=lambda _url: fake_redis,
+        )
+        assert "OPTIONAL_TOKEN" not in prepared.env
+
+    asyncio.run(scenario())
+
+
 def test_prepare_runtime_vault_command_env_fallback_never_satisfies_required(
     tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
