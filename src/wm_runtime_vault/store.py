@@ -471,7 +471,7 @@ class RuntimeVaultStore:
             is_active=is_active,
         )
 
-    async def delete_secret(self, path: str) -> RuntimeVaultSecretDeletion:
+    async def delete_secret(self, path: str, actor: str | None = None) -> RuntimeVaultSecretDeletion:
         canonical_path = canonical_runtime_vault_path(path)
         deleted = await self._delete_path(
             path_versions_key=self.path_versions_key(canonical_path),
@@ -491,6 +491,7 @@ class RuntimeVaultStore:
             "runtime_vault_secret_delete",
             level=logging.INFO,
             runtime_vault_path=canonical_path,
+            runtime_vault_actor=actor or "",
             runtime_vault_deleted_version_count=len(deletion.deleted_versions),
             runtime_vault_active_version=deletion.active_version or "",
         )

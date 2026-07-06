@@ -29,6 +29,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--redis-key-prefix")
     parser.add_argument("--master-key-file")
     parser.add_argument("--master-key-fd", type=int)
+    parser.add_argument(
+        "--actor",
+        help="Actor recorded in write/activate/delete audit events; "
+        "defaults to the Redis ACL WHOAMI principal.",
+    )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -100,15 +105,15 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
             master_key=master_key,
         )
         if args.command == "write":
-            return await _run_write(store, args)
+            return await _run_write(store, args, await _resolve_actor(redis_client, args))
         if args.command == "activate":
-            return await _run_activate(store, args)
+            return await _run_activate(store, args, await _resolve_actor(redis_client, args))
         if args.command == "get":
             return await _run_get(store, args)
         if args.command == "list":
             return await _run_list(store, args)
         if args.command == "delete":
-            return await _run_delete(store, args)
+            return await _run_delete(store, args, await _resolve_actor(redis_client, args))
         if args.command == "env":
             return await _run_env_check(store, args)
         return await _run_inspect(store, args)
@@ -118,7 +123,7 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
             await close_result
 
 
-async def _run_write(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:
+async def _run_write(store: RuntimeVaultStore, args: argparse.Namespace, actor: str) -> dict[str, Any]:
     path, env, service, secret_name = _split_path(args.path)
     secret_version = await store.write_secret(
         path=path,
@@ -129,17 +134,19 @@ async def _run_write(store: RuntimeVaultStore, args: argparse.Namespace) -> dict
         version=args.version,
         key_id=args.key_id,
         activate=args.activate,
+        actor=actor,
     )
     return {"path": path, "secret_version": asdict(secret_version)}
 
 
-async def _run_activate(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:
+async def _run_activate(store: RuntimeVaultStore, args: argparse.Namespace, actor: str) -> dict[str, Any]:
     path, env, service, secret_name = _split_path(args.path)
     activation = await store.set_active_version(
         env=env,
         service=service,
         secret_name=secret_name,
         version=args.version,
+        actor=actor,
     )
     return {"path": path, "activation": asdict(activation)}
 
@@ -159,9 +166,9 @@ async def _run_list(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[
     }
 
 
-async def _run_delete(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:
+async def _run_delete(store: RuntimeVaultStore, args: argparse.Namespace, actor: str) -> dict[str, Any]:
     path, _, _, _ = _split_path(args.path)
-    return asdict(await store.delete_secret(path))
+    return asdict(await store.delete_secret(path, actor=actor))
 
 
 async def _run_inspect(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:
@@ -247,6 +254,22 @@ def _split_path(path: str) -> tuple[str, str, str, str]:
     canonical_path = canonical_runtime_vault_path(path)
     env, service, secret_name = canonical_path.split("/", 2)
     return canonical_path, env, service, secret_name
+
+
+
+async def _resolve_actor(redis_client: Any, args: argparse.Namespace) -> str:
+    if args.actor is not None:
+        actor = args.actor.strip()
+        if not actor:
+            raise ValueError("--actor must not be empty")
+        return actor
+    if not callable(getattr(redis_client, "acl_whoami", None)):
+        raise ValueError("redis client must support ACL WHOAMI to derive the actor; pass --actor")
+    principal = await redis_client.acl_whoami()
+    actor = principal.decode("utf-8").strip() if isinstance(principal, bytes) else str(principal).strip()
+    if not actor:
+        raise ValueError("could not derive a non-empty actor from ACL WHOAMI; pass --actor")
+    return actor
 
 
 
