@@ -135,7 +135,9 @@ _ADMIN_ARGS = [
 def _audit_actor(caplog, event: str) -> str:
     records = [record for record in caplog.records if record.msg == event]
     assert records, f"expected a {event} audit event"
-    return records[-1].runtime_vault_actor
+    actor = getattr(records[-1], "runtime_vault_actor", None)
+    assert actor, f"expected runtime_vault_actor on {event} audit event"
+    return actor
 
 
 def test_write_with_activate_records_actor_and_activated_by(
