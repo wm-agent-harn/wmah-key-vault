@@ -24,6 +24,8 @@ RUNTIME_VAULT_FORBIDDEN_ENV_VAR_PREFIXES = (
     "LD_",
 )
 
+_TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
+
 
 class RuntimeVaultRunnerError(Exception):
     """Raised when manifest/bootstrap preparation fails."""
@@ -39,6 +41,7 @@ class RuntimeVaultManifestBinding:
     owner: str | None = None
     secret: bool = True
     default: str | None = None
+    vault_path_template: str | None = None
 
     @property
     def uses_active(self) -> bool:
@@ -51,7 +54,12 @@ class RuntimeVaultManifest:
 
 
 
-def load_runtime_vault_manifest(path: str) -> RuntimeVaultManifest:
+def load_runtime_vault_manifest(
+    path: str,
+    *,
+    env: str | None = None,
+    service: str | None = None,
+) -> RuntimeVaultManifest:
     manifest_path = Path(path)
     try:
         text = manifest_path.read_text(encoding="utf-8")
@@ -63,20 +71,30 @@ def load_runtime_vault_manifest(path: str) -> RuntimeVaultManifest:
         raise RuntimeVaultRunnerError(f"failed to parse runtime vault manifest {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise RuntimeVaultRunnerError("runtime vault manifest must be a mapping")
+    manifest_service = _resolve_manifest_service(data, service)
     if "env" in data:
         source = data["env"]
     elif "secrets" in data:
         source = data["secrets"]
     else:
-        source = data
+        source = {key: value for key, value in data.items() if key != "service"}
     if not isinstance(source, dict):
         raise RuntimeVaultRunnerError("runtime vault manifest env section must be a mapping")
     bindings: list[RuntimeVaultManifestBinding] = []
     for env_var, raw_binding in source.items():
-        bindings.append(_parse_binding(str(env_var), raw_binding))
+        bindings.append(_parse_binding(str(env_var), raw_binding, env=env, service=manifest_service))
     if not bindings:
         raise RuntimeVaultRunnerError("runtime vault manifest must define at least one binding")
     return RuntimeVaultManifest(bindings=bindings)
+
+
+def _resolve_manifest_service(data: dict[str, Any], service_override: str | None) -> str | None:
+    raw_service = data.get("service")
+    if raw_service is None:
+        return service_override
+    if not isinstance(raw_service, str) or not raw_service.strip():
+        raise RuntimeVaultRunnerError("runtime vault manifest service must be a non-empty string")
+    return raw_service.strip()
 
 
 
@@ -88,7 +106,13 @@ def is_runtime_vault_forbidden_env_var(env_var: str) -> bool:
 
 
 
-def _parse_binding(env_var: str, raw_binding: Any) -> RuntimeVaultManifestBinding:
+def _parse_binding(
+    env_var: str,
+    raw_binding: Any,
+    *,
+    env: str | None = None,
+    service: str | None = None,
+) -> RuntimeVaultManifestBinding:
     normalized_env_var = _validate_env_var_target(env_var)
     if isinstance(raw_binding, str):
         return RuntimeVaultManifestBinding(
@@ -109,6 +133,10 @@ def _parse_binding(env_var: str, raw_binding: Any) -> RuntimeVaultManifestBindin
         if raw_binding.get("path") is not None or raw_binding.get("runtime_vault_path") is not None:
             raise RuntimeVaultRunnerError(
                 f"manifest binding for {normalized_env_var} must not set path when secret is false"
+            )
+        if raw_binding.get("vault_path_template") is not None:
+            raise RuntimeVaultRunnerError(
+                f"manifest binding for {normalized_env_var} must not set vault_path_template when secret is false"
             )
         if raw_binding.get("version") is not None or raw_binding.get("selector") is not None:
             raise RuntimeVaultRunnerError(
@@ -132,9 +160,25 @@ def _parse_binding(env_var: str, raw_binding: Any) -> RuntimeVaultManifestBindin
         raise RuntimeVaultRunnerError(
             f"manifest binding for {normalized_env_var} must not set default when secret is true"
         )
+    raw_template = raw_binding.get("vault_path_template")
     raw_path = raw_binding.get("path") or raw_binding.get("runtime_vault_path")
-    if not isinstance(raw_path, str):
-        raise RuntimeVaultRunnerError(f"manifest binding for {normalized_env_var} requires a string path")
+    if raw_template is not None:
+        if raw_path is not None:
+            raise RuntimeVaultRunnerError(
+                f"manifest binding for {normalized_env_var} cannot set both vault_path_template and path"
+            )
+        if not isinstance(raw_template, str) or not raw_template.strip():
+            raise RuntimeVaultRunnerError(
+                f"manifest binding for {normalized_env_var} requires a string vault_path_template"
+            )
+        template = raw_template.strip()
+        resolved_path = _resolve_path_template(normalized_env_var, template, env=env, service=service)
+        path = canonical_runtime_vault_path(resolved_path) if resolved_path is not None else None
+    else:
+        template = None
+        if not isinstance(raw_path, str):
+            raise RuntimeVaultRunnerError(f"manifest binding for {normalized_env_var} requires a string path")
+        path = canonical_runtime_vault_path(raw_path)
     raw_version = raw_binding.get("version")
     if raw_version is None:
         raw_version = raw_binding.get("selector")
@@ -144,12 +188,40 @@ def _parse_binding(env_var: str, raw_binding: Any) -> RuntimeVaultManifestBindin
         version = canonical_specific_version(str(raw_version))
     return RuntimeVaultManifestBinding(
         env_var=normalized_env_var,
-        path=canonical_runtime_vault_path(raw_path),
+        path=path,
         required=required,
         version=version,
         description=description,
         owner=owner,
+        vault_path_template=template,
     )
+
+
+def _resolve_path_template(
+    env_var: str,
+    template: str,
+    *,
+    env: str | None,
+    service: str | None,
+) -> str | None:
+    for match in _TEMPLATE_PLACEHOLDER_RE.finditer(template):
+        name = match.group(1)
+        if name not in ("env", "service"):
+            raise RuntimeVaultRunnerError(
+                f"manifest binding for {env_var} uses unknown path template placeholder {{{name}}}"
+            )
+    if "{service}" in template and service is None:
+        raise RuntimeVaultRunnerError(
+            f"manifest binding for {env_var} uses {{service}} but no top-level service is declared"
+        )
+    resolved = template
+    if "{env}" in resolved:
+        if env is None:
+            return None
+        resolved = resolved.replace("{env}", env)
+    if "{service}" in resolved and service is not None:
+        resolved = resolved.replace("{service}", service)
+    return resolved
 
 
 

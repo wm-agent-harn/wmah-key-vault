@@ -651,7 +651,7 @@ def test_env_check_required_secret_without_path_fails_not_skipped(
             ),
         ]
     )
-    monkeypatch.setattr(cli_admin, "load_runtime_vault_manifest", lambda _path: manifest)
+    monkeypatch.setattr(cli_admin, "load_runtime_vault_manifest", lambda _path, **_kwargs: manifest)
 
     exit_code = cli_admin.main(
         [
@@ -677,6 +677,104 @@ def test_env_check_required_secret_without_path_fails_not_skipped(
     ]
 
 
+def test_env_check_required_template_without_env_reports_path_none_through_real_seam(
+    fake_redis: FakeRedis, tmp_path, capsys
+) -> None:
+    # Drives the required-secret path-None case through the REAL templating+load
+    # seam (no monkeypatch of load_runtime_vault_manifest): a `{env}` template for
+    # a required secret with no --env supplied must resolve to path=None and be
+    # reported as required_secret_without_path.
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL:
+  vault_path_template: "{env}/wm-lag/DATABASE_URL"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-url",
+            "redis://example/0",
+            "--redis-key-prefix",
+            "lag",
+            "--master-key-fd",
+            "3",
+            "env",
+            "check",
+            str(manifest_path),
+        ]
+    )
+    assert exit_code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["checked_secret"] == 1
+    assert payload["failures"] == [
+        {"env_var": "DATABASE_URL", "path": None, "reason": "required_secret_without_path"}
+    ]
+
+
+def test_env_check_resolves_template_path_with_env(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
+) -> None:
+    monkeypatch.setenv("WM_SECRET_VALUE", "postgres://user:pass@db/dev")
+    base_argv = [
+        "--redis-url",
+        "redis://example/0",
+        "--redis-key-prefix",
+        "lag",
+        "--master-key-fd",
+        "3",
+    ]
+    cli_admin.main(
+        base_argv
+        + [
+            "write",
+            "dev/wm-lag/DATABASE_URL",
+            "--value-env",
+            "WM_SECRET_VALUE",
+            "--activate",
+            "--version",
+            "rv_20260704_dev",
+        ]
+    )
+    capsys.readouterr()
+
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+service: wm-lag
+DATABASE_URL:
+  vault_path_template: "{env}/{service}/DATABASE_URL"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    exit_code = cli_admin.main(base_argv + ["env", "check", str(manifest_path), "--env", "dev"])
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["env"] == "dev"
+    assert payload["checked_secret"] == 1
+    assert payload["failures"] == []
+
+
+def test_env_validate_flags_service_placeholder_without_declaration(tmp_path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL:
+  vault_path_template: "{env}/{service}/DATABASE_URL"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_admin.main(["env", "validate", str(manifest_path)])
+    assert "no top-level service is declared" in str(excinfo.value)
+
+
 def test_env_check_skipped_optional_counts_only_non_required(
     fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
@@ -696,7 +794,7 @@ def test_env_check_skipped_optional_counts_only_non_required(
             ),
         ]
     )
-    monkeypatch.setattr(cli_admin, "load_runtime_vault_manifest", lambda _path: manifest)
+    monkeypatch.setattr(cli_admin, "load_runtime_vault_manifest", lambda _path, **_kwargs: manifest)
 
     exit_code = cli_admin.main(
         [
