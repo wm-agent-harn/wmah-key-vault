@@ -93,3 +93,20 @@ def test_wm_vault_init_refuses_to_write_through_a_symlink(
     with pytest.raises(SystemExit):
         cli_vault.main(["init", "--force"])
     assert not outside_target.exists()
+
+
+def test_wm_vault_init_refuses_symlinked_dev_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    dev_dir = tmp_path / ".wmah-key-vault"
+    dev_dir.symlink_to(outside)  # the dev directory itself is a symlink
+
+    # A symlinked parent directory must be refused before any key is written,
+    # so the key never lands outside the dev directory (O_NOFOLLOW only guards
+    # the final component).
+    with pytest.raises(SystemExit):
+        cli_vault.main(["init"])
+    assert not (outside / "master.key").exists()

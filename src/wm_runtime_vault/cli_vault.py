@@ -37,6 +37,13 @@ def build_parser() -> argparse.ArgumentParser:
 def _run_init(args: argparse.Namespace) -> dict[str, Any]:
     key_dir = dev_only_master_key_dir()
     key_path = dev_only_master_key_path()
+    # O_NOFOLLOW below only guards the final path component, so refuse a symlinked
+    # dev directory up front — otherwise a pre-planted parent symlink could
+    # redirect the generated key outside the dev directory.
+    if key_dir.is_symlink():
+        raise RuntimeVaultMasterKeySourceError(
+            f"dev master key directory {key_dir} must not be a symlink"
+        )
     key_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     key_dir.chmod(0o700)
     key_material = secrets.token_bytes(MASTER_KEY_BYTES)
