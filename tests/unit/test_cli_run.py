@@ -64,4 +64,36 @@ def test_cli_run_forwards_to_runtime_runner(monkeypatch: pytest.MonkeyPatch) -> 
         "argv": ["python3", "-c", "print('ok')"],
         "master_key_file": None,
         "master_key_fd": 3,
+        "env": None,
+        "allow_env_fallback": False,
     }
+
+
+def test_cli_run_forwards_env_and_allow_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, object] = {}
+
+    def fake_run_runtime_vault_command(**kwargs):
+        calls.update(kwargs)
+
+    monkeypatch.setattr(cli_run, "run_runtime_vault_command", fake_run_runtime_vault_command)
+
+    exit_code = cli_run.main([
+        "--redis-url",
+        "redis://example/0",
+        "--redis-key-prefix",
+        "lag",
+        "--manifest",
+        "runtime-vault.yaml",
+        "--master-key-fd",
+        "3",
+        "--env",
+        "dev",
+        "--allow-env-fallback",
+        "--",
+        "python3",
+        "-c",
+        "print('ok')",
+    ])
+    assert exit_code == 0
+    assert calls["env"] == "dev"
+    assert calls["allow_env_fallback"] is True

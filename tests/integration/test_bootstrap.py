@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -338,6 +339,192 @@ def test_prepare_runtime_vault_command_verifies_runner_principal_before_manifest
     asyncio.run(scenario())
     assert manifest_loaded is False
     assert master_key_loaded is False
+
+
+def test_prepare_runtime_vault_command_resolves_templated_path_with_env(
+    tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        store = RuntimeVaultStore(fake_redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path="dev/wm-lag/DATABASE_URL",
+            value="postgres://user:pass@db/dev",
+            env="dev",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_20260627_dev",
+            activate=True,
+        )
+        manifest_path = tmp_path / "runtime-vault.yaml"
+        manifest_path.write_text(
+            """
+service: wm-lag
+DATABASE_URL:
+  vault_path_template: "{env}/{service}/DATABASE_URL"
+""".strip(),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "wm_runtime_vault.bootstrap.load_master_key",
+            lambda **_kwargs: RAW_MASTER_KEY,
+        )
+        prepared = await prepare_runtime_vault_command(
+            redis_url="redis://example/0",
+            redis_key_prefix="lag",
+            manifest_path=str(manifest_path),
+            argv=["python3", "-c", "print('ok')"],
+            master_key_fd=3,
+            base_env=runner_env(),
+            redis_client_factory=lambda _url: fake_redis,
+            env="dev",
+        )
+        assert prepared.env["DATABASE_URL"] == "postgres://user:pass@db/dev"
+
+    asyncio.run(scenario())
+
+
+def test_prepare_runtime_vault_command_env_fallback_used_for_optional_missing(
+    tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    caplog.set_level(logging.INFO, logger="wm_runtime_vault.audit")
+
+    async def scenario() -> None:
+        # Vault is intentionally empty: the optional secret misses in vault and,
+        # with --allow-env-fallback, resolves from the process environment.
+        manifest_path = tmp_path / "runtime-vault.yaml"
+        manifest_path.write_text(
+            """
+OPTIONAL_TOKEN:
+  path: prod/wm-lag/OPTIONAL_TOKEN
+  optional: true
+""".strip(),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "wm_runtime_vault.bootstrap.load_master_key",
+            lambda **_kwargs: RAW_MASTER_KEY,
+        )
+        prepared = await prepare_runtime_vault_command(
+            redis_url="redis://example/0",
+            redis_key_prefix="lag",
+            manifest_path=str(manifest_path),
+            argv=["python3", "-c", "print('ok')"],
+            master_key_fd=3,
+            base_env=runner_env(extra={"OPTIONAL_TOKEN": "from-env"}),
+            redis_client_factory=lambda _url: fake_redis,
+            allow_env_fallback=True,
+        )
+        assert prepared.env["OPTIONAL_TOKEN"] == "from-env"
+        assert prepared.resolved == []
+
+    asyncio.run(scenario())
+    events = [record.msg for record in caplog.records]
+    assert "runtime_vault_env_fallback_used" in events
+    fallback_record = next(
+        record for record in caplog.records if record.msg == "runtime_vault_env_fallback_used"
+    )
+    assert fallback_record.runtime_vault_env_var == "OPTIONAL_TOKEN"
+    assert "from-env" not in caplog.text
+
+
+def test_prepare_runtime_vault_command_env_fallback_absent_leaves_optional_unset(
+    tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        manifest_path = tmp_path / "runtime-vault.yaml"
+        manifest_path.write_text(
+            """
+OPTIONAL_TOKEN:
+  path: prod/wm-lag/OPTIONAL_TOKEN
+  optional: true
+""".strip(),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "wm_runtime_vault.bootstrap.load_master_key",
+            lambda **_kwargs: RAW_MASTER_KEY,
+        )
+        prepared = await prepare_runtime_vault_command(
+            redis_url="redis://example/0",
+            redis_key_prefix="lag",
+            manifest_path=str(manifest_path),
+            argv=["python3", "-c", "print('ok')"],
+            master_key_fd=3,
+            base_env=runner_env(),
+            redis_client_factory=lambda _url: fake_redis,
+            allow_env_fallback=True,
+        )
+        assert "OPTIONAL_TOKEN" not in prepared.env
+
+    asyncio.run(scenario())
+
+
+def test_prepare_runtime_vault_command_skips_optional_template_when_env_absent(
+    tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        # An optional binding whose vault_path_template cannot resolve (no --env
+        # supplied) must be skipped (env var unset), not crash the whole run.
+        manifest_path = tmp_path / "runtime-vault.yaml"
+        manifest_path.write_text(
+            """
+OPTIONAL_TOKEN:
+  vault_path_template: "{env}/wm-lag/OPTIONAL_TOKEN"
+  optional: true
+""".strip(),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "wm_runtime_vault.bootstrap.load_master_key",
+            lambda **_kwargs: RAW_MASTER_KEY,
+        )
+        prepared = await prepare_runtime_vault_command(
+            redis_url="redis://example/0",
+            redis_key_prefix="lag",
+            manifest_path=str(manifest_path),
+            argv=["python3", "-c", "print('ok')"],
+            master_key_fd=3,
+            base_env=runner_env(),
+            redis_client_factory=lambda _url: fake_redis,
+        )
+        assert "OPTIONAL_TOKEN" not in prepared.env
+
+    asyncio.run(scenario())
+
+
+def test_prepare_runtime_vault_command_env_fallback_never_satisfies_required(
+    tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        # Required secret missing in the (empty) vault must fail closed even when
+        # --allow-env-fallback is set and the env var is present: fallback must
+        # never silently satisfy a required secret.
+        manifest_path = tmp_path / "runtime-vault.yaml"
+        manifest_path.write_text(
+            """
+DATABASE_URL:
+  path: prod/wm-lag/DATABASE_URL
+  required: true
+""".strip(),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "wm_runtime_vault.bootstrap.load_master_key",
+            lambda **_kwargs: RAW_MASTER_KEY,
+        )
+        with pytest.raises(RuntimeVaultRunnerError, match="runtime vault secret not found"):
+            await prepare_runtime_vault_command(
+                redis_url="redis://example/0",
+                redis_key_prefix="lag",
+                manifest_path=str(manifest_path),
+                argv=["python3", "-c", "print('ok')"],
+                master_key_fd=3,
+                base_env=runner_env(extra={"DATABASE_URL": "from-env"}),
+                redis_client_factory=lambda _url: fake_redis,
+                allow_env_fallback=True,
+            )
+
+    asyncio.run(scenario())
 
 
 def test_prepare_runtime_vault_command_resolves_non_secret_default_without_vault_lookup(tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch) -> None:

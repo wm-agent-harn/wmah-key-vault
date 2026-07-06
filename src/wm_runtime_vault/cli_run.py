@@ -15,6 +15,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--master-key-file")
     parser.add_argument("--master-key-fd", type=int)
+    parser.add_argument("--env")
+    parser.add_argument("--allow-env-fallback", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     return parser
 
@@ -40,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
             argv=_normalized_command(args.command),
             master_key_file=args.master_key_file,
             master_key_fd=args.master_key_fd,
+            env=args.env,
+            allow_env_fallback=args.allow_env_fallback,
         )
     except (RuntimeVaultRunnerError, RuntimeVaultError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc

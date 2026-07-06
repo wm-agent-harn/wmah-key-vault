@@ -224,6 +224,117 @@ DATABASE_URL:
             load_runtime_vault_manifest(str(manifest_path))
 
 
+def test_load_runtime_vault_manifest_resolves_path_template_with_env_and_service(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+service: wm-lag
+DATABASE_URL:
+  vault_path_template: "{env}/{service}/DATABASE_URL"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    dev = load_runtime_vault_manifest(str(manifest_path), env="dev")
+    binding = dev.bindings[0]
+    assert binding.path == "dev/wm-lag/DATABASE_URL"
+    assert binding.vault_path_template == "{env}/{service}/DATABASE_URL"
+    assert binding.required is True
+
+    prod = load_runtime_vault_manifest(str(manifest_path), env="prod")
+    assert prod.bindings[0].path == "prod/wm-lag/DATABASE_URL"
+
+
+def test_load_runtime_vault_manifest_leaves_template_path_none_when_env_absent(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL:
+  vault_path_template: "{env}/wm-lag/DATABASE_URL"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    manifest = load_runtime_vault_manifest(str(manifest_path))
+    binding = manifest.bindings[0]
+    assert binding.path is None
+    assert binding.required is True
+    assert binding.vault_path_template == "{env}/wm-lag/DATABASE_URL"
+
+
+def test_load_runtime_vault_manifest_rejects_template_and_path_together(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL:
+  vault_path_template: "{env}/wm-lag/DATABASE_URL"
+  path: prod/wm-lag/DATABASE_URL
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeVaultRunnerError, match="cannot set both vault_path_template and path"):
+        load_runtime_vault_manifest(str(manifest_path), env="prod")
+
+
+def test_load_runtime_vault_manifest_rejects_unknown_template_placeholder(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL:
+  vault_path_template: "{env}/{team}/DATABASE_URL"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeVaultRunnerError, match=r"unknown path template placeholder \{team\}"):
+        load_runtime_vault_manifest(str(manifest_path), env="prod")
+
+
+def test_load_runtime_vault_manifest_rejects_service_placeholder_without_declaration(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL:
+  vault_path_template: "{env}/{service}/DATABASE_URL"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeVaultRunnerError, match="no top-level service is declared"):
+        load_runtime_vault_manifest(str(manifest_path), env="prod")
+
+
+def test_load_runtime_vault_manifest_rejects_template_on_non_secret_binding(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+LOG_LEVEL:
+  secret: false
+  default: info
+  vault_path_template: "{env}/wm-lag/LOG_LEVEL"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeVaultRunnerError, match="must not set vault_path_template when secret is false"):
+        load_runtime_vault_manifest(str(manifest_path), env="prod")
+
+
+def test_load_runtime_vault_manifest_rejects_empty_top_level_service(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+service: "  "
+DATABASE_URL: prod/wm-lag/DATABASE_URL
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeVaultRunnerError, match="manifest service must be a non-empty string"):
+        load_runtime_vault_manifest(str(manifest_path))
+
+
 def test_fallback_parser_parses_numeric_scalars_like_yaml() -> None:
     parsed = _parse_simple_yaml_mapping(
         """

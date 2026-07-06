@@ -57,6 +57,9 @@ async def prepare_runtime_vault_command(
     master_key_fd: int | None = None,
     base_env: dict[str, str] | None = None,
     redis_client_factory: RedisClientFactory | None = None,
+    env: str | None = None,
+    service: str | None = None,
+    allow_env_fallback: bool = False,
 ) -> RuntimeVaultPreparedCommand:
     if not argv:
         raise RuntimeVaultRunnerError("target command is required")
@@ -70,13 +73,13 @@ async def prepare_runtime_vault_command(
     primary_error: BaseException | None = None
     try:
         actual_principal = await _verify_runner_principal(redis_client, runner_identity)
-        manifest = load_runtime_vault_manifest(manifest_path)
+        manifest = load_runtime_vault_manifest(manifest_path, env=env, service=service)
         try:
             master_key = load_master_key(master_key_file=master_key_file, master_key_fd=master_key_fd)
         except RuntimeVaultMasterKeySourceError as exc:
             raise RuntimeVaultRunnerError(str(exc)) from exc
         store = RuntimeVaultStore(redis_client, key_prefix=redis_key_prefix, master_key=master_key)
-        env = _child_env(runner_env)
+        child_env = _child_env(runner_env)
         resolved: list[RuntimeVaultResolvedSecret] = []
         injected_env_vars: list[str] = []
         for binding in manifest.bindings:
@@ -86,9 +89,9 @@ async def prepare_runtime_vault_command(
                         raise RuntimeVaultRunnerError(
                             f"manifest binding for {binding.env_var} requires a default when secret is false"
                         )
-                    env.pop(binding.env_var, None)
+                    child_env.pop(binding.env_var, None)
                     continue
-                env[binding.env_var] = binding.default
+                child_env[binding.env_var] = binding.default
                 injected_env_vars.append(binding.env_var)
                 continue
             try:
@@ -108,9 +111,22 @@ async def prepare_runtime_vault_command(
                     raise RuntimeVaultRunnerError(str(exc)) from exc
                 raise RuntimeVaultRunnerError("runtime vault redis operation failed") from exc
             if secret is None:
-                env.pop(binding.env_var, None)
+                if allow_env_fallback and not binding.required:
+                    fallback_value = child_env.get(binding.env_var)
+                    if fallback_value:
+                        child_env[binding.env_var] = fallback_value
+                        injected_env_vars.append(binding.env_var)
+                        _log_runner_event(
+                            "runtime_vault_env_fallback_used",
+                            level=logging.INFO,
+                            runtime_vault_env_var=binding.env_var,
+                            runtime_vault_runner_principal=actual_principal,
+                            runtime_vault_runner_provenance=runner_identity.provenance,
+                        )
+                        continue
+                child_env.pop(binding.env_var, None)
                 continue
-            env[binding.env_var] = secret.value
+            child_env[binding.env_var] = secret.value
             resolved.append(secret)
             injected_env_vars.append(binding.env_var)
         _log_runner_event(
@@ -122,7 +138,7 @@ async def prepare_runtime_vault_command(
             runtime_vault_runner_principal=actual_principal,
             runtime_vault_runner_provenance=runner_identity.provenance,
         )
-        return RuntimeVaultPreparedCommand(argv=list(argv), env=env, resolved=resolved)
+        return RuntimeVaultPreparedCommand(argv=list(argv), env=child_env, resolved=resolved)
     except BaseException as exc:
         primary_error = exc
         raise
@@ -157,6 +173,9 @@ def run_runtime_vault_command(
     master_key_fd: int | None = None,
     base_env: dict[str, str] | None = None,
     redis_client_factory: RedisClientFactory | None = None,
+    env: str | None = None,
+    service: str | None = None,
+    allow_env_fallback: bool = False,
 ) -> None:
     prepared = asyncio.run(
         prepare_runtime_vault_command(
@@ -168,6 +187,9 @@ def run_runtime_vault_command(
             master_key_fd=master_key_fd,
             base_env=base_env,
             redis_client_factory=redis_client_factory,
+            env=env,
+            service=service,
+            allow_env_fallback=allow_env_fallback,
         )
     )
     exec_prepared_runtime_vault_command(prepared)
@@ -178,7 +200,9 @@ async def _resolve_binding(
     binding: RuntimeVaultManifestBinding,
 ) -> RuntimeVaultResolvedSecret | None:
     if binding.path is None:
-        raise RuntimeVaultRunnerError(f"manifest binding for {binding.env_var} requires a path")
+        if binding.required:
+            raise RuntimeVaultRunnerError(f"manifest binding for {binding.env_var} requires a path")
+        return None
     try:
         if binding.version is None:
             return await store.read_latest(binding.path)

@@ -201,10 +201,10 @@ def _run_env_validate(args: argparse.Namespace) -> dict[str, Any]:
 
 
 async def _run_env_check(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:
-    manifest = load_runtime_vault_manifest(args.manifest_path)
     expected_env = (
         canonical_runtime_vault_field(args.env, field_name="env") if args.env is not None else None
     )
+    manifest = load_runtime_vault_manifest(args.manifest_path, env=expected_env)
     checked_secret = 0
     checked_non_secret = 0
     skipped_optional = 0
