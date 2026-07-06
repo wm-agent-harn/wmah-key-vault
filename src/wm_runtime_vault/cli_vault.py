@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+from typing import Any
+
+from wm_runtime_vault.master_key import (
+    RuntimeVaultMasterKeySourceError,
+    dev_only_master_key_dir,
+    dev_only_master_key_path,
+    load_master_key_from_credential_path,
+)
+
+MASTER_KEY_BYTES = 32
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="wm-vault")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    init_parser = subparsers.add_parser(
+        "init",
+        help=(
+            "Generate a dev-only master key under ~/.wmah-key-vault/. "
+            "This key is never accepted by wm-secret or wm-secret-run and must not be used in production."
+        ),
+    )
+    init_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite an existing dev master key.",
+    )
+    return parser
+
+
+def _run_init(args: argparse.Namespace) -> dict[str, Any]:
+    key_dir = dev_only_master_key_dir()
+    key_path = dev_only_master_key_path()
+    if key_path.exists() and not args.force:
+        raise RuntimeVaultMasterKeySourceError(
+            f"dev master key already exists at {key_path}; pass --force to overwrite"
+        )
+    key_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key_dir.chmod(0o700)
+    key_material = secrets.token_bytes(MASTER_KEY_BYTES)
+    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, key_material)
+    finally:
+        os.close(fd)
+    key_path.chmod(0o600)
+    # Verify the key round-trips through the explicit dev opt-in gate only.
+    loaded = load_master_key_from_credential_path(str(key_path), allow_dev_key=True)
+    if loaded != key_material:
+        raise RuntimeVaultMasterKeySourceError("generated dev master key failed verification")
+    return {"path": str(key_path), "created": True}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        payload = _run_init(args)
+    except RuntimeVaultMasterKeySourceError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(payload, indent=2, sort_keys=True))
+    return 0

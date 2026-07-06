@@ -13,6 +13,7 @@ dependencies = [
 [project.scripts]
 wm-secret = "wm_runtime_vault.cli_admin:main"
 wm-secret-run = "wm_runtime_vault.cli_run:main"
+wm-vault = "wm_runtime_vault.cli_vault:main"
 
 [dependency-groups]
 dev = [

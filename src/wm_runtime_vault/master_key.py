@@ -14,25 +14,38 @@ ALLOWED_PLATFORM_MASTER_KEY_DIRS = (
 
 INHERITED_FDS_ENV = "WM_RUNTIME_VAULT_INHERITED_FDS"
 
+# Dev-only master-key location. Kept structurally separate from
+# ALLOWED_PLATFORM_MASTER_KEY_DIRS and only ever reachable when a call site
+# explicitly opts in via allow_dev_key=True.
+DEV_ONLY_MASTER_KEY_SUBDIR = ".wmah-key-vault"
+DEV_ONLY_MASTER_KEY_FILE_NAME = "master.key"
+
 
 class RuntimeVaultMasterKeySourceError(Exception):
     """Raised when the runtime-vault master key source is invalid."""
 
 
 
-def load_master_key(*, master_key_file: str | None, master_key_fd: int | None) -> bytes:
+def load_master_key(
+    *,
+    master_key_file: str | None,
+    master_key_fd: int | None,
+    allow_dev_key: bool = False,
+) -> bytes:
     if bool(master_key_file) == bool(master_key_fd is not None):
         raise RuntimeVaultMasterKeySourceError("exactly one master key source must be provided")
     if master_key_file is not None:
-        return load_master_key_from_credential_path(master_key_file)
+        return load_master_key_from_credential_path(master_key_file, allow_dev_key=allow_dev_key)
     assert master_key_fd is not None
     return load_master_key_from_fd(master_key_fd)
 
 
 
-def load_master_key_from_credential_path(path: str) -> bytes:
+def load_master_key_from_credential_path(path: str, *, allow_dev_key: bool = False) -> bytes:
     resolved = Path(path).expanduser().resolve()
-    if not _is_allowed_platform_credential_path(resolved):
+    if not _is_allowed_platform_credential_path(resolved) and not (
+        allow_dev_key and _is_allowed_dev_credential_path(resolved)
+    ):
         raise RuntimeVaultMasterKeySourceError(
             "runtime vault master key files must come from platform-managed credential paths"
         )
@@ -126,3 +139,20 @@ def _declared_inherited_fds() -> set[int]:
 def _is_allowed_platform_credential_path(path: Path) -> bool:
     normalized = path.as_posix()
     return any(normalized.startswith(prefix) for prefix in ALLOWED_PLATFORM_MASTER_KEY_DIRS)
+
+
+def dev_only_master_key_dir() -> Path:
+    return Path.home() / DEV_ONLY_MASTER_KEY_SUBDIR
+
+
+def dev_only_master_key_path() -> Path:
+    return dev_only_master_key_dir() / DEV_ONLY_MASTER_KEY_FILE_NAME
+
+
+def dev_only_master_key_dirs() -> tuple[str, ...]:
+    return (f"{dev_only_master_key_dir().resolve().as_posix()}/",)
+
+
+def _is_allowed_dev_credential_path(path: Path) -> bool:
+    normalized = path.as_posix()
+    return any(normalized.startswith(prefix) for prefix in dev_only_master_key_dirs())

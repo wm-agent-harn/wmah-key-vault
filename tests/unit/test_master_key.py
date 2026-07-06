@@ -7,7 +7,11 @@ import pytest
 
 from wm_runtime_vault import master_key as master_key_module
 from wm_runtime_vault.crypto import decrypt_secret_value, encrypt_secret_value, load_runtime_vault_master_key
-from wm_runtime_vault.master_key import RuntimeVaultMasterKeySourceError, load_master_key
+from wm_runtime_vault.master_key import (
+    RuntimeVaultMasterKeySourceError,
+    load_master_key,
+    load_master_key_from_credential_path,
+)
 from wm_runtime_vault.models import RuntimeVaultAad, RuntimeVaultCryptoError, RuntimeVaultEnvelope
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
@@ -113,3 +117,29 @@ def test_load_master_key_rejects_operator_managed_files_missing_sources_and_non_
 
     with pytest.raises(RuntimeVaultMasterKeySourceError, match="exactly one master key source"):
         load_master_key(master_key_file=None, master_key_fd=None)
+
+
+def test_dev_master_key_loads_only_with_explicit_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    dev_dir = tmp_path / ".wmah-key-vault"
+    dev_dir.mkdir()
+    key_path = dev_dir / "master.key"
+    key_path.write_bytes(RAW_MASTER_KEY)
+
+    # Even with prod-shaped provenance/principal env set, the default (non-opt-in)
+    # path rejects the dev key — the gate is the explicit flag, not provenance.
+    monkeypatch.setenv("WM_RUNTIME_VAULT_RUNNER_PROVENANCE", "gateway_bootstrap")
+    monkeypatch.setenv("WM_RUNTIME_VAULT_GATEWAY_BOOTSTRAP_REDIS_PRINCIPAL", "rv_gateway")
+    with pytest.raises(RuntimeVaultMasterKeySourceError, match="platform-managed credential paths"):
+        load_master_key(master_key_file=str(key_path), master_key_fd=None)
+    with pytest.raises(RuntimeVaultMasterKeySourceError, match="platform-managed credential paths"):
+        load_master_key_from_credential_path(str(key_path))
+
+    # Explicit opt-in loads it.
+    assert (
+        load_master_key(master_key_file=str(key_path), master_key_fd=None, allow_dev_key=True)
+        == RAW_MASTER_KEY
+    )
+    assert load_master_key_from_credential_path(str(key_path), allow_dev_key=True) == RAW_MASTER_KEY
