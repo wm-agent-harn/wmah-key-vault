@@ -120,3 +120,126 @@ def test_cli_get_list_delete_round_trip_emits_audit_events(
     events = [record.msg for record in caplog.records]
     assert events.count("runtime_vault_read_access") >= 2
     assert "runtime_vault_secret_delete" in events
+
+
+_ADMIN_ARGS = [
+    "--redis-url",
+    "redis://example/0",
+    "--redis-key-prefix",
+    "lag",
+    "--master-key-fd",
+    "3",
+]
+
+
+def _audit_actor(caplog, event: str) -> str:
+    records = [record for record in caplog.records if record.msg == event]
+    assert records, f"expected a {event} audit event"
+    actor = getattr(records[-1], "runtime_vault_actor", None)
+    assert actor, f"expected runtime_vault_actor on {event} audit event"
+    return actor
+
+
+def test_write_with_activate_records_actor_and_activated_by(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, capsys, caplog
+) -> None:
+    caplog.set_level(logging.INFO, logger="wm_runtime_vault.audit")
+    monkeypatch.setenv("WM_SECRET_VALUE", "postgres://user:pass@db/v1")
+    cli_admin.main(
+        [
+            *_ADMIN_ARGS,
+            "write",
+            SECRET_PATH,
+            "--value-env",
+            "WM_SECRET_VALUE",
+            "--activate",
+            "--version",
+            "rv_20260706_v1",
+        ]
+    )
+    capsys.readouterr()
+
+    assert _audit_actor(caplog, "runtime_vault_secret_write") == fake_redis.username
+    assert _audit_actor(caplog, "runtime_vault_secret_activate") == fake_redis.username
+
+    cli_admin.main([*_ADMIN_ARGS, "inspect", SECRET_PATH])
+    inspect_payload = json.loads(capsys.readouterr().out)
+    assert inspect_payload["activation"]["activated_by"] == fake_redis.username
+    assert inspect_payload["versions"][0]["activated_by"] == fake_redis.username
+
+
+def test_standalone_activate_records_actor_and_activated_by(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, capsys, caplog
+) -> None:
+    caplog.set_level(logging.INFO, logger="wm_runtime_vault.audit")
+    monkeypatch.setenv("WM_SECRET_VALUE", "postgres://user:pass@db/v1")
+    cli_admin.main(
+        [
+            *_ADMIN_ARGS,
+            "write",
+            SECRET_PATH,
+            "--value-env",
+            "WM_SECRET_VALUE",
+            "--version",
+            "rv_20260706_v1",
+        ]
+    )
+    capsys.readouterr()
+    caplog.clear()
+
+    cli_admin.main([*_ADMIN_ARGS, "activate", SECRET_PATH, "--version", "rv_20260706_v1"])
+    capsys.readouterr()
+    assert _audit_actor(caplog, "runtime_vault_secret_activate") == fake_redis.username
+
+    cli_admin.main([*_ADMIN_ARGS, "inspect", SECRET_PATH])
+    inspect_payload = json.loads(capsys.readouterr().out)
+    assert inspect_payload["activation"]["activated_by"] == fake_redis.username
+
+
+def test_delete_records_actor(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, capsys, caplog
+) -> None:
+    caplog.set_level(logging.INFO, logger="wm_runtime_vault.audit")
+    monkeypatch.setenv("WM_SECRET_VALUE", "postgres://user:pass@db/v1")
+    cli_admin.main(
+        [
+            *_ADMIN_ARGS,
+            "write",
+            SECRET_PATH,
+            "--value-env",
+            "WM_SECRET_VALUE",
+            "--version",
+            "rv_20260706_v1",
+        ]
+    )
+    capsys.readouterr()
+    caplog.clear()
+
+    cli_admin.main([*_ADMIN_ARGS, "delete", SECRET_PATH])
+    capsys.readouterr()
+    assert _audit_actor(caplog, "runtime_vault_secret_delete") == fake_redis.username
+
+
+def test_actor_flag_overrides_whoami(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, capsys, caplog
+) -> None:
+    caplog.set_level(logging.INFO, logger="wm_runtime_vault.audit")
+    monkeypatch.setenv("WM_SECRET_VALUE", "postgres://user:pass@db/v1")
+    cli_admin.main(
+        [
+            *_ADMIN_ARGS,
+            "--actor",
+            "cli-admin@ops",
+            "write",
+            SECRET_PATH,
+            "--value-env",
+            "WM_SECRET_VALUE",
+            "--activate",
+            "--version",
+            "rv_20260706_v1",
+        ]
+    )
+    capsys.readouterr()
+    assert fake_redis.username != "cli-admin@ops"
+    assert _audit_actor(caplog, "runtime_vault_secret_write") == "cli-admin@ops"
+    assert _audit_actor(caplog, "runtime_vault_secret_activate") == "cli-admin@ops"
