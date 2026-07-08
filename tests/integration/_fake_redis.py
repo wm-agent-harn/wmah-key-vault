@@ -38,6 +38,8 @@ class FakeRedis:
         *,
         readable_prefixes: tuple[str, ...] | None = None,
         writable_prefixes: tuple[str, ...] | None = None,
+        readable_global_keys: bool | None = None,
+        writable_global_keys: bool | None = None,
         fail_key_predicate: Callable[[str, str], bool] | None = None,
         before_op_hook: Callable[[str, str], Any] | None = None,
         username: str = DEFAULT_GATEWAY_PRINCIPAL,
@@ -45,6 +47,24 @@ class FakeRedis:
         self.state = state or SharedRedisState()
         self.readable_prefixes = readable_prefixes
         self.writable_prefixes = writable_prefixes
+        # Global runtime-vault keys (the :paths enumeration set and, per #12, a
+        # future prefix index) live outside :runtime_vault:secret:, so in real
+        # Redis only admin/auditor grants (~{prefix}:runtime_vault:*) reach them;
+        # a per-service runtime-read grant (~...:runtime_vault:secret:{scope}*)
+        # cannot. Default to mirror that: an unrestricted principal (no read
+        # scope) keeps global read, any principal that can write at all keeps
+        # global write, and a scoped read-only principal (rv_gateway/rv_batch)
+        # is denied both. Callers can override to model admin/auditor explicitly.
+        self.readable_global_keys = (
+            readable_prefixes is None
+            if readable_global_keys is None
+            else readable_global_keys
+        )
+        self.writable_global_keys = (
+            (writable_prefixes is None or bool(writable_prefixes))
+            if writable_global_keys is None
+            else writable_global_keys
+        )
         self.fail_key_predicate = fail_key_predicate
         self.before_op_hook = before_op_hook
         self.username = username
@@ -151,6 +171,12 @@ class FakeRedis:
             raise RuntimeError(f"redis failure for {key}")
         path = _extract_runtime_vault_path(key)
         if path is None:
+            if _is_runtime_vault_global_key(key):
+                allowed = (
+                    self.readable_global_keys if mode == "read" else self.writable_global_keys
+                )
+                if not allowed:
+                    raise PermissionError(f"acl denied for {key}")
             return
         prefixes = self.readable_prefixes if mode == "read" else self.writable_prefixes
         if prefixes is None:
@@ -268,6 +294,15 @@ def _extract_runtime_vault_path(key: str) -> str | None:
         return None
     encoded = key.split(marker, 1)[1].split(":", 1)[0]
     return unquote(encoded)
+
+
+def _is_runtime_vault_global_key(key: str) -> bool:
+    # Global runtime-vault keys sit directly under the :runtime_vault: namespace
+    # but outside :runtime_vault:secret: — today the :paths enumeration set and,
+    # per #12, any future prefix index. Real admin/auditor grants
+    # (~{prefix}:runtime_vault:*) cover these; per-service :secret: grants do not,
+    # so scoped principals must not be able to enumerate other services here.
+    return ":runtime_vault:" in key and ":runtime_vault:secret:" not in key
 
 
 
