@@ -78,7 +78,8 @@ BAD_BINDING:
     with pytest.raises(RuntimeVaultRunnerError, match="cannot set both required and optional"):
         load_runtime_vault_manifest(str(bad_flags))
 
-    for env_var in ("LAG_PROVIDER_API_KEY", "PATH", "DYLD_LIBRARY_PATH"):
+    # Only execute-environment hijack vectors stay forbidden.
+    for env_var in ("PATH", "PYTHONPATH", "WM_RUNTIME_VAULT_INHERITED_FDS", "DYLD_LIBRARY_PATH", "LD_PRELOAD"):
         forbidden = tmp_path / f"forbidden-{env_var}.yaml"
         forbidden.write_text(
             f"""
@@ -89,6 +90,30 @@ BAD_BINDING:
         )
         with pytest.raises(RuntimeVaultRunnerError, match="bootstrap-protected env var"):
             load_runtime_vault_manifest(str(forbidden))
+
+
+def test_load_runtime_vault_manifest_allows_crown_jewel_bindings(tmp_path: Path) -> None:
+    # The gateway crown jewels are now vault-managed like any other secret; they
+    # are no longer excluded from manifest binding (only execve-safety vars are).
+    manifest_path = tmp_path / "crown-jewels.yaml"
+    manifest_path.write_text(
+        """
+LAG_PROVIDER_API_KEY:
+  path: prod/wm-lag/LAG_PROVIDER_API_KEY
+LAG_SECRET_PEPPER:
+  path: prod/wm-lag/LAG_SECRET_PEPPER
+LAG_ADMIN_TOKEN:
+  path: prod/wm-lag/LAG_ADMIN_TOKEN
+""".strip(),
+        encoding="utf-8",
+    )
+
+    manifest = load_runtime_vault_manifest(str(manifest_path))
+    assert [(binding.env_var, binding.path) for binding in manifest.bindings] == [
+        ("LAG_PROVIDER_API_KEY", "prod/wm-lag/LAG_PROVIDER_API_KEY"),
+        ("LAG_SECRET_PEPPER", "prod/wm-lag/LAG_SECRET_PEPPER"),
+        ("LAG_ADMIN_TOKEN", "prod/wm-lag/LAG_ADMIN_TOKEN"),
+    ]
 
 
 def test_load_runtime_vault_manifest_rejects_duplicate_keys_in_yaml_and_fallback_parser(tmp_path: Path) -> None:
