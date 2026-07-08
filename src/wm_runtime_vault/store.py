@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
-from redis.exceptions import NoScriptError
+from redis.exceptions import NoPermissionError, NoScriptError
 
 from wm_runtime_vault.crypto import (
     DEFAULT_RUNTIME_VAULT_KEY_ID,
@@ -23,6 +25,7 @@ from wm_runtime_vault.models import (
     RuntimeVaultCryptoError,
     RuntimeVaultEnvelope,
     RuntimeVaultNotFoundError,
+    RuntimeVaultPermissionError,
     RuntimeVaultResolvedSecret,
     RuntimeVaultSecretDeletion,
     RuntimeVaultSecretMetadata,
@@ -31,6 +34,10 @@ from wm_runtime_vault.models import (
 )
 
 _AUDIT_LOGGER = logging.getLogger("wm_runtime_vault.audit")
+
+# Redis raises NoPermissionError on ACL denial; the in-repo fake models the same
+# boundary with the builtin PermissionError. Treat both as an authorization denial.
+_PERMISSION_DENIED_ERRORS = (PermissionError, NoPermissionError)
 
 
 @dataclass(frozen=True)
@@ -213,6 +220,35 @@ class RuntimeVaultStore:
     def activation_key(self, path: str) -> str:
         return f"{self._prefix}:secret:{_path_part(path)}:active"
 
+    @contextlib.asynccontextmanager
+    async def _permission_guard(
+        self,
+        operation: str,
+        *,
+        path: str | None = None,
+        version: str | None = None,
+        prefix: str | None = None,
+    ) -> AsyncGenerator[None, None]:
+        """Turn a Redis ACL denial into a typed, audited permission error.
+
+        The authorization boundary is Redis itself; this only records a
+        `runtime_vault_permission_denied` audit event (no secret values) and
+        raises `RuntimeVaultPermissionError`. A denial already converted by an
+        inner guard is a `RuntimeVaultError`, so nested guards never re-log it.
+        """
+        try:
+            yield
+        except _PERMISSION_DENIED_ERRORS as exc:
+            _log_audit_event(
+                "runtime_vault_permission_denied",
+                level=logging.WARNING,
+                runtime_vault_operation=operation,
+                runtime_vault_path=path or "",
+                runtime_vault_version=version or "",
+                runtime_vault_prefix=prefix or "",
+            )
+            raise RuntimeVaultPermissionError(operation, path=path) from exc
+
     async def write_secret(
         self,
         *,
@@ -269,14 +305,19 @@ class RuntimeVaultStore:
                 activated_by=actor if activate else None,
                 envelope=envelope,
             )
-            wrote = await self._write_version(
-                version_key=version_key,
-                path_versions_key=path_versions_key,
-                path_key=path_key,
-                activation_key=activation_key,
-                version_record=version_record,
-                activate=activate,
-            )
+            async with self._permission_guard(
+                "write", path=canonical_path, version=resolved_version
+            ):
+                wrote = await self._write_version(
+                    version_key=version_key,
+                    path_versions_key=path_versions_key,
+                    path_key=path_key,
+                    activation_key=activation_key,
+                    version_record=version_record,
+                    activate=activate,
+                )
+        except RuntimeVaultPermissionError:
+            raise
         except Exception as exc:
             _log_audit_event(
                 "runtime_vault_secret_write_failure",
@@ -315,71 +356,77 @@ class RuntimeVaultStore:
         secret_name: str,
     ) -> list[RuntimeVaultSecretMetadata]:
         path = build_runtime_vault_path(env=env, service=service, secret_name=secret_name)
-        versions = sorted(await self._redis.smembers(self.path_versions_key(path)))
-        activation = await self.get_activation(path)
-        active_version = activation.version if activation is not None else None
-        items: list[RuntimeVaultSecretMetadata] = []
-        for version in versions:
-            record = await self._get_secret_version(path, version)
-            if record is not None:
-                items.append(record.metadata(active_version=active_version))
-        items.sort(key=lambda item: (item.created_at, item.version))
-        return items
+        async with self._permission_guard("inspect", path=path):
+            versions = sorted(await self._redis.smembers(self.path_versions_key(path)))
+            activation = await self.get_activation(path)
+            active_version = activation.version if activation is not None else None
+            items: list[RuntimeVaultSecretMetadata] = []
+            for version in versions:
+                record = await self._get_secret_version(path, version)
+                if record is not None:
+                    items.append(record.metadata(active_version=active_version))
+            items.sort(key=lambda item: (item.created_at, item.version))
+            return items
 
     async def get_activation(self, path: str) -> RuntimeVaultActivation | None:
         canonical_path = canonical_runtime_vault_path(path)
-        data = await self._redis.hgetall(self.activation_key(canonical_path))
-        if not data:
-            return None
-        return RuntimeVaultActivation(
-            path=canonical_path,
-            version=data["version"],
-            activated_at=data["activated_at"],
-            activated_by=data.get("activated_by") or None,
-            env=data["env"],
-            service=data["service"],
-            secret_name=data["secret_name"],
-        )
+        async with self._permission_guard("read", path=canonical_path):
+            data = await self._redis.hgetall(self.activation_key(canonical_path))
+            if not data:
+                return None
+            return RuntimeVaultActivation(
+                path=canonical_path,
+                version=data["version"],
+                activated_at=data["activated_at"],
+                activated_by=data.get("activated_by") or None,
+                env=data["env"],
+                service=data["service"],
+                secret_name=data["secret_name"],
+            )
 
     async def list_paths(self, prefix: str) -> list[str]:
         canonical_prefix = canonical_runtime_vault_prefix(prefix)
-        paths = sorted(
-            path
-            for path in await self._redis.smembers(self.all_paths_key)
-            if path == canonical_prefix or path.startswith(f"{canonical_prefix}/")
-        )
-        _log_audit_event(
-            "runtime_vault_read_access",
-            level=logging.INFO,
-            runtime_vault_prefix=canonical_prefix,
-            runtime_vault_path_count=len(paths),
-        )
-        return paths
+        async with self._permission_guard("list", prefix=canonical_prefix):
+            paths = sorted(
+                path
+                for path in await self._redis.smembers(self.all_paths_key)
+                if path == canonical_prefix or path.startswith(f"{canonical_prefix}/")
+            )
+            _log_audit_event(
+                "runtime_vault_read_access",
+                level=logging.INFO,
+                runtime_vault_prefix=canonical_prefix,
+                runtime_vault_path_count=len(paths),
+            )
+            return paths
 
     async def resolution_status(self, path: str, version: str | None = None) -> str:
         canonical_path = canonical_runtime_vault_path(path)
-        versions = await self._redis.smembers(self.path_versions_key(canonical_path))
-        if version is not None:
-            resolved_version = canonical_specific_version(version)
-            if resolved_version not in versions or not await self._redis.hgetall(
-                self.version_key(canonical_path, resolved_version)
-            ):
-                return "version_not_found" if versions else "path_not_found"
-            target_version = resolved_version
-        else:
-            if not versions:
-                return "path_not_found"
-            activation = await self.get_activation(canonical_path)
-            if activation is None:
-                return "no_active_version"
-            if not await self._redis.hgetall(self.version_key(canonical_path, activation.version)):
-                return "active_version_missing"
-            target_version = activation.version
-        try:
-            await self.read_version(canonical_path, target_version)
-        except RuntimeVaultCryptoError:
-            return "decrypt_failed"
-        return "ok"
+        async with self._permission_guard("read", path=canonical_path, version=version):
+            versions = await self._redis.smembers(self.path_versions_key(canonical_path))
+            if version is not None:
+                resolved_version = canonical_specific_version(version)
+                if resolved_version not in versions or not await self._redis.hgetall(
+                    self.version_key(canonical_path, resolved_version)
+                ):
+                    return "version_not_found" if versions else "path_not_found"
+                target_version = resolved_version
+            else:
+                if not versions:
+                    return "path_not_found"
+                activation = await self.get_activation(canonical_path)
+                if activation is None:
+                    return "no_active_version"
+                if not await self._redis.hgetall(
+                    self.version_key(canonical_path, activation.version)
+                ):
+                    return "active_version_missing"
+                target_version = activation.version
+            try:
+                await self.read_version(canonical_path, target_version)
+            except RuntimeVaultCryptoError:
+                return "decrypt_failed"
+            return "ok"
 
     async def activate_secret(
         self,
@@ -390,15 +437,18 @@ class RuntimeVaultStore:
         canonical_path = canonical_runtime_vault_path(path)
         resolved_version = canonical_specific_version(version)
         activated_at = utc_now_iso()
-        activated = await self._activate_version(
-            version_key=self.version_key(canonical_path, resolved_version),
-            activation_key=self.activation_key(canonical_path),
-            activated_at=activated_at,
-            activated_by=actor,
-        )
-        if not activated:
-            raise RuntimeVaultNotFoundError(canonical_path, resolved_version)
-        activation = await self.get_activation(canonical_path)
+        async with self._permission_guard(
+            "activate", path=canonical_path, version=resolved_version
+        ):
+            activated = await self._activate_version(
+                version_key=self.version_key(canonical_path, resolved_version),
+                activation_key=self.activation_key(canonical_path),
+                activated_at=activated_at,
+                activated_by=actor,
+            )
+            if not activated:
+                raise RuntimeVaultNotFoundError(canonical_path, resolved_version)
+            activation = await self.get_activation(canonical_path)
         if activation is None:
             raise RuntimeVaultNotFoundError(canonical_path, resolved_version)
         _log_audit_event(
@@ -435,20 +485,23 @@ class RuntimeVaultStore:
     async def read_version(self, path: str, version: str) -> RuntimeVaultResolvedSecret:
         canonical_path = canonical_runtime_vault_path(path)
         resolved_version = canonical_specific_version(version)
-        try:
-            record = await self._get_secret_version(canonical_path, resolved_version)
-            if record is None:
-                raise RuntimeVaultNotFoundError(canonical_path, resolved_version)
-            activation = await self.get_activation(canonical_path)
-            plaintext = decrypt_secret_value(master_key=self._master_key, envelope=record.envelope)
-        except RuntimeVaultCryptoError:
-            _log_audit_event(
-                "runtime_vault_decrypt_failure",
-                level=logging.WARNING,
-                runtime_vault_path=canonical_path,
-                runtime_vault_version=resolved_version,
-            )
-            raise
+        async with self._permission_guard("read", path=canonical_path, version=resolved_version):
+            try:
+                record = await self._get_secret_version(canonical_path, resolved_version)
+                if record is None:
+                    raise RuntimeVaultNotFoundError(canonical_path, resolved_version)
+                activation = await self.get_activation(canonical_path)
+                plaintext = decrypt_secret_value(
+                    master_key=self._master_key, envelope=record.envelope
+                )
+            except RuntimeVaultCryptoError:
+                _log_audit_event(
+                    "runtime_vault_decrypt_failure",
+                    level=logging.WARNING,
+                    runtime_vault_path=canonical_path,
+                    runtime_vault_version=resolved_version,
+                )
+                raise
         is_active = activation is not None and activation.version == record.version
         _log_audit_event(
             "runtime_vault_read_access",
@@ -473,13 +526,14 @@ class RuntimeVaultStore:
 
     async def delete_secret(self, path: str, actor: str | None = None) -> RuntimeVaultSecretDeletion:
         canonical_path = canonical_runtime_vault_path(path)
-        deleted = await self._delete_path(
-            path_versions_key=self.path_versions_key(canonical_path),
-            path_key=self.path_key(canonical_path),
-            activation_key=self.activation_key(canonical_path),
-            version_key_prefix=self.version_key_prefix(canonical_path),
-            path=canonical_path,
-        )
+        async with self._permission_guard("delete", path=canonical_path):
+            deleted = await self._delete_path(
+                path_versions_key=self.path_versions_key(canonical_path),
+                path_key=self.path_key(canonical_path),
+                activation_key=self.activation_key(canonical_path),
+                version_key_prefix=self.version_key_prefix(canonical_path),
+                path=canonical_path,
+            )
         if not deleted:
             raise RuntimeVaultNotFoundError(canonical_path)
         deletion = RuntimeVaultSecretDeletion(

@@ -11,7 +11,13 @@ import redis.asyncio as redis
 
 from wm_runtime_vault.manifest import RuntimeVaultManifestBinding, RuntimeVaultRunnerError, load_runtime_vault_manifest
 from wm_runtime_vault.master_key import INHERITED_FDS_ENV, RuntimeVaultMasterKeySourceError, load_master_key
-from wm_runtime_vault.models import RuntimeVaultCryptoError, RuntimeVaultError, RuntimeVaultNotFoundError, RuntimeVaultResolvedSecret
+from wm_runtime_vault.models import (
+    RuntimeVaultCryptoError,
+    RuntimeVaultError,
+    RuntimeVaultNotFoundError,
+    RuntimeVaultPermissionError,
+    RuntimeVaultResolvedSecret,
+)
 from wm_runtime_vault.store import RuntimeVaultStore
 
 RedisClientFactory = Callable[[str], Any]
@@ -97,6 +103,16 @@ async def prepare_runtime_vault_command(
             try:
                 secret = await _resolve_binding(store, binding)
             except Exception as exc:
+                if isinstance(exc, RuntimeVaultPermissionError):
+                    error_kind = "permission_denied"
+                elif isinstance(exc, RuntimeVaultNotFoundError):
+                    error_kind = "not_found"
+                elif isinstance(exc, RuntimeVaultCryptoError):
+                    error_kind = "decrypt_failed"
+                elif isinstance(exc, (RuntimeVaultError, RuntimeVaultRunnerError)):
+                    error_kind = "vault_error"
+                else:
+                    error_kind = "redis_error"
                 _log_runner_event(
                     "runtime_vault_runner_resolution_failure",
                     level=logging.ERROR,
@@ -106,6 +122,7 @@ async def prepare_runtime_vault_command(
                     runtime_vault_runner_principal=actual_principal,
                     runtime_vault_runner_provenance=runner_identity.provenance,
                     runtime_vault_error=str(exc),
+                    runtime_vault_error_kind=error_kind,
                 )
                 if isinstance(exc, (RuntimeVaultNotFoundError, RuntimeVaultCryptoError, RuntimeVaultError, RuntimeVaultRunnerError)):
                     raise RuntimeVaultRunnerError(str(exc)) from exc
