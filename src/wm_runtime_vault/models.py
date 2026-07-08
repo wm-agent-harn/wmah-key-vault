@@ -27,6 +27,16 @@ class RuntimeVaultVersionConflictError(RuntimeVaultError):
         super().__init__(f"runtime vault version already exists: {path}@{version}")
 
 
+class RuntimeVaultPermissionError(RuntimeVaultError):
+    """Raised when the Redis principal is not authorized for a runtime-vault key."""
+
+    def __init__(self, operation: str, *, path: str | None = None) -> None:
+        self.operation = operation
+        self.path = path
+        target = f" for {path}" if path else ""
+        super().__init__(f"runtime vault permission denied: {operation}{target}")
+
+
 @dataclass(frozen=True)
 class RuntimeVaultAad:
     env: str

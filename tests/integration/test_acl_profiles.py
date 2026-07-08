@@ -7,6 +7,7 @@ import pytest
 
 from tests.integration._fake_redis import FakeRedis, SharedRedisState, runner_env
 from wm_runtime_vault.bootstrap import RuntimeVaultRunnerError, prepare_runtime_vault_command
+from wm_runtime_vault.models import RuntimeVaultPermissionError
 from wm_runtime_vault.store import RuntimeVaultStore
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
@@ -82,7 +83,7 @@ def test_admin_gateway_and_batch_profiles_respect_acl_boundaries(
             )
             assert prepared.env["SECRET_VALUE"]
         else:
-            with pytest.raises(RuntimeVaultRunnerError, match="runtime vault redis operation failed"):
+            with pytest.raises(RuntimeVaultRunnerError, match="permission denied"):
                 await prepare_runtime_vault_command(
                     redis_url="redis://example/0",
                     redis_key_prefix="lag",
@@ -125,7 +126,7 @@ def test_bootstrap_profiles_cannot_write_or_activate_and_admin_can_inspect() -> 
             secret_name="DATABASE_URL",
         )
         assert versions[0].version == "rv_acl_v1"
-        with pytest.raises(PermissionError, match="acl denied"):
+        with pytest.raises(RuntimeVaultPermissionError):
             await gateway_store.write_secret(
                 path="prod/wm-lag/ANOTHER_SECRET",
                 value="value",
@@ -134,7 +135,7 @@ def test_bootstrap_profiles_cannot_write_or_activate_and_admin_can_inspect() -> 
                 secret_name="ANOTHER_SECRET",
                 version="rv_acl_v2",
             )
-        with pytest.raises(PermissionError, match="acl denied"):
+        with pytest.raises(RuntimeVaultPermissionError):
             await gateway_store.activate_secret("prod/wm-lag/DATABASE_URL", "rv_acl_v1")
 
         batch_store = RuntimeVaultStore(
@@ -142,7 +143,7 @@ def test_bootstrap_profiles_cannot_write_or_activate_and_admin_can_inspect() -> 
             key_prefix="lag",
             master_key=RAW_MASTER_KEY,
         )
-        with pytest.raises(PermissionError, match="acl denied"):
+        with pytest.raises(RuntimeVaultPermissionError):
             await batch_store.list_secret_versions(
                 env="prod",
                 service="wm-lag",

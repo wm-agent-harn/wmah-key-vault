@@ -11,7 +11,13 @@ import redis.asyncio as redis
 
 from wm_runtime_vault.manifest import RuntimeVaultManifestBinding, RuntimeVaultRunnerError, load_runtime_vault_manifest
 from wm_runtime_vault.master_key import INHERITED_FDS_ENV, RuntimeVaultMasterKeySourceError, load_master_key
-from wm_runtime_vault.models import RuntimeVaultCryptoError, RuntimeVaultError, RuntimeVaultNotFoundError, RuntimeVaultResolvedSecret
+from wm_runtime_vault.models import (
+    RuntimeVaultCryptoError,
+    RuntimeVaultError,
+    RuntimeVaultNotFoundError,
+    RuntimeVaultPermissionError,
+    RuntimeVaultResolvedSecret,
+)
 from wm_runtime_vault.store import RuntimeVaultStore
 
 RedisClientFactory = Callable[[str], Any]
@@ -45,6 +51,18 @@ class RuntimeVaultPreparedCommand:
 class RuntimeVaultRunnerIdentity:
     provenance: str
     expected_principal: str
+
+
+def _classify_resolution_error(exc: BaseException) -> str:
+    if isinstance(exc, RuntimeVaultPermissionError):
+        return "permission_denied"
+    if isinstance(exc, RuntimeVaultNotFoundError):
+        return "not_found"
+    if isinstance(exc, RuntimeVaultCryptoError):
+        return "decrypt_failed"
+    if isinstance(exc, (RuntimeVaultError, RuntimeVaultRunnerError)):
+        return "vault_error"
+    return "redis_error"
 
 
 async def prepare_runtime_vault_command(
@@ -97,6 +115,7 @@ async def prepare_runtime_vault_command(
             try:
                 secret = await _resolve_binding(store, binding)
             except Exception as exc:
+                error_kind = _classify_resolution_error(exc)
                 _log_runner_event(
                     "runtime_vault_runner_resolution_failure",
                     level=logging.ERROR,
@@ -106,8 +125,9 @@ async def prepare_runtime_vault_command(
                     runtime_vault_runner_principal=actual_principal,
                     runtime_vault_runner_provenance=runner_identity.provenance,
                     runtime_vault_error=str(exc),
+                    runtime_vault_error_kind=error_kind,
                 )
-                if isinstance(exc, (RuntimeVaultNotFoundError, RuntimeVaultCryptoError, RuntimeVaultError, RuntimeVaultRunnerError)):
+                if error_kind != "redis_error":
                     raise RuntimeVaultRunnerError(str(exc)) from exc
                 raise RuntimeVaultRunnerError("runtime vault redis operation failed") from exc
             if secret is None:
