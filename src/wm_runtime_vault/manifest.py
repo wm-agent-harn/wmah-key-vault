@@ -8,11 +8,13 @@ from typing import Any
 
 from wm_runtime_vault.store import LATEST_VERSION, canonical_runtime_vault_path, canonical_specific_version
 
+# Only execute-environment variables that could hijack the exec'd process stay
+# forbidden from vault injection. Application secrets — including the gateway
+# crown jewels (LAG_PROVIDER_API_KEY / LAG_SECRET_PEPPER / LAG_ADMIN_TOKEN) — are
+# managed like any other vault secret, so env-var management is centralized in
+# the vault rather than split across the platform.
 RUNTIME_VAULT_FORBIDDEN_ENV_VARS = frozenset(
     {
-        "LAG_ADMIN_TOKEN",
-        "LAG_PROVIDER_API_KEY",
-        "LAG_SECRET_PEPPER",
         "PATH",
         "PYTHONHOME",
         "PYTHONPATH",
