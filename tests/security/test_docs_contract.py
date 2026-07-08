@@ -20,3 +20,23 @@ def test_key_vault_readme_states_shared_boundary() -> None:
     assert "WM_RUNTIME_VAULT_RUNNER_PROVENANCE" in readme
     assert "ACL WHOAMI" in readme
     assert "application-enforced" in readme
+
+
+def test_key_vault_readme_states_phase_2a_rbac_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    # Enforcement model: Redis ACL is the boundary; the store never self-authorizes.
+    assert "path-scoped RBAC" in readme
+    assert "The authorization boundary is Redis itself" in readme
+    assert "authorization-agnostic" in readme
+    # Auditor cannot read plaintext — enforced by master-key absence, not an app check.
+    assert "auditor" in readme
+    assert "cannot decrypt" in readme
+    # Shared-key / listing contract (AC4): scoped principals cannot enumerate.
+    assert "physically cannot enumerate" in readme
+    assert "runtime_vault_permission_denied" in readme
+    assert "observability, not the authorization boundary" in readme
+    # Provisioning model: server-global ACL users, collision-safe namespace.
+    assert "server-global" in readme
+    assert "wmah_rv_" in readme
+    # Master key is the one out-of-vault exception.
+    assert "out-of-vault" in readme
