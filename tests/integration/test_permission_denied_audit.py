@@ -92,13 +92,13 @@ def _delete_without_grant(store: RuntimeVaultStore) -> Awaitable[object]:
 
 
 @pytest.mark.parametrize(
-    ("operation", "expected_op", "expected_path"),
+    ("operation", "expected_op", "expected_path", "expected_version", "expected_prefix"),
     [
-        (_read_other_service, "read", "prod/wm-batch/DATABASE_URL"),
-        (_inspect_other_service, "inspect", "prod/wm-batch/DATABASE_URL"),
-        (_write_without_grant, "write", "prod/wm-lag/NEW_SECRET"),
-        (_activate_without_grant, "activate", "prod/wm-lag/DATABASE_URL"),
-        (_delete_without_grant, "delete", "prod/wm-lag/DATABASE_URL"),
+        (_read_other_service, "read", "prod/wm-batch/DATABASE_URL", "", ""),
+        (_inspect_other_service, "inspect", "prod/wm-batch/DATABASE_URL", "", ""),
+        (_write_without_grant, "write", "prod/wm-lag/NEW_SECRET", "rv_pd_new", ""),
+        (_activate_without_grant, "activate", "prod/wm-lag/DATABASE_URL", "rv_pd_lag", ""),
+        (_delete_without_grant, "delete", "prod/wm-lag/DATABASE_URL", "", ""),
     ],
     ids=["read", "inspect", "write", "activate", "delete"],
 )
@@ -107,6 +107,8 @@ def test_denied_operation_raises_typed_error_and_audits_without_plaintext(
     operation: StoreOp,
     expected_op: str,
     expected_path: str,
+    expected_version: str,
+    expected_prefix: str,
 ) -> None:
     caplog.set_level(logging.WARNING, logger="wm_runtime_vault.audit")
     state = SharedRedisState()
@@ -126,6 +128,8 @@ def test_denied_operation_raises_typed_error_and_audits_without_plaintext(
     record = denied[0]
     assert record.runtime_vault_operation == expected_op
     assert record.runtime_vault_path == expected_path
+    assert record.runtime_vault_version == expected_version
+    assert record.runtime_vault_prefix == expected_prefix
     # The audit trail must never carry the secret plaintext.
     assert LAG_SECRET not in caplog.text
     assert BATCH_SECRET not in caplog.text
