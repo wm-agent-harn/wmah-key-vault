@@ -18,7 +18,7 @@ key-vault API, UI, auth, or startup bootstrap behavior in-process.
 
 Current Phase 1 implementation in this project now includes:
 
-- `wm-secret` for privileged write / activate / inspect control-plane operations
+- `wm-secret` for privileged control-plane operations — `write` / `activate` / `get` / `list` / `delete` / `inspect`, plus `env validate` / `env check` for static and resolve-time manifest env-contract validation
 - `wm-secret-run` for external bootstrap exec only
 - Redis-backed encrypted key-vault storage with a dedicated `runtime_vault` namespace
 - manifest-driven active-only bootstrap resolution and fail-closed runner behavior
