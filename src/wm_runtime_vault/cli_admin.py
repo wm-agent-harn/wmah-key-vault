@@ -15,8 +15,8 @@ from wm_runtime_vault.crypto import DEFAULT_RUNTIME_VAULT_KEY_ID
 from wm_runtime_vault.manifest import RuntimeVaultRunnerError, load_runtime_vault_manifest
 from wm_runtime_vault.master_key import (
     RuntimeVaultMasterKeySourceError,
-    dev_only_master_key_path,
     load_master_key,
+    resolve_master_key_file,
 )
 from wm_runtime_vault.models import RuntimeVaultError
 from wm_runtime_vault.store import (
@@ -99,13 +99,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _resolve_master_key_file(args: argparse.Namespace) -> str | None:
-    """Default to the dev master key path when --dev-key is set and no source was given."""
-    if args.dev_key and args.master_key_file is None and args.master_key_fd is None:
-        return str(dev_only_master_key_path())
-    return args.master_key_file
-
-
 async def run_command(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "env" and args.env_command == "validate":
         return _run_env_validate(args)
@@ -114,7 +107,11 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
     redis_client = redis.from_url(args.redis_url, decode_responses=True)
     try:
         master_key = load_master_key(
-            master_key_file=_resolve_master_key_file(args),
+            master_key_file=resolve_master_key_file(
+                master_key_file=args.master_key_file,
+                master_key_fd=args.master_key_fd,
+                dev_key=args.dev_key,
+            ),
             master_key_fd=args.master_key_fd,
             allow_dev_key=args.allow_dev_key or args.dev_key,
         )
