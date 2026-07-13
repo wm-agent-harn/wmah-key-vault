@@ -816,3 +816,32 @@ def test_env_check_skipped_optional_counts_only_non_required(
     assert payload["checked_non_secret"] == 0
     assert payload["skipped_optional"] == 2
     assert payload["failures"] == []
+
+
+def test_dev_key_uses_dev_path_and_allows(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    captured: dict[str, object] = {}
+
+    def capturing_load_master_key(**kwargs):
+        captured.update(kwargs)
+        return RAW_MASTER_KEY
+
+    monkeypatch.setattr(cli_admin, "load_master_key", capturing_load_master_key)
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-url",
+            "redis://example/0",
+            "--redis-key-prefix",
+            "lag",
+            "--dev-key",
+            "list",
+            "prod/wm-lag",
+        ]
+    )
+
+    assert exit_code == 0
+    assert captured["allow_dev_key"] is True
+    assert captured["master_key_file"] == str(tmp_path / ".wmah-key-vault" / "master.key")

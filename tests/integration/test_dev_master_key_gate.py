@@ -43,3 +43,39 @@ def test_runner_cannot_load_dev_master_key_even_with_valid_provenance(
             )
 
     asyncio.run(scenario())
+
+
+def test_runner_loads_dev_master_key_when_allow_dev_key_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    dev_dir = tmp_path / ".wmah-key-vault"
+    dev_dir.mkdir()
+    dev_key = dev_dir / "master.key"
+    dev_key.write_bytes(RAW_MASTER_KEY)
+
+    # No secret bindings: a non-secret default is enough to prove the runner got
+    # past the master-key gate and produced a prepared command.
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        "LOG_LEVEL:\n  secret: false\n  default: info", encoding="utf-8"
+    )
+
+    fake_redis = FakeRedis()
+
+    async def scenario() -> None:
+        # allow_dev_key=True is the explicit opt-in the CLIs pass for --dev-key /
+        # --allow-dev-key; the dev-path master key is now accepted.
+        prepared = await prepare_runtime_vault_command(
+            redis_url="redis://example/0",
+            redis_key_prefix="lag",
+            manifest_path=str(manifest_path),
+            argv=["python3", "-c", "print('ok')"],
+            master_key_file=str(dev_key),
+            allow_dev_key=True,
+            base_env=runner_env(),
+            redis_client_factory=lambda _url: fake_redis,
+        )
+        assert prepared.env["LOG_LEVEL"] == "info"
+
+    asyncio.run(scenario())
