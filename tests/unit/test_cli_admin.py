@@ -845,3 +845,33 @@ def test_dev_key_uses_dev_path_and_allows(
     assert exit_code == 0
     assert captured["allow_dev_key"] is True
     assert captured["master_key_file"] == str(tmp_path / ".wmah-key-vault" / "master.key")
+
+
+def test_dev_key_does_not_override_explicit_master_key_file(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+
+    def capturing_load_master_key(**kwargs):
+        captured.update(kwargs)
+        return RAW_MASTER_KEY
+
+    monkeypatch.setattr(cli_admin, "load_master_key", capturing_load_master_key)
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-url",
+            "redis://example/0",
+            "--redis-key-prefix",
+            "lag",
+            "--dev-key",
+            "--master-key-file",
+            "/run/credentials/wm-secret/master.key",
+            "list",
+            "prod/wm-lag",
+        ]
+    )
+
+    assert exit_code == 0
+    assert captured["allow_dev_key"] is True
+    assert captured["master_key_file"] == "/run/credentials/wm-secret/master.key"

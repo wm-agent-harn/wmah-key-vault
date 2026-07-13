@@ -154,3 +154,33 @@ def test_cli_run_allow_dev_key_flag_only_does_not_default_path(
     assert calls["allow_dev_key"] is True
     assert calls["master_key_file"] is None
     assert calls["master_key_fd"] == 3
+
+
+def test_cli_run_dev_key_does_not_override_explicit_master_key_fd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: dict[str, object] = {}
+    monkeypatch.setattr(
+        cli_run, "run_runtime_vault_command", lambda **kwargs: calls.update(kwargs)
+    )
+
+    exit_code = cli_run.main([
+        "--redis-url",
+        "redis://example/0",
+        "--redis-key-prefix",
+        "lag",
+        "--manifest",
+        "runtime-vault.yaml",
+        "--dev-key",
+        "--master-key-fd",
+        "3",
+        "--",
+        "python3",
+        "-c",
+        "print('ok')",
+    ])
+
+    assert exit_code == 0
+    assert calls["allow_dev_key"] is True
+    assert calls["master_key_file"] is None
+    assert calls["master_key_fd"] == 3
