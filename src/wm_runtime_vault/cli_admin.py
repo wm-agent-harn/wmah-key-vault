@@ -13,7 +13,11 @@ import redis.asyncio as redis
 
 from wm_runtime_vault.crypto import DEFAULT_RUNTIME_VAULT_KEY_ID
 from wm_runtime_vault.manifest import RuntimeVaultRunnerError, load_runtime_vault_manifest
-from wm_runtime_vault.master_key import RuntimeVaultMasterKeySourceError, load_master_key
+from wm_runtime_vault.master_key import (
+    RuntimeVaultMasterKeySourceError,
+    load_master_key,
+    resolve_master_key_file,
+)
 from wm_runtime_vault.models import RuntimeVaultError
 from wm_runtime_vault.store import (
     RuntimeVaultStore,
@@ -29,6 +33,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--redis-key-prefix")
     parser.add_argument("--master-key-file")
     parser.add_argument("--master-key-fd", type=int)
+    parser.add_argument("--allow-dev-key", action="store_true")
+    parser.add_argument(
+        "--dev-key",
+        action="store_true",
+        help="Use the dev-only master key at ~/.wmah-key-vault/master.key "
+        "(implies --allow-dev-key; dev/MVP only, never production).",
+    )
     parser.add_argument(
         "--actor",
         help="Actor recorded in write/activate/delete audit events; "
@@ -96,8 +107,13 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
     redis_client = redis.from_url(args.redis_url, decode_responses=True)
     try:
         master_key = load_master_key(
-            master_key_file=args.master_key_file,
+            master_key_file=resolve_master_key_file(
+                master_key_file=args.master_key_file,
+                master_key_fd=args.master_key_fd,
+                dev_key=args.dev_key,
+            ),
             master_key_fd=args.master_key_fd,
+            allow_dev_key=args.allow_dev_key or args.dev_key,
         )
         store = RuntimeVaultStore(
             redis_client,

@@ -149,6 +149,15 @@ def dev_only_master_key_path() -> Path:
     return dev_only_master_key_dir() / DEV_ONLY_MASTER_KEY_FILE_NAME
 
 
+def resolve_master_key_file(
+    *, master_key_file: str | None, master_key_fd: int | None, dev_key: bool
+) -> str | None:
+    """Default to the dev master key path when dev_key is set and no source was given."""
+    if dev_key and master_key_file is None and master_key_fd is None:
+        return str(dev_only_master_key_path())
+    return master_key_file
+
+
 def dev_only_master_key_dirs() -> tuple[str, ...]:
     return (f"{dev_only_master_key_dir().resolve().as_posix()}/",)
 

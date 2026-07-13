@@ -73,6 +73,7 @@ async def prepare_runtime_vault_command(
     argv: list[str],
     master_key_file: str | None = None,
     master_key_fd: int | None = None,
+    allow_dev_key: bool = False,
     base_env: dict[str, str] | None = None,
     redis_client_factory: RedisClientFactory | None = None,
     env: str | None = None,
@@ -93,7 +94,11 @@ async def prepare_runtime_vault_command(
         actual_principal = await _verify_runner_principal(redis_client, runner_identity)
         manifest = load_runtime_vault_manifest(manifest_path, env=env, service=service)
         try:
-            master_key = load_master_key(master_key_file=master_key_file, master_key_fd=master_key_fd)
+            master_key = load_master_key(
+                master_key_file=master_key_file,
+                master_key_fd=master_key_fd,
+                allow_dev_key=allow_dev_key,
+            )
         except RuntimeVaultMasterKeySourceError as exc:
             raise RuntimeVaultRunnerError(str(exc)) from exc
         store = RuntimeVaultStore(redis_client, key_prefix=redis_key_prefix, master_key=master_key)
@@ -191,6 +196,7 @@ def run_runtime_vault_command(
     argv: list[str],
     master_key_file: str | None = None,
     master_key_fd: int | None = None,
+    allow_dev_key: bool = False,
     base_env: dict[str, str] | None = None,
     redis_client_factory: RedisClientFactory | None = None,
     env: str | None = None,
@@ -205,6 +211,7 @@ def run_runtime_vault_command(
             argv=argv,
             master_key_file=master_key_file,
             master_key_fd=master_key_fd,
+            allow_dev_key=allow_dev_key,
             base_env=base_env,
             redis_client_factory=redis_client_factory,
             env=env,
