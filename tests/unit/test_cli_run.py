@@ -56,7 +56,7 @@ def test_cli_run_forwards_to_runtime_runner(monkeypatch: pytest.MonkeyPatch) -> 
     ])
     assert exit_code == 0
     assert calls == {
-        "redis_url": "redis://example/0",
+        "redis_url": ["redis://example/0"],
         "redis_key_prefix": "lag",
         "manifest_path": "runtime-vault.yaml",
         "argv": ["python3", "-c", "print('ok')"],
@@ -66,6 +66,34 @@ def test_cli_run_forwards_to_runtime_runner(monkeypatch: pytest.MonkeyPatch) -> 
         "env": None,
         "allow_env_fallback": False,
     }
+
+
+def test_cli_run_forwards_multiple_redis_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, object] = {}
+
+    def fake_run_runtime_vault_command(**kwargs):
+        calls.update(kwargs)
+
+    monkeypatch.setattr(cli_run, "run_runtime_vault_command", fake_run_runtime_vault_command)
+
+    exit_code = cli_run.main([
+        "--redis-url",
+        "redis://node-a/0",
+        "--redis-url",
+        "redis://node-b/0",
+        "--redis-key-prefix",
+        "lag",
+        "--manifest",
+        "runtime-vault.yaml",
+        "--master-key-fd",
+        "3",
+        "--",
+        "python3",
+        "-c",
+        "print('ok')",
+    ])
+    assert exit_code == 0
+    assert calls["redis_url"] == ["redis://node-a/0", "redis://node-b/0"]
 
 
 def test_cli_run_forwards_env_and_allow_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:

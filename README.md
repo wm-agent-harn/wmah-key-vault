@@ -44,3 +44,22 @@ injection: `PATH`, `PYTHONHOME`, `PYTHONPATH`, the inherited-FD variable, and th
 
 The master key is provisioned out-of-band and is the one secret that stays
 out-of-vault — a vault cannot encrypt its own root key.
+
+## Redis endpoint selection (2-node HA)
+
+Both `wm-secret` and `wm-secret-run` accept `--redis-url` more than once. The
+infra contract runs Redis as a 2-node HA pair that external clients reach in
+standalone mode, so the application must determine the current master:
+
+- A single `--redis-url` connects directly, exactly as before — no probe, no
+  behavior change.
+- Two or more `--redis-url` candidates are each probed with a short-timeout
+  `ROLE` check (falling back to `INFO replication`); the one reporting `master`
+  is selected and every other candidate connection is closed.
+- Zero masters (all replicas or unreachable) or two-plus masters (a split-brain
+  symptom) fail closed with a per-candidate report — a replica is never used, to
+  avoid write failures and stale reads. Probe output masks credentials in every
+  URL.
+
+The probe timeout defaults to 2 seconds and can be tuned for the real
+deployment via `WM_RUNTIME_VAULT_REDIS_PROBE_TIMEOUT_SECONDS`.

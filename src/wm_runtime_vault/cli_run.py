@@ -11,7 +11,16 @@ from wm_runtime_vault.models import RuntimeVaultError
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wm-secret-run")
-    parser.add_argument("--redis-url", required=True)
+    parser.add_argument(
+        "--redis-url",
+        action="append",
+        required=True,
+        metavar="URL",
+        help="Redis endpoint; repeat for HA 2-node candidates. A single URL "
+        "connects directly (unchanged behavior); with several, the reporting "
+        "master is probed and selected (fail-closed on zero or multiple masters; "
+        "a replica is never used).",
+    )
     parser.add_argument("--redis-key-prefix", required=True)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--master-key-file")

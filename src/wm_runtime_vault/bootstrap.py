@@ -5,9 +5,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from inspect import isawaitable
-from typing import Any, Callable
-
-import redis.asyncio as redis
+from typing import Any
 
 from wm_runtime_vault.manifest import RuntimeVaultManifestBinding, RuntimeVaultRunnerError, load_runtime_vault_manifest
 from wm_runtime_vault.master_key import INHERITED_FDS_ENV, RuntimeVaultMasterKeySourceError, load_master_key
@@ -18,9 +16,12 @@ from wm_runtime_vault.models import (
     RuntimeVaultPermissionError,
     RuntimeVaultResolvedSecret,
 )
+from wm_runtime_vault.redis_client import (
+    RedisClientFactory,
+    RuntimeVaultRedisMasterError,
+    open_vault_redis_client,
+)
 from wm_runtime_vault.store import RuntimeVaultStore
-
-RedisClientFactory = Callable[[str], Any]
 
 _RUNNER_LOGGER = logging.getLogger("wm_runtime_vault.audit")
 RUNNER_PROVENANCE_ENV = "WM_RUNTIME_VAULT_RUNNER_PROVENANCE"
@@ -67,7 +68,7 @@ def _classify_resolution_error(exc: BaseException) -> str:
 
 async def prepare_runtime_vault_command(
     *,
-    redis_url: str,
+    redis_url: str | list[str],
     redis_key_prefix: str,
     manifest_path: str,
     argv: list[str],
@@ -84,9 +85,13 @@ async def prepare_runtime_vault_command(
         raise RuntimeVaultRunnerError("target command is required")
     runner_env = _runner_environment(base_env)
     runner_identity = _load_runner_identity(runner_env)
-    redis_factory = redis_client_factory or (lambda url: redis.from_url(url, decode_responses=True))
     try:
-        redis_client = redis_factory(redis_url)
+        redis_client = await open_vault_redis_client(
+            redis_url,
+            redis_client_factory=redis_client_factory,
+        )
+    except RuntimeVaultRedisMasterError as exc:
+        raise RuntimeVaultRunnerError(str(exc)) from exc
     except Exception as exc:
         raise RuntimeVaultRunnerError("failed to initialize runtime vault redis client") from exc
     primary_error: BaseException | None = None
@@ -190,7 +195,7 @@ def exec_prepared_runtime_vault_command(prepared: RuntimeVaultPreparedCommand) -
 
 def run_runtime_vault_command(
     *,
-    redis_url: str,
+    redis_url: str | list[str],
     redis_key_prefix: str,
     manifest_path: str,
     argv: list[str],

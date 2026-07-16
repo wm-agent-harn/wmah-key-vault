@@ -19,6 +19,7 @@ from wm_runtime_vault.master_key import (
     resolve_master_key_file,
 )
 from wm_runtime_vault.models import RuntimeVaultError
+from wm_runtime_vault.redis_client import open_vault_redis_client
 from wm_runtime_vault.store import (
     RuntimeVaultStore,
     canonical_runtime_vault_field,
@@ -29,7 +30,15 @@ from wm_runtime_vault.store import (
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wm-secret")
-    parser.add_argument("--redis-url")
+    parser.add_argument(
+        "--redis-url",
+        action="append",
+        metavar="URL",
+        help="Redis endpoint; repeat for HA 2-node candidates. A single URL "
+        "connects directly; with several, the reporting master is probed and "
+        "selected (fail-closed on zero or multiple masters; a replica is never "
+        "used).",
+    )
     parser.add_argument("--redis-key-prefix")
     parser.add_argument("--master-key-file")
     parser.add_argument("--master-key-fd", type=int)
@@ -104,7 +113,10 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
         return _run_env_validate(args)
     if not args.redis_url or not args.redis_key_prefix:
         raise ValueError("--redis-url and --redis-key-prefix are required for this command")
-    redis_client = redis.from_url(args.redis_url, decode_responses=True)
+    redis_client = await open_vault_redis_client(
+        args.redis_url,
+        redis_client_factory=lambda url: redis.from_url(url, decode_responses=True),
+    )
     try:
         master_key = load_master_key(
             master_key_file=resolve_master_key_file(
