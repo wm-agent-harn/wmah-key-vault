@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from inspect import isawaitable
 from typing import Any, Callable
@@ -20,8 +21,11 @@ _ROLE_MASTER = "master"
 # Short probe budget for the ROLE/INFO handshake against each candidate. The
 # bootstrap runner is a one-shot: a candidate that does not answer quickly is
 # treated as unreachable rather than blocking the whole start-up. Overridable
-# for ops tuning of the real 2-node deployment via the env var below.
+# for ops tuning of the real 2-node deployment via the env var below, clamped to
+# a finite ceiling so a stray override can never turn the probe into an
+# unbounded wait on a blackholed candidate.
 DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS = 2.0
+MAX_REDIS_PROBE_TIMEOUT_SECONDS = 60.0
 REDIS_PROBE_TIMEOUT_ENV = "WM_RUNTIME_VAULT_REDIS_PROBE_TIMEOUT_SECONDS"
 
 
@@ -195,16 +199,52 @@ def _probe_timeout_seconds() -> float:
     raw = os.environ.get(REDIS_PROBE_TIMEOUT_ENV)
     if raw is None or raw.strip() == "":
         return DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS
+    stripped = raw.strip()
     try:
-        value = float(raw)
+        value = float(stripped)
     except ValueError:
-        return DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS
-    return value if value > 0 else DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS
+        return _rejected_probe_timeout(stripped, "not a number")
+    if not math.isfinite(value) or value <= 0:
+        return _rejected_probe_timeout(stripped, "not a finite positive number")
+    if value > MAX_REDIS_PROBE_TIMEOUT_SECONDS:
+        _log_probe_event(
+            "runtime_vault_redis_probe_timeout_clamped",
+            level=logging.WARNING,
+            runtime_vault_env_var=REDIS_PROBE_TIMEOUT_ENV,
+            runtime_vault_rejected_value=stripped,
+            runtime_vault_effective_seconds=MAX_REDIS_PROBE_TIMEOUT_SECONDS,
+        )
+        return MAX_REDIS_PROBE_TIMEOUT_SECONDS
+    return value
+
+
+def _rejected_probe_timeout(raw_value: str, reason: str) -> float:
+    # The probe timeout is an operator-set number (not a secret), so naming the
+    # rejected value here lets a typo surface instead of silently falling back.
+    _log_probe_event(
+        "runtime_vault_redis_probe_timeout_invalid",
+        level=logging.WARNING,
+        runtime_vault_env_var=REDIS_PROBE_TIMEOUT_ENV,
+        runtime_vault_rejected_value=raw_value,
+        runtime_vault_reason=reason,
+        runtime_vault_effective_seconds=DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS,
+    )
+    return DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS
 
 
 def _coerce_candidate_urls(redis_url: str | list[str]) -> list[str]:
     raw = [redis_url] if isinstance(redis_url, str) else list(redis_url)
-    urls = [candidate for candidate in (item.strip() for item in raw) if candidate]
+    urls: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        candidate = item.strip()
+        if not candidate or candidate in seen:
+            # Drop blanks and exact duplicates (an operator typo like
+            # `--redis-url X --redis-url X` must not read as a second master and
+            # trip the split-brain guard); order of first occurrence is kept.
+            continue
+        seen.add(candidate)
+        urls.append(candidate)
     if not urls:
         raise RuntimeVaultRedisMasterError("at least one redis url is required")
     return urls

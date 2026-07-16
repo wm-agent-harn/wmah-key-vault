@@ -61,5 +61,9 @@ standalone mode, so the application must determine the current master:
   avoid write failures and stale reads. Probe output masks credentials in every
   URL.
 
-The probe timeout defaults to 2 seconds and can be tuned for the real
-deployment via `WM_RUNTIME_VAULT_REDIS_PROBE_TIMEOUT_SECONDS`.
+Repeated identical `--redis-url` values are de-duplicated so an operator typo
+never reads as a second master. The probe timeout defaults to 2 seconds and can
+be tuned via `WM_RUNTIME_VAULT_REDIS_PROBE_TIMEOUT_SECONDS`; non-numeric,
+non-positive, or non-finite overrides are rejected with a warning (and fall back
+to the default), and an absurd value is clamped to a 60-second ceiling so the
+probe can never become an unbounded wait.
