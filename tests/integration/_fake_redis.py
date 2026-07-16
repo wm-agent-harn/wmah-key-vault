@@ -43,8 +43,11 @@ class FakeRedis:
         fail_key_predicate: Callable[[str, str], bool] | None = None,
         before_op_hook: Callable[[str, str], Any] | None = None,
         username: str = DEFAULT_GATEWAY_PRINCIPAL,
+        role: str = "master",
     ) -> None:
         self.state = state or SharedRedisState()
+        self.role_name = role
+        self.closed = False
         self.readable_prefixes = readable_prefixes
         self.writable_prefixes = writable_prefixes
         # Global runtime-vault keys (the :paths enumeration set and, per #12, a
@@ -159,8 +162,12 @@ class FakeRedis:
         self.command_log.append(("acl_whoami", self.username))
         return self.username
 
+    async def role(self) -> list[Any]:
+        self.command_log.append(("role", self.role_name))
+        return [self.role_name, 0, []]
+
     async def aclose(self) -> None:
-        return None
+        self.closed = True
 
     async def _check(self, mode: str, key: str) -> None:
         if self.before_op_hook is not None:

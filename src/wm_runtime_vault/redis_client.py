@@ -1,0 +1,261 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import os
+from inspect import isawaitable
+from typing import Any, Callable
+from urllib.parse import urlsplit, urlunsplit
+
+import redis.asyncio as redis
+
+from wm_runtime_vault.models import RuntimeVaultError
+
+RedisClientFactory = Callable[[str], Any]
+
+_LOGGER = logging.getLogger("wm_runtime_vault.audit")
+
+_ROLE_MASTER = "master"
+
+# Short probe budget for the ROLE/INFO handshake against each candidate. The
+# bootstrap runner is a one-shot: a candidate that does not answer quickly is
+# treated as unreachable rather than blocking the whole start-up. Overridable
+# for ops tuning of the real 2-node deployment via the env var below, clamped to
+# a finite ceiling so a stray override can never turn the probe into an
+# unbounded wait on a blackholed candidate.
+DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS = 2.0
+MAX_REDIS_PROBE_TIMEOUT_SECONDS = 60.0
+REDIS_PROBE_TIMEOUT_ENV = "WM_RUNTIME_VAULT_REDIS_PROBE_TIMEOUT_SECONDS"
+
+
+class RuntimeVaultRedisMasterError(RuntimeVaultError):
+    """Raised when a Redis master cannot be unambiguously selected among candidates."""
+
+
+def default_redis_client_factory(url: str) -> Any:
+    return redis.from_url(url, decode_responses=True)
+
+
+def mask_redis_url(url: str) -> str:
+    """Render a Redis URL for logs/errors with any credentials stripped.
+
+    Keeps scheme/host/port/db (useful to tell candidates apart) but never emits
+    userinfo — a Redis URL's password is the only secret it carries.
+    """
+    try:
+        parts = urlsplit(url)
+    except Exception:
+        return "<redis-candidate>"
+    if not parts.scheme and not parts.netloc:
+        return "<redis-candidate>"
+    host = parts.hostname or ""
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    if parts.username is not None or parts.password is not None:
+        netloc = f"***@{netloc}"
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+async def open_vault_redis_client(
+    redis_url: str | list[str],
+    *,
+    redis_client_factory: RedisClientFactory | None = None,
+) -> Any:
+    """Construct the single Redis client both CLIs use.
+
+    Exactly one candidate URL preserves the legacy behavior byte-for-byte: the
+    client is built and returned without any probe. Two or more candidates are
+    probed (external clients connect standalone, so the application must find the
+    master); the reporting master is selected and every other candidate client is
+    closed. Zero or multiple masters fail closed — a replica is never used.
+    """
+    factory = redis_client_factory or default_redis_client_factory
+    urls = _coerce_candidate_urls(redis_url)
+    if len(urls) == 1:
+        return factory(urls[0])
+    return await _select_master_client(urls, factory)
+
+
+async def _select_master_client(urls: list[str], factory: RedisClientFactory) -> Any:
+    opened: list[Any] = []
+    outcomes: list[tuple[str, str]] = []
+    masters: list[Any] = []
+    selected: Any = None
+    timeout = _probe_timeout_seconds()
+    try:
+        for url in urls:
+            masked = mask_redis_url(url)
+            try:
+                client = factory(url)
+            except Exception as exc:
+                outcomes.append((masked, _describe_error(exc)))
+                continue
+            opened.append(client)
+            try:
+                role = await asyncio.wait_for(_probe_role(client), timeout=timeout)
+            except Exception as exc:
+                outcomes.append((masked, _describe_error(exc)))
+                continue
+            outcomes.append((masked, f"role={role}"))
+            if role == _ROLE_MASTER:
+                masters.append(client)
+        if len(masters) != 1:
+            detail = ", ".join(f"{masked}={outcome}" for masked, outcome in outcomes)
+            if not masters:
+                _log_probe_event(
+                    "runtime_vault_redis_no_master",
+                    level=logging.WARNING,
+                    candidate_count=len(urls),
+                )
+                raise RuntimeVaultRedisMasterError(
+                    f"no Redis master found among {len(urls)} candidate(s): {detail}"
+                )
+            _log_probe_event(
+                "runtime_vault_redis_split_brain",
+                level=logging.WARNING,
+                candidate_count=len(urls),
+                master_count=len(masters),
+            )
+            raise RuntimeVaultRedisMasterError(
+                "multiple Redis masters found (split-brain) among "
+                f"{len(urls)} candidate(s): {detail}"
+            )
+        selected = masters[0]
+        _log_probe_event(
+            "runtime_vault_redis_master_selected",
+            level=logging.INFO,
+            candidate_count=len(urls),
+        )
+        return selected
+    finally:
+        for client in opened:
+            if client is not selected:
+                await _safe_aclose(client)
+
+
+async def _probe_role(client: Any) -> str:
+    role_method = getattr(client, "role", None)
+    if callable(role_method):
+        result = role_method()
+        if isawaitable(result):
+            result = await result
+        return _role_from_role_command(result)
+    info_method = getattr(client, "info", None)
+    if callable(info_method):
+        result = info_method("replication")
+        if isawaitable(result):
+            result = await result
+        return _role_from_info(result)
+    raise RuntimeVaultRedisMasterError(
+        "runtime vault redis client exposes neither ROLE nor INFO replication"
+    )
+
+
+def _role_from_role_command(result: Any) -> str:
+    if isinstance(result, (list, tuple)) and result:
+        return _normalize_role(result[0])
+    return "unknown"
+
+
+def _role_from_info(result: Any) -> str:
+    if isinstance(result, dict):
+        for key, value in result.items():
+            if _normalize_role(key) == "role":
+                return _normalize_role(value)
+    return "unknown"
+
+
+def _normalize_role(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace").strip().lower()
+    return str(value).strip().lower()
+
+
+def _describe_error(exc: BaseException) -> str:
+    # Class name only: a Redis error message can carry connection context, so
+    # never fold the raw exception text (or the URL) into probe output.
+    return type(exc).__name__
+
+
+async def _safe_aclose(client: Any) -> None:
+    aclose = getattr(client, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        result = aclose()
+        if isawaitable(result):
+            await result
+    except Exception as exc:
+        # Failing to close a discarded probe candidate must not mask the
+        # selection outcome; record the class only, never the URL.
+        _log_probe_event(
+            "runtime_vault_redis_probe_close_failure",
+            level=logging.WARNING,
+            runtime_vault_error_kind=_describe_error(exc),
+        )
+
+
+def _probe_timeout_seconds() -> float:
+    raw = os.environ.get(REDIS_PROBE_TIMEOUT_ENV)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS
+    stripped = raw.strip()
+    try:
+        value = float(stripped)
+    except ValueError:
+        return _rejected_probe_timeout(stripped, "not a number")
+    if not math.isfinite(value) or value <= 0:
+        return _rejected_probe_timeout(stripped, "not a finite positive number")
+    if value > MAX_REDIS_PROBE_TIMEOUT_SECONDS:
+        _log_probe_event(
+            "runtime_vault_redis_probe_timeout_clamped",
+            level=logging.WARNING,
+            runtime_vault_env_var=REDIS_PROBE_TIMEOUT_ENV,
+            runtime_vault_rejected_value=stripped,
+            runtime_vault_effective_seconds=MAX_REDIS_PROBE_TIMEOUT_SECONDS,
+        )
+        return MAX_REDIS_PROBE_TIMEOUT_SECONDS
+    return value
+
+
+def _rejected_probe_timeout(raw_value: str, reason: str) -> float:
+    # The probe timeout is an operator-set number (not a secret), so naming the
+    # rejected value here lets a typo surface instead of silently falling back.
+    _log_probe_event(
+        "runtime_vault_redis_probe_timeout_invalid",
+        level=logging.WARNING,
+        runtime_vault_env_var=REDIS_PROBE_TIMEOUT_ENV,
+        runtime_vault_rejected_value=raw_value,
+        runtime_vault_reason=reason,
+        runtime_vault_effective_seconds=DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS,
+    )
+    return DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS
+
+
+def _coerce_candidate_urls(redis_url: str | list[str]) -> list[str]:
+    raw = [redis_url] if isinstance(redis_url, str) else list(redis_url)
+    urls: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        candidate = item.strip()
+        if not candidate or candidate in seen:
+            # Drop blanks and exact duplicates (an operator typo like
+            # `--redis-url X --redis-url X` must not read as a second master and
+            # trip the split-brain guard); order of first occurrence is kept.
+            continue
+        seen.add(candidate)
+        urls.append(candidate)
+    if not urls:
+        raise RuntimeVaultRedisMasterError("at least one redis url is required")
+    return urls
+
+
+def _log_probe_event(event: str, *, level: int, **extra: object) -> None:
+    _LOGGER.log(
+        level,
+        event,
+        extra={
+            "runtime_vault_event": event,
+            **extra,
+        },
+    )
