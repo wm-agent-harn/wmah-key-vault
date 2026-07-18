@@ -19,7 +19,11 @@ from wm_runtime_vault.master_key import (
     resolve_master_key_file,
 )
 from wm_runtime_vault.models import RuntimeVaultError
-from wm_runtime_vault.redis_client import open_vault_redis_client
+from wm_runtime_vault.redis_client import (
+    REDIS_URL_ENV,
+    open_vault_redis_client,
+    redis_urls_from_env,
+)
 from wm_runtime_vault.store import (
     RuntimeVaultStore,
     canonical_runtime_vault_field,
@@ -37,7 +41,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Redis endpoint; repeat for HA 2-node candidates. A single URL "
         "connects directly; with several, the reporting master is probed and "
         "selected (fail-closed on zero or multiple masters; a replica is never "
-        "used).",
+        "used). When omitted, candidates come from " + REDIS_URL_ENV + " "
+        "(whitespace-separated), keeping the Redis password out of process "
+        "argv; an explicit flag takes precedence.",
     )
     parser.add_argument("--redis-key-prefix")
     parser.add_argument("--master-key-file")
@@ -318,6 +324,8 @@ def _resolve_secret_value(args: argparse.Namespace) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if not args.redis_url:
+        args.redis_url = redis_urls_from_env()
     try:
         payload = asyncio.run(run_command(args))
     except (RuntimeVaultError, RuntimeVaultMasterKeySourceError, RuntimeVaultRunnerError, ValueError) as exc:

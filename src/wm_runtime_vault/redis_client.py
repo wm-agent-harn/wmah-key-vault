@@ -27,6 +27,7 @@ _ROLE_MASTER = "master"
 DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS = 2.0
 MAX_REDIS_PROBE_TIMEOUT_SECONDS = 60.0
 REDIS_PROBE_TIMEOUT_ENV = "WM_RUNTIME_VAULT_REDIS_PROBE_TIMEOUT_SECONDS"
+REDIS_URL_ENV = "WM_RUNTIME_VAULT_REDIS_URL"
 
 
 class RuntimeVaultRedisMasterError(RuntimeVaultError):
@@ -54,6 +55,23 @@ def mask_redis_url(url: str) -> str:
     if parts.username is not None or parts.password is not None:
         netloc = f"***@{netloc}"
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def redis_urls_from_env() -> list[str] | None:
+    """Return Redis URL candidates from WM_RUNTIME_VAULT_REDIS_URL, or None.
+
+    Supplying the URL via environment keeps the Redis password out of process
+    argv, which any local user can read through world-readable
+    /proc/<pid>/cmdline on a shared host. Candidates are whitespace-separated
+    so an HA pair fits in one variable — a URL cannot contain unencoded
+    whitespace, so the split is unambiguous (a comma may legally appear in
+    userinfo). Unset or blank reads as "not configured"; an explicit
+    --redis-url flag always takes precedence at the call sites.
+    """
+    raw = os.environ.get(REDIS_URL_ENV)
+    if raw is None:
+        return None
+    return raw.split() or None
 
 
 async def open_vault_redis_client(
