@@ -110,6 +110,7 @@ OPTIONAL_MISSING:
                     "BASELINE": "kept",
                     "OPTIONAL_MISSING": "old",
                     master_key_module.INHERITED_FDS_ENV: "3",
+                    "WM_RUNTIME_VAULT_REDIS_URL": "redis://:vault-pw@vault-redis:6379/13",
                 }
             ),
             redis_client_factory=lambda _url: fake_redis,
@@ -124,6 +125,7 @@ OPTIONAL_MISSING:
         assert "WM_RUNTIME_VAULT_RUNNER_PROVENANCE" not in prepared.env
         assert "WM_RUNTIME_VAULT_GATEWAY_BOOTSTRAP_REDIS_PRINCIPAL" not in prepared.env
         assert "WM_RUNTIME_VAULT_BATCH_BOOTSTRAP_REDIS_PRINCIPAL" not in prepared.env
+        assert "WM_RUNTIME_VAULT_REDIS_URL" not in prepared.env
         assert ("acl_whoami", fake_redis.username) in fake_redis.command_log
         prepared_repr = repr(prepared)
         assert "env=" not in prepared_repr

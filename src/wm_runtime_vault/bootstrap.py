@@ -17,6 +17,7 @@ from wm_runtime_vault.models import (
     RuntimeVaultResolvedSecret,
 )
 from wm_runtime_vault.redis_client import (
+    REDIS_URL_ENV,
     RedisClientFactory,
     RuntimeVaultRedisMasterError,
     open_vault_redis_client,
@@ -37,6 +38,9 @@ RUNNER_CONTROL_ENV_VARS = frozenset(
         RUNNER_PROVENANCE_ENV,
         GATEWAY_BOOTSTRAP_PRINCIPAL_ENV,
         BATCH_BOOTSTRAP_PRINCIPAL_ENV,
+        # The vault's own Redis URL carries its password — never hand it to the
+        # exec'd child, which only receives manifest-resolved secrets.
+        REDIS_URL_ENV,
     }
 )
 

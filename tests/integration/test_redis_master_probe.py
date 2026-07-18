@@ -498,3 +498,41 @@ def test_cli_admin_selects_master_among_candidates(
     assert ("acl_whoami", replica.username) not in replica.command_log
     assert ("role", "slave") in replica.command_log
     assert replica.closed is True
+
+
+def test_cli_admin_env_fallback_selects_master_among_candidates(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    state = SharedRedisState()
+    replica = FakeRedis(state, role="slave")
+    master = FakeRedis(state, role="master")
+    clients = {"redis://replica/0": replica, "redis://master/0": master}
+    monkeypatch.setattr(cli_admin.redis, "from_url", lambda url, **_kwargs: clients[url])
+    monkeypatch.setattr(cli_admin, "load_master_key", lambda **_kwargs: RAW_MASTER_KEY)
+    monkeypatch.setenv("WM_SECRET_VALUE", SECRET_VALUE)
+    monkeypatch.setenv(
+        "WM_RUNTIME_VAULT_REDIS_URL", "redis://replica/0 redis://master/0"
+    )
+
+    cli_admin.main(
+        [
+            "--redis-key-prefix",
+            "lag",
+            "--master-key-fd",
+            "3",
+            "write",
+            SECRET_PATH,
+            "--value-env",
+            "WM_SECRET_VALUE",
+            "--activate",
+            "--version",
+            "rv_probe_admin_env_v1",
+        ]
+    )
+    capsys.readouterr()
+
+    # env-supplied candidates go through the same probe: master selected, replica closed.
+    assert ("acl_whoami", master.username) in master.command_log
+    assert ("acl_whoami", replica.username) not in replica.command_log
+    assert ("role", "slave") in replica.command_log
+    assert replica.closed is True
