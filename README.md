@@ -10,6 +10,11 @@ Phase 1 delivers two shared binaries from this project:
 - `wmah-secret`: privileged admin/control-plane CLI
 - `wmah-secret-run`: constrained bootstrap exec CLI
 
+A third entry point, `wmah-vault`, is a dev-only helper rather than a shared
+binary: `wmah-vault init` generates the local development master key under
+`~/.wmah-key-vault/`, which the shared binaries load only with an explicit dev
+opt-in and never in production.
+
 The legacy `wm-secret` / `wm-secret-run` / `wm-vault` command names remain
 installed as aliases of the same entry points until downstream references
 (systemd units, runbooks) migrate to the `wmah-*` names; alias removal is

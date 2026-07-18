@@ -13,6 +13,7 @@ def test_key_vault_readme_states_shared_boundary() -> None:
     assert "not owned by `wmah-llm-auth-gateway`" in readme
     assert "wmah-secret" in readme
     assert "wmah-secret-run" in readme
+    assert "wmah-vault" in readme
     assert "`wm-secret` / `wm-secret-run` / `wm-vault`" in readme
     assert "external bootstrap" in readme
     assert "Phase 1 implemented surface" in readme
