@@ -212,3 +212,76 @@ def test_cli_run_dev_key_does_not_override_explicit_master_key_fd(
     assert calls["allow_dev_key"] is True
     assert calls["master_key_file"] is None
     assert calls["master_key_fd"] == 3
+
+
+def test_cli_run_redis_url_env_fallback_supplies_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, object] = {}
+    monkeypatch.setattr(
+        cli_run, "run_runtime_vault_command", lambda **kwargs: calls.update(kwargs)
+    )
+    monkeypatch.setenv(
+        "WM_RUNTIME_VAULT_REDIS_URL", "redis://a:6379/13 redis://b:6379/13"
+    )
+
+    exit_code = cli_run.main([
+        "--redis-key-prefix",
+        "lag",
+        "--manifest",
+        "runtime-vault.yaml",
+        "--master-key-fd",
+        "3",
+        "--",
+        "python3",
+        "-c",
+        "print('ok')",
+    ])
+
+    assert exit_code == 0
+    assert calls["redis_url"] == ["redis://a:6379/13", "redis://b:6379/13"]
+
+
+def test_cli_run_redis_url_flag_takes_precedence_over_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, object] = {}
+    monkeypatch.setattr(
+        cli_run, "run_runtime_vault_command", lambda **kwargs: calls.update(kwargs)
+    )
+    monkeypatch.setenv("WM_RUNTIME_VAULT_REDIS_URL", "redis://env-host:6379/13")
+
+    exit_code = cli_run.main([
+        "--redis-url",
+        "redis://flag-host:6379/13",
+        "--redis-key-prefix",
+        "lag",
+        "--manifest",
+        "runtime-vault.yaml",
+        "--master-key-fd",
+        "3",
+        "--",
+        "python3",
+        "-c",
+        "print('ok')",
+    ])
+
+    assert exit_code == 0
+    assert calls["redis_url"] == ["redis://flag-host:6379/13"]
+
+
+def test_cli_run_missing_redis_url_flag_and_env_errors(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.delenv("WM_RUNTIME_VAULT_REDIS_URL", raising=False)
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_run.main([
+            "--redis-key-prefix",
+            "lag",
+            "--manifest",
+            "runtime-vault.yaml",
+            "--master-key-fd",
+            "3",
+            "--",
+            "python3",
+            "-c",
+            "print('ok')",
+        ])
+
+    assert excinfo.value.code == 2
+    assert "the following arguments are required: --redis-url" in capsys.readouterr().err

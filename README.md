@@ -71,6 +71,15 @@ standalone mode, so the application must determine the current master:
   avoid write failures and stale reads. Probe output masks credentials in every
   URL.
 
+When the flag is omitted entirely, both CLIs fall back to the
+`WM_RUNTIME_VAULT_REDIS_URL` environment variable (whitespace-separated for
+multiple candidates). A Redis URL carries its password, and CLI arguments are
+world-readable on a shared host via `/proc/<pid>/cmdline` — the env fallback
+keeps that credential out of process argv, the same way `--value-env` /
+`--value-stdin` already keep secret values out of argv. An explicit
+`--redis-url` flag always takes precedence over the environment; when neither
+is supplied the CLIs fail with the same errors as before.
+
 Repeated identical `--redis-url` values are de-duplicated so an operator typo
 never reads as a second master. The probe timeout defaults to 2 seconds and can
 be tuned via `WM_RUNTIME_VAULT_REDIS_PROBE_TIMEOUT_SECONDS`; non-numeric,

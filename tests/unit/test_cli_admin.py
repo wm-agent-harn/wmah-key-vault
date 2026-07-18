@@ -875,3 +875,70 @@ def test_dev_key_does_not_override_explicit_master_key_file(
     assert exit_code == 0
     assert captured["allow_dev_key"] is True
     assert captured["master_key_file"] == "/run/credentials/wm-secret/master.key"
+
+
+def test_redis_url_env_fallback_supplies_connection(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setenv("WM_RUNTIME_VAULT_REDIS_URL", "redis://env-host:6379/13")
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-key-prefix",
+            "lag",
+            "--master-key-fd",
+            "3",
+            "list",
+            "prod/wm-lag",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["prefix"] == "prod/wm-lag"
+    assert payload["paths"] == []
+
+
+def test_redis_url_flag_takes_precedence_over_env(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    captured_urls: list[str] = []
+    redis_client = FakeRedis()
+
+    def capturing_from_url(url: str, *_args, **_kwargs) -> FakeRedis:
+        captured_urls.append(url)
+        return redis_client
+
+    monkeypatch.setattr(cli_admin.redis, "from_url", capturing_from_url)
+    monkeypatch.setattr(cli_admin, "load_master_key", lambda **_kwargs: RAW_MASTER_KEY)
+    monkeypatch.setenv("WM_RUNTIME_VAULT_REDIS_URL", "redis://env-host:6379/13")
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-url",
+            "redis://flag-host:6379/13",
+            "--redis-key-prefix",
+            "lag",
+            "--master-key-fd",
+            "3",
+            "list",
+            "prod/wm-lag",
+        ]
+    )
+
+    assert exit_code == 0
+    assert captured_urls == ["redis://flag-host:6379/13"]
+
+
+def test_missing_redis_url_flag_and_env_keeps_existing_error(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("WM_RUNTIME_VAULT_REDIS_URL", raising=False)
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_admin.main(
+            [
+                "--redis-key-prefix",
+                "lag",
+                "--master-key-fd",
+                "3",
+                "list",
+                "prod/wm-lag",
+            ]
+        )
+
+    assert "--redis-url and --redis-key-prefix are required" in str(excinfo.value)
