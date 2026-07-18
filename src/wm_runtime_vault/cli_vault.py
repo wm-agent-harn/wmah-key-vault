@@ -17,13 +17,13 @@ MASTER_KEY_BYTES = 32
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="wm-vault")
+    parser = argparse.ArgumentParser(prog="wmah-vault")
     subparsers = parser.add_subparsers(dest="command", required=True)
     init_parser = subparsers.add_parser(
         "init",
         help=(
             "Generate a dev-only master key under ~/.wmah-key-vault/. "
-            "This key is never accepted by wm-secret or wm-secret-run and must not be used in production."
+            "This key is never accepted by wmah-secret or wmah-secret-run and must not be used in production."
         ),
     )
     init_parser.add_argument(

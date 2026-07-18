@@ -10,7 +10,7 @@ from wm_runtime_vault.models import RuntimeVaultError
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="wm-secret-run")
+    parser = argparse.ArgumentParser(prog="wmah-secret-run")
     parser.add_argument(
         "--redis-url",
         action="append",

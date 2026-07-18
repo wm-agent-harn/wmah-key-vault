@@ -11,6 +11,11 @@ dependencies = [
 ]
 
 [project.scripts]
+wmah-secret = "wm_runtime_vault.cli_admin:main"
+wmah-secret-run = "wm_runtime_vault.cli_run:main"
+wmah-vault = "wm_runtime_vault.cli_vault:main"
+# Legacy aliases of the same entrypoints — kept until downstream references
+# (units, runbooks) migrate to the wmah-* names; removal tracked separately.
 wm-secret = "wm_runtime_vault.cli_admin:main"
 wm-secret-run = "wm_runtime_vault.cli_run:main"
 wm-vault = "wm_runtime_vault.cli_vault:main"
