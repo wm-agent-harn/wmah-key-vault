@@ -10,5 +10,5 @@ def test_package_scaffold_exposes_expected_metadata() -> None:
 
 
 def test_cli_scaffolds_expose_expected_program_names() -> None:
-    assert build_admin_parser().prog == "wm-secret"
-    assert build_run_parser().prog == "wm-secret-run"
+    assert build_admin_parser().prog == "wmah-secret"
+    assert build_run_parser().prog == "wmah-secret-run"

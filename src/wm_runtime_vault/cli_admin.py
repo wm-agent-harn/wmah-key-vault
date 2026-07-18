@@ -29,7 +29,7 @@ from wm_runtime_vault.store import (
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="wm-secret")
+    parser = argparse.ArgumentParser(prog="wmah-secret")
     parser.add_argument(
         "--redis-url",
         action="append",

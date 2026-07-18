@@ -7,8 +7,18 @@ It is not owned by `wmah-llm-auth-gateway` and it is not a LAG-adjacent runtime 
 
 Phase 1 delivers two shared binaries from this project:
 
-- `wm-secret`: privileged admin/control-plane CLI
-- `wm-secret-run`: constrained bootstrap exec CLI
+- `wmah-secret`: privileged admin/control-plane CLI
+- `wmah-secret-run`: constrained bootstrap exec CLI
+
+A third entry point, `wmah-vault`, is a dev-only helper rather than a shared
+binary: `wmah-vault init` generates the local development master key under
+`~/.wmah-key-vault/`, which the shared binaries load only with an explicit dev
+opt-in and never in production.
+
+The legacy `wm-secret` / `wm-secret-run` / `wm-vault` command names remain
+installed as aliases of the same entry points until downstream references
+(systemd units, runbooks) migrate to the `wmah-*` names; alias removal is
+tracked as a separate follow-up.
 
 The Phase 1 key-vault surface stays outside consuming services.
 `wmah-llm-auth-gateway` remains an env-only consumer and must not host
@@ -18,12 +28,12 @@ key-vault API, UI, auth, or startup bootstrap behavior in-process.
 
 Current Phase 1 implementation in this project now includes:
 
-- `wm-secret` for privileged control-plane operations — `write` / `activate` / `get` / `list` / `delete` / `inspect`, plus `env validate` / `env check` for static and resolve-time manifest env-contract validation
-- `wm-secret-run` for external bootstrap exec only
+- `wmah-secret` for privileged control-plane operations — `write` / `activate` / `get` / `list` / `delete` / `inspect`, plus `env validate` / `env check` for static and resolve-time manifest env-contract validation
+- `wmah-secret-run` for external bootstrap exec only
 - Redis-backed encrypted key-vault storage with a dedicated `runtime_vault` namespace
 - manifest-driven active-only bootstrap resolution and fail-closed runner behavior
 - privileged mutations are pinned to approved Lua scripts and executed through an EVALSHA-only admin path
-- `wm-secret-run` requires host-owned `WM_RUNTIME_VAULT_RUNNER_PROVENANCE` (`gateway_bootstrap` or `batch_bootstrap`) and verifies `ACL WHOAMI` before manifest load
+- `wmah-secret-run` requires host-owned `WM_RUNTIME_VAULT_RUNNER_PROVENANCE` (`gateway_bootstrap` or `batch_bootstrap`) and verifies `ACL WHOAMI` before manifest load
 - Redis ACLs constrain command/key-family scope, while approved Lua SHA exactness stays application-enforced
 - focused unit / integration / security coverage for the current Phase 1 surface
 
@@ -33,7 +43,7 @@ The goal of this component is to centralize environment-variable secret
 management in one encrypted store. The gateway crown jewels
 (`LAG_PROVIDER_API_KEY`, `LAG_SECRET_PEPPER`, `LAG_ADMIN_TOKEN`) are therefore
 managed like any other vault secret — encrypted at rest and injected via
-`wm-secret-run` — rather than excluded from the vault and injected separately.
+`wmah-secret-run` — rather than excluded from the vault and injected separately.
 
 This consolidates all application env-var secrets under a single host/operator
 trust boundary; the vault's protection is encryption-at-rest plus master-key and
@@ -47,7 +57,7 @@ out-of-vault — a vault cannot encrypt its own root key.
 
 ## Redis endpoint selection (2-node HA)
 
-Both `wm-secret` and `wm-secret-run` accept `--redis-url` more than once. The
+Both `wmah-secret` and `wmah-secret-run` accept `--redis-url` more than once. The
 infra contract runs Redis as a 2-node HA pair that external clients reach in
 standalone mode, so the application must determine the current master:
 

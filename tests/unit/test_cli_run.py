@@ -8,7 +8,7 @@ from wm_runtime_vault import cli_run
 
 def test_cli_run_parser_exposes_manifest_and_command_surface() -> None:
     parser = cli_run.build_parser()
-    assert parser.prog == "wm-secret-run"
+    assert parser.prog == "wmah-secret-run"
     help_text = parser.format_help()
     assert "write" not in help_text
     assert "activate" not in help_text
