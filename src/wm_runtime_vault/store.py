@@ -195,11 +195,105 @@ def _log_audit_event(event: str, *, level: int, **extra: object) -> None:
     )
 
 
+def vault_audit_stream_key(key_prefix: str) -> str:
+    """Redis Stream key for the durable audit feed (wmah-data sink source).
+
+    Mirrors the gateway's usage_stream_key. This is NOT the runtime_vault secret
+    namespace — audit stream entries carry metadata only, never envelopes or values.
+    """
+    return f"{key_prefix}:vault:audit:stream"
+
+
+# Field names permitted in the durable audit stream — metadata ONLY, never a secret
+# value/envelope/exception string. Enforced at runtime in _emit_audit_stream so a future
+# call site cannot leak a secret through it: a field whose name is not in this set is
+# dropped and its NAME (never its value) is logged. event_type/occurred_at are added
+# directly, not through the caller-supplied fields, so they are not listed here.
+_AUDIT_STREAM_ALLOWED_FIELDS = frozenset(
+    {
+        "provenance",
+        "principal",
+        "secret_path",
+        "version",
+        "key_id",
+        "active_version",
+        "prior_active_version",
+        "actor",
+        "outcome",
+        "operation",
+        "prefix",
+        "path_count",
+        "is_active_read",
+        "deleted_version_count",
+    }
+)
+
+
 class RuntimeVaultStore:
-    def __init__(self, redis: Any, *, key_prefix: str, master_key: bytes) -> None:
+    def __init__(
+        self,
+        redis: Any,
+        *,
+        key_prefix: str,
+        master_key: bytes,
+        provenance: str | None = None,
+        principal: str | None = None,
+    ) -> None:
         self._redis = redis
         self._prefix = f"{key_prefix}:runtime_vault"
+        # Durable audit stream (metadata only). provenance/principal identify the
+        # process that performed the op — the "who read it" of read_access audit;
+        # the runner injects them, the admin CLI leaves them None.
+        self._audit_stream_key = vault_audit_stream_key(key_prefix)
+        self._provenance = provenance
+        self._principal = principal
         self._master_key = validate_runtime_vault_master_key(master_key)
+
+    async def _emit_audit_stream(
+        self,
+        event_type: str,
+        *,
+        is_lifecycle: bool = False,
+        **fields: object,
+    ) -> None:
+        """Append a metadata-only audit event to the durable Redis Stream.
+
+        SECURITY: only non-secret metadata is ever written here — never a secret
+        value, an envelope, or a raw exception string (callers pass an error_class,
+        not str(exc)). Stream fields must be flat strings. Best-effort: a stream
+        failure must never break the vault operation, but a dropped *lifecycle* emit
+        corrupts downstream secret-list reconstruction, so it is logged at ERROR.
+        """
+        if not hasattr(self._redis, "xadd"):
+            return
+        entry: dict[str, str] = {"event_type": event_type, "occurred_at": utc_now_iso()}
+        if self._provenance is not None:
+            entry["provenance"] = self._provenance
+        if self._principal is not None:
+            entry["principal"] = self._principal
+        for name, value in fields.items():
+            if value is None:
+                continue
+            if name not in _AUDIT_STREAM_ALLOWED_FIELDS:
+                # Defense in depth: a non-allowlisted field could carry a secret from a
+                # future careless call site. Drop it; log the NAME only, never the value.
+                _log_audit_event(
+                    "runtime_vault_audit_field_rejected",
+                    level=logging.ERROR,
+                    runtime_vault_audit_event=event_type,
+                    runtime_vault_audit_rejected_field=name,
+                )
+                continue
+            entry[name] = "true" if value is True else "false" if value is False else str(value)
+        try:
+            await self._redis.xadd(self._audit_stream_key, entry)
+        except Exception as exc:  # best-effort — never break the vault op on emit failure
+            _log_audit_event(
+                "runtime_vault_audit_emit_failure",
+                level=logging.ERROR if is_lifecycle else logging.WARNING,
+                runtime_vault_audit_event=event_type,
+                runtime_vault_error_class=type(exc).__name__,
+            )
 
     @property
     def all_paths_key(self) -> str:
@@ -246,6 +340,14 @@ class RuntimeVaultStore:
                 runtime_vault_path=path or "",
                 runtime_vault_version=version or "",
                 runtime_vault_prefix=prefix or "",
+            )
+            await self._emit_audit_stream(
+                "permission_denied",
+                secret_path=path or "",
+                version=version or "",
+                operation=operation,
+                prefix=prefix or "",
+                outcome="denied",
             )
             raise RuntimeVaultPermissionError(operation, path=path) from exc
 
@@ -337,6 +439,30 @@ class RuntimeVaultStore:
             runtime_vault_actor=actor or "",
             runtime_vault_activated=activate,
         )
+        # post-state active version for downstream secret-list reconstruction:
+        # write(activate=false) leaves the *existing* active version unchanged, so emit
+        # the current one rather than NULL (which would misread as inactive). The write
+        # has already committed, so this best-effort read must NOT fail it — on a
+        # transient read error we emit None; the console labels the authoritative active
+        # version from activate events, so a stale/None audit hint is safe (not the SoT).
+        if activate:
+            post_active_version: str | None = resolved_version
+        else:
+            try:
+                existing_activation = await self.get_activation(canonical_path)
+                post_active_version = existing_activation.version if existing_activation else None
+            except Exception:  # never fail an already-committed write for an audit hint
+                post_active_version = None
+        await self._emit_audit_stream(
+            "secret_write",
+            is_lifecycle=True,
+            secret_path=canonical_path,
+            version=resolved_version,
+            key_id=aad.key_id,
+            active_version=post_active_version,
+            actor=actor or "",
+            outcome="ok",
+        )
         if activate:
             _log_audit_event(
                 "runtime_vault_secret_activate",
@@ -344,6 +470,16 @@ class RuntimeVaultStore:
                 runtime_vault_path=canonical_path,
                 runtime_vault_version=resolved_version,
                 runtime_vault_actor=actor or "",
+            )
+            await self._emit_audit_stream(
+                "secret_activate",
+                is_lifecycle=True,
+                secret_path=canonical_path,
+                version=resolved_version,
+                key_id=aad.key_id,
+                active_version=resolved_version,
+                actor=actor or "",
+                outcome="ok",
             )
         active_version = resolved_version if activate else None
         return version_record.metadata(active_version=active_version)
@@ -397,6 +533,13 @@ class RuntimeVaultStore:
                 level=logging.INFO,
                 runtime_vault_prefix=canonical_prefix,
                 runtime_vault_path_count=len(paths),
+            )
+            await self._emit_audit_stream(
+                "read_access",
+                prefix=canonical_prefix,
+                path_count=len(paths),
+                operation="list",
+                outcome="ok",
             )
             return paths
 
@@ -458,6 +601,15 @@ class RuntimeVaultStore:
             runtime_vault_version=resolved_version,
             runtime_vault_actor=actor or "",
         )
+        await self._emit_audit_stream(
+            "secret_activate",
+            is_lifecycle=True,
+            secret_path=canonical_path,
+            version=resolved_version,
+            active_version=resolved_version,
+            actor=actor or "",
+            outcome="ok",
+        )
         return activation
 
     async def set_active_version(
@@ -501,6 +653,13 @@ class RuntimeVaultStore:
                     runtime_vault_path=canonical_path,
                     runtime_vault_version=resolved_version,
                 )
+                await self._emit_audit_stream(
+                    "decrypt_failure",
+                    secret_path=canonical_path,
+                    version=resolved_version,
+                    operation="read",
+                    outcome="decrypt_failed",
+                )
                 raise
         is_active = activation is not None and activation.version == record.version
         _log_audit_event(
@@ -509,6 +668,14 @@ class RuntimeVaultStore:
             runtime_vault_path=record.path,
             runtime_vault_version=record.version,
             runtime_vault_is_active=is_active,
+        )
+        await self._emit_audit_stream(
+            "read_access",
+            secret_path=record.path,
+            version=record.version,
+            operation="read",
+            is_active_read=is_active,
+            outcome="ok",
         )
         return RuntimeVaultResolvedSecret(
             path=record.path,
@@ -548,6 +715,18 @@ class RuntimeVaultStore:
             runtime_vault_actor=actor or "",
             runtime_vault_deleted_version_count=len(deletion.deleted_versions),
             runtime_vault_active_version=deletion.active_version or "",
+        )
+        await self._emit_audit_stream(
+            "secret_delete",
+            is_lifecycle=True,
+            secret_path=canonical_path,
+            deleted_version_count=len(deletion.deleted_versions),
+            # post-state: the path is gone, so there is no active version. The version
+            # that WAS active is kept as prior_active_version for the audit trail.
+            active_version=None,
+            prior_active_version=deletion.active_version or "",
+            actor=actor or "",
+            outcome="ok",
         )
         return deletion
 
