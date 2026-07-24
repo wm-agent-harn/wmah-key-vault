@@ -110,7 +110,16 @@ async def prepare_runtime_vault_command(
             )
         except RuntimeVaultMasterKeySourceError as exc:
             raise RuntimeVaultRunnerError(str(exc)) from exc
-        store = RuntimeVaultStore(redis_client, key_prefix=redis_key_prefix, master_key=master_key)
+        # Thread the runner's identity into the store so read_access audit events carry
+        # "who read it" (provenance = gateway_bootstrap/batch_bootstrap, principal = ACL
+        # WHOAMI). The admin CLI leaves both None (RuntimeVaultStore defaults).
+        store = RuntimeVaultStore(
+            redis_client,
+            key_prefix=redis_key_prefix,
+            master_key=master_key,
+            provenance=runner_identity.provenance,
+            principal=actual_principal,
+        )
         child_env = _child_env(runner_env)
         resolved: list[RuntimeVaultResolvedSecret] = []
         injected_env_vars: list[str] = []

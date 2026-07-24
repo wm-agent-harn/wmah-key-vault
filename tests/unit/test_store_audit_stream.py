@@ -1,0 +1,148 @@
+"""Durable audit-stream emit (#41): metadata-only Redis Stream emit alongside logging.
+
+The security-critical assertion here is CANARY: a secret value must never appear in
+any audit-stream field. The other tests lock the event taxonomy, provenance plumbing,
+and post-state (active_version) reconstruction contract the wmah-data sink depends on.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from tests.integration._fake_redis import FakeRedis
+from wm_runtime_vault.store import RuntimeVaultStore, vault_audit_stream_key
+
+RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
+CANARY = "CANARY-postgres://user:SUPERSECRETpw@db/prod-do-not-leak"
+PATH = "prod/wm-lag/DATABASE_URL"
+
+
+class FakeRedisWithStream(FakeRedis):
+    """FakeRedis that captures xadd entries so the emit contract can be asserted."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.stream: list[dict[str, str]] = []
+
+    async def xadd(self, key: str, fields: dict[str, str]) -> str:
+        self.stream.append({"_stream": key, **fields})
+        return f"{len(self.stream)}-0"
+
+
+def _events(stream: list[dict[str, str]], event_type: str) -> list[dict[str, str]]:
+    return [e for e in stream if e.get("event_type") == event_type]
+
+
+def test_audit_stream_never_leaks_secret_value() -> None:
+    """CANARY: the plaintext secret must not appear in ANY stream field, ever."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=PATH, value=CANARY, env="prod", service="wm-lag",
+            secret_name="DATABASE_URL", version="rv_v1", activate=True,
+        )
+        await store.read_latest(PATH)          # read_access
+        await store.list_paths("prod")          # read_access (list)
+        await store.delete_secret(PATH)         # secret_delete
+
+        assert redis.stream, "expected audit events to be emitted"
+        for entry in redis.stream:
+            for field, value in entry.items():
+                assert CANARY not in value, f"secret value leaked into stream field {field!r}"
+                assert "SUPERSECRETpw" not in value, f"secret substring leaked into {field!r}"
+
+    asyncio.run(scenario())
+
+
+def test_audit_stream_emits_taxonomy_and_stream_key() -> None:
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=PATH, value=CANARY, env="prod", service="wm-lag",
+            secret_name="DATABASE_URL", version="rv_v1", activate=True,
+        )
+        await store.read_latest(PATH)
+        await store.list_paths("prod")
+        await store.delete_secret(PATH)
+
+        # all entries land on the prefix-derived stream key
+        assert {e["_stream"] for e in redis.stream} == {vault_audit_stream_key("wmah")}
+
+        write = _events(redis.stream, "secret_write")
+        assert len(write) == 1
+        assert write[0]["secret_path"] == PATH
+        assert write[0]["version"] == "rv_v1"
+        assert write[0]["key_id"]
+        assert write[0]["active_version"] == "rv_v1"  # activated in the same call
+        assert write[0]["outcome"] == "ok"
+
+        assert _events(redis.stream, "secret_activate")  # emitted on activate=True write
+        assert _events(redis.stream, "secret_delete")
+
+        reads = _events(redis.stream, "read_access")
+        assert any(r.get("operation") == "read" and r.get("secret_path") == PATH for r in reads)
+        assert any(r.get("operation") == "list" and r.get("prefix") == "prod" for r in reads)
+
+    asyncio.run(scenario())
+
+
+def test_read_access_carries_runner_provenance() -> None:
+    """read_access ('누가 읽었나') carries the runner provenance/principal when injected."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        store = RuntimeVaultStore(
+            redis, key_prefix="wmah", master_key=RAW_MASTER_KEY,
+            provenance="batch_bootstrap", principal="default",
+        )
+        await store.write_secret(
+            path=PATH, value=CANARY, env="prod", service="wm-lag",
+            secret_name="DATABASE_URL", version="rv_v1", activate=True,
+        )
+        await store.read_latest(PATH)
+
+        reads = _events(redis.stream, "read_access")
+        assert reads and all(r["provenance"] == "batch_bootstrap" for r in reads)
+        assert all(r["principal"] == "default" for r in reads)
+
+    asyncio.run(scenario())
+
+
+def test_write_inactive_emits_current_active_as_post_state() -> None:
+    """M1 (Critic): write(activate=false) must emit the UNCHANGED current active version,
+    not NULL — otherwise the sink misreads a still-active secret as inactive."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=PATH, value="v1val", env="prod", service="wm-lag",
+            secret_name="DATABASE_URL", version="rv_v1", activate=True,
+        )
+        await store.write_secret(
+            path=PATH, value="v2val", env="prod", service="wm-lag",
+            secret_name="DATABASE_URL", version="rv_v2", activate=False,
+        )
+        writes = _events(redis.stream, "secret_write")
+        v2 = next(w for w in writes if w["version"] == "rv_v2")
+        assert v2["active_version"] == "rv_v1"  # v1 still active; v2 written inactive
+
+    asyncio.run(scenario())
+
+
+def test_emit_is_noop_without_xadd() -> None:
+    """A redis client lacking xadd (existing fakes) must not break vault ops."""
+
+    async def scenario() -> None:
+        redis = FakeRedis()  # no xadd
+        store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+        meta = await store.write_secret(
+            path=PATH, value=CANARY, env="prod", service="wm-lag",
+            secret_name="DATABASE_URL", version="rv_v1", activate=True,
+        )
+        assert meta.is_active is True  # op succeeds even though emit is a no-op
+
+    asyncio.run(scenario())
