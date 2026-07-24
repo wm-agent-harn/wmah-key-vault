@@ -204,6 +204,31 @@ def vault_audit_stream_key(key_prefix: str) -> str:
     return f"{key_prefix}:vault:audit:stream"
 
 
+# Field names permitted in the durable audit stream — metadata ONLY, never a secret
+# value/envelope/exception string. Enforced at runtime in _emit_audit_stream so a future
+# call site cannot leak a secret through it: a field whose name is not in this set is
+# dropped and its NAME (never its value) is logged. event_type/occurred_at are added
+# directly, not through the caller-supplied fields, so they are not listed here.
+_AUDIT_STREAM_ALLOWED_FIELDS = frozenset(
+    {
+        "provenance",
+        "principal",
+        "secret_path",
+        "version",
+        "key_id",
+        "active_version",
+        "prior_active_version",
+        "actor",
+        "outcome",
+        "operation",
+        "prefix",
+        "path_count",
+        "is_active_read",
+        "deleted_version_count",
+    }
+)
+
+
 class RuntimeVaultStore:
     def __init__(
         self,
@@ -248,6 +273,16 @@ class RuntimeVaultStore:
             entry["principal"] = self._principal
         for name, value in fields.items():
             if value is None:
+                continue
+            if name not in _AUDIT_STREAM_ALLOWED_FIELDS:
+                # Defense in depth: a non-allowlisted field could carry a secret from a
+                # future careless call site. Drop it; log the NAME only, never the value.
+                _log_audit_event(
+                    "runtime_vault_audit_field_rejected",
+                    level=logging.ERROR,
+                    runtime_vault_audit_event=event_type,
+                    runtime_vault_audit_rejected_field=name,
+                )
                 continue
             entry[name] = "true" if value is True else "false" if value is False else str(value)
         try:
@@ -406,12 +441,18 @@ class RuntimeVaultStore:
         )
         # post-state active version for downstream secret-list reconstruction:
         # write(activate=false) leaves the *existing* active version unchanged, so emit
-        # the current one (extra read) rather than NULL, which would misread as inactive.
+        # the current one rather than NULL (which would misread as inactive). The write
+        # has already committed, so this best-effort read must NOT fail it — on a
+        # transient read error we emit None; the console labels the authoritative active
+        # version from activate events, so a stale/None audit hint is safe (not the SoT).
         if activate:
             post_active_version: str | None = resolved_version
         else:
-            existing_activation = await self.get_activation(canonical_path)
-            post_active_version = existing_activation.version if existing_activation else None
+            try:
+                existing_activation = await self.get_activation(canonical_path)
+                post_active_version = existing_activation.version if existing_activation else None
+            except Exception:  # never fail an already-committed write for an audit hint
+                post_active_version = None
         await self._emit_audit_stream(
             "secret_write",
             is_lifecycle=True,

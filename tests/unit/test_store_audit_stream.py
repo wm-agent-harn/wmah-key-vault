@@ -133,6 +133,30 @@ def test_write_inactive_emits_current_active_as_post_state() -> None:
     asyncio.run(scenario())
 
 
+def test_audit_stream_drops_non_allowlisted_field() -> None:
+    """CodeRabbit #42: a field name outside the allowlist is dropped, its value never
+    serialized — so a future careless call site cannot leak a secret through the emit."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+        await store._emit_audit_stream(
+            "read_access",
+            secret_path="prod/x/Y",  # allowlisted → kept
+            value="LEAK-must-be-dropped",  # NOT allowlisted → dropped, value never stored
+            envelope="ENVELOPE-must-be-dropped",  # NOT allowlisted → dropped
+        )
+        assert len(redis.stream) == 1
+        entry = redis.stream[0]
+        assert entry["secret_path"] == "prod/x/Y"
+        assert "value" not in entry and "envelope" not in entry
+        for field_value in entry.values():
+            assert "LEAK-must-be-dropped" not in field_value
+            assert "ENVELOPE-must-be-dropped" not in field_value
+
+    asyncio.run(scenario())
+
+
 def test_emit_is_noop_without_xadd() -> None:
     """A redis client lacking xadd (existing fakes) must not break vault ops."""
 
