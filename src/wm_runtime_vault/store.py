@@ -588,6 +588,11 @@ class RuntimeVaultStore:
                 return "decrypt_failed"
             return "ok"
 
+    # Deliberately unguarded against a missing master key: activation only moves a
+    # pointer and never decrypts. A keyless store can therefore still mutate state —
+    # "no master key" means "cannot reveal a value", not "read-only". The CLI is the
+    # only place that enforces read-only (cli_admin rejects activate/delete when no
+    # key source was supplied); a library caller must not assume the same.
     async def activate_secret(
         self,
         path: str,
@@ -714,6 +719,7 @@ class RuntimeVaultStore:
             is_active=is_active,
         )
 
+    # Deliberately unguarded against a missing master key — see activate_secret above.
     async def delete_secret(self, path: str, actor: str | None = None) -> RuntimeVaultSecretDeletion:
         canonical_path = canonical_runtime_vault_path(path)
         async with self._permission_guard("delete", path=canonical_path):

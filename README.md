@@ -58,6 +58,10 @@ Two consequences are deliberate:
 - **A missing key is never reported as a decryption failure.** The two are distinct
   events, and conflating them would send an operator looking for a corrupt secret
   that does not exist.
+- **Read-only is enforced by the CLI, not by the store.** `activate` and `delete`
+  move pointers without decrypting, so a keyless `RuntimeVaultStore` can still
+  perform them; the CLI is what refuses those commands when no key was supplied. A
+  library caller must not read "no master key" as "read-only".
 
 The audit stream records `can_decrypt` on every event, so a metadata-only reader and
 a key-bearing operator are distinguishable after the fact.
