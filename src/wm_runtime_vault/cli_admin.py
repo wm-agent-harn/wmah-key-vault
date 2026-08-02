@@ -142,7 +142,7 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
     if not has_key_source and not metadata_only:
         raise ValueError(
             f"'{_command_label(args)}' requires a master key: "
-            "pass --dev-key or --master-key-file"
+            "pass --dev-key, --master-key-file, or --master-key-fd"
         )
     redis_client = await open_vault_redis_client(
         args.redis_url,

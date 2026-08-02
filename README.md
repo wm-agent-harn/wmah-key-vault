@@ -44,8 +44,12 @@ Current Phase 1 implementation in this project now includes:
 `list` and `inspect` never decrypt — they return paths, versions, and activation
 state only. Both therefore run when no master-key source is supplied, which lets an
 operator be given visibility into *what* the vault holds without the ability to
-reveal any value. Every other command (`get`, `write`, `activate`, `delete`, and
-`env check`) still requires a key and fails naming the command when one is absent.
+reveal any value. Every other command that reaches the vault (`get`, `write`,
+`activate`, `delete`, and `env check`) still requires a key and fails naming the
+command when one is absent.
+
+`env validate` is keyless for a different reason: it only parses a manifest file and
+never opens a Redis connection at all.
 
 `env check` is key-gated because it resolves each binding all the way through
 decryption in order to distinguish a corrupt envelope from a missing one.

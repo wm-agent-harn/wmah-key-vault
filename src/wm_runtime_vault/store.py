@@ -650,6 +650,11 @@ class RuntimeVaultStore:
         )
 
     async def read_latest(self, path: str) -> RuntimeVaultResolvedSecret:
+        # Guard here too, not only in read_version: a path with no activation pointer
+        # raises NotFound below and never reaches read_version, so a keyless caller
+        # would be told the path is missing rather than that it cannot read at all.
+        if self._master_key is None:
+            raise RuntimeVaultMasterKeyRequiredError("read")
         canonical_path = canonical_runtime_vault_path(path)
         activation = await self.get_activation(canonical_path)
         if activation is None:

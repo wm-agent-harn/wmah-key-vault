@@ -88,6 +88,20 @@ def test_read_without_master_key_raises_named_error_and_emits_no_decrypt_failure
     asyncio.run(scenario())
 
 
+def test_read_latest_reports_the_missing_key_before_a_missing_path() -> None:
+    """read_latest resolves the activation pointer first, so a path with no active
+    version raises NotFound before ever reaching read_version's guard. Without its own
+    guard a keyless caller would be told the path is missing rather than that it holds
+    no key — the wrong diagnosis, and one that differs per path."""
+
+    async def scenario() -> None:
+        store = _metadata_store(FakeRedisWithStream())
+        with pytest.raises(RuntimeVaultMasterKeyRequiredError):
+            await store.read_latest("prod/wm-lag/NEVER_WRITTEN")
+
+    asyncio.run(scenario())
+
+
 def test_resolution_status_does_not_report_decrypt_failed_without_a_key() -> None:
     """env check's backing call must surface the missing key, not claim corruption."""
 
