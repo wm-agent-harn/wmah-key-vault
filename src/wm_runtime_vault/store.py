@@ -251,9 +251,10 @@ class RuntimeVaultStore:
         self._principal = principal
         # Metadata-only callers (wmah-secret list/inspect) construct the store without
         # a master key so operators can be granted read-only visibility without the
-        # decryption capability. Guarding is LOCAL: only write_secret and read_version
-        # check for None. A new method that touches self._master_key must repeat that
-        # top-of-method guard — no type checker and no AttributeError will catch it.
+        # decryption capability. Guarding is LOCAL: write_secret, read_latest, and
+        # read_version check for None. A new method that touches self._master_key must
+        # repeat that top-of-method guard — no type checker and no AttributeError will
+        # catch it.
         self._master_key = (
             validate_runtime_vault_master_key(master_key) if master_key is not None else None
         )
