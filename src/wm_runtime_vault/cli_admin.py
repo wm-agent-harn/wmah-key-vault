@@ -32,6 +32,19 @@ from wm_runtime_vault.store import (
 )
 
 
+# Commands that only read metadata (paths, versions, activation pointers) and never
+# decrypt. They may run without a master key so an operator can be given read-only
+# visibility without the ability to reveal any secret value.
+METADATA_ONLY_COMMANDS = frozenset({"list", "inspect"})
+
+
+def _command_label(args: argparse.Namespace) -> str:
+    """Human-facing command name for error messages ('env check', not 'env')."""
+    if args.command == "env":
+        return f"env {args.env_command}"
+    return str(args.command)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wmah-secret")
     parser.add_argument(
@@ -119,19 +132,35 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
         return _run_env_validate(args)
     if not args.redis_url or not args.redis_key_prefix:
         raise ValueError("--redis-url and --redis-key-prefix are required for this command")
+    # Three-way split on how many master-key sources were supplied:
+    #   >=1  -> unchanged path; load_master_key still rejects two sources
+    #   0 + metadata-only command -> run without a key (no decryption is reachable)
+    #   0 + anything else -> fail naming the command, not the source count
+    # `env check` lands in the third branch: args.command is "env", not "check".
+    has_key_source = bool(args.master_key_file or args.master_key_fd is not None or args.dev_key)
+    metadata_only = args.command in METADATA_ONLY_COMMANDS
+    if not has_key_source and not metadata_only:
+        raise ValueError(
+            f"'{_command_label(args)}' requires a master key: "
+            "pass --dev-key, --master-key-file, or --master-key-fd"
+        )
     redis_client = await open_vault_redis_client(
         args.redis_url,
         redis_client_factory=lambda url: redis.from_url(url, decode_responses=True),
     )
     try:
-        master_key = load_master_key(
-            master_key_file=resolve_master_key_file(
-                master_key_file=args.master_key_file,
+        master_key = (
+            load_master_key(
+                master_key_file=resolve_master_key_file(
+                    master_key_file=args.master_key_file,
+                    master_key_fd=args.master_key_fd,
+                    dev_key=args.dev_key,
+                ),
                 master_key_fd=args.master_key_fd,
-                dev_key=args.dev_key,
-            ),
-            master_key_fd=args.master_key_fd,
-            allow_dev_key=args.allow_dev_key or args.dev_key,
+                allow_dev_key=args.allow_dev_key or args.dev_key,
+            )
+            if has_key_source
+            else None
         )
         store = RuntimeVaultStore(
             redis_client,

@@ -35,7 +35,40 @@ Current Phase 1 implementation in this project now includes:
 - privileged mutations are pinned to approved Lua scripts and executed through an EVALSHA-only admin path
 - `wmah-secret-run` requires host-owned `WM_RUNTIME_VAULT_RUNNER_PROVENANCE` (`gateway_bootstrap` or `batch_bootstrap`) and verifies `ACL WHOAMI` before manifest load
 - Redis ACLs constrain command/key-family scope, while approved Lua SHA exactness stays application-enforced
+- metadata-only commands (`list` / `inspect`) run without a master key, so read-only
+  visibility can be granted without the ability to decrypt any secret
 - focused unit / integration / security coverage for the current Phase 1 surface
+
+## Metadata reads without a master key
+
+`list` and `inspect` never decrypt — they return paths, versions, and activation
+state only. Both therefore run when no master-key source is supplied, which lets an
+operator be given visibility into *what* the vault holds without the ability to
+reveal any value. Every other command that reaches the vault (`get`, `write`,
+`activate`, `delete`, and `env check`) still requires a key and fails naming the
+command when one is absent.
+
+`env validate` is keyless for a different reason: it only parses a manifest file and
+never opens a Redis connection at all.
+
+`env check` is key-gated because it resolves each binding all the way through
+decryption in order to distinguish a corrupt envelope from a missing one.
+
+Two consequences are deliberate:
+
+- **Path names are visible to a metadata-only reader.** The existence of a secret,
+  its name, and its activation history are disclosed; only values are protected.
+  This assumes no secret is named in a way that is itself sensitive.
+- **A missing key is never reported as a decryption failure.** The two are distinct
+  events, and conflating them would send an operator looking for a corrupt secret
+  that does not exist.
+- **Read-only is enforced by the CLI, not by the store.** `activate` and `delete`
+  move pointers without decrypting, so a keyless `RuntimeVaultStore` can still
+  perform them; the CLI is what refuses those commands when no key was supplied. A
+  library caller must not read "no master key" as "read-only".
+
+The audit stream records `can_decrypt` on every event, so a metadata-only reader and
+a key-bearing operator are distinguishable after the fact.
 
 ## Crown-jewel secrets are vault-managed
 

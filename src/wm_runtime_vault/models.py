@@ -37,6 +37,21 @@ class RuntimeVaultPermissionError(RuntimeVaultError):
         super().__init__(f"runtime vault permission denied: {operation}{target}")
 
 
+class RuntimeVaultMasterKeyRequiredError(RuntimeVaultError):
+    """Raised when an operation needs the master key but the store has none.
+
+    Deliberately NOT a RuntimeVaultCryptoError: read_version catches that type to
+    report decrypt_failure, and resolution_status turns it into "decrypt_failed".
+    Inheriting from it would make a missing key indistinguishable from a corrupt
+    envelope — an operator would read "decrypt_failed" and conclude the stored
+    secret is damaged.
+    """
+
+    def __init__(self, operation: str) -> None:
+        self.operation = operation
+        super().__init__(f"runtime vault master key is required for {operation}")
+
+
 @dataclass(frozen=True)
 class RuntimeVaultAad:
     env: str

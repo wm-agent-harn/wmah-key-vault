@@ -24,6 +24,7 @@ from wm_runtime_vault.models import (
     RuntimeVaultActivation,
     RuntimeVaultCryptoError,
     RuntimeVaultEnvelope,
+    RuntimeVaultMasterKeyRequiredError,
     RuntimeVaultNotFoundError,
     RuntimeVaultPermissionError,
     RuntimeVaultResolvedSecret,
@@ -225,6 +226,7 @@ _AUDIT_STREAM_ALLOWED_FIELDS = frozenset(
         "path_count",
         "is_active_read",
         "deleted_version_count",
+        "can_decrypt",
     }
 )
 
@@ -235,7 +237,7 @@ class RuntimeVaultStore:
         redis: Any,
         *,
         key_prefix: str,
-        master_key: bytes,
+        master_key: bytes | None = None,
         provenance: str | None = None,
         principal: str | None = None,
     ) -> None:
@@ -247,7 +249,15 @@ class RuntimeVaultStore:
         self._audit_stream_key = vault_audit_stream_key(key_prefix)
         self._provenance = provenance
         self._principal = principal
-        self._master_key = validate_runtime_vault_master_key(master_key)
+        # Metadata-only callers (wmah-secret list/inspect) construct the store without
+        # a master key so operators can be granted read-only visibility without the
+        # decryption capability. Guarding is LOCAL: write_secret, read_latest, and
+        # read_version check for None. A new method that touches self._master_key must
+        # repeat that top-of-method guard — no type checker and no AttributeError will
+        # catch it.
+        self._master_key = (
+            validate_runtime_vault_master_key(master_key) if master_key is not None else None
+        )
 
     async def _emit_audit_stream(
         self,
@@ -266,6 +276,10 @@ class RuntimeVaultStore:
         """
         if not hasattr(self._redis, "xadd"):
             return
+        # Merged into fields (not written straight into entry) so it passes through the
+        # allowlist loop below: the allowlist is the real safety net, and bypassing it
+        # here would make the _AUDIT_STREAM_ALLOWED_FIELDS entry decorative.
+        fields = {**fields, "can_decrypt": self._master_key is not None}
         entry: dict[str, str] = {"event_type": event_type, "occurred_at": utc_now_iso()}
         if self._provenance is not None:
             entry["provenance"] = self._provenance
@@ -364,6 +378,10 @@ class RuntimeVaultStore:
         activate: bool = False,
         actor: str | None = None,
     ) -> RuntimeVaultSecretMetadata:
+        # Guard before the try below: a metadata-only store must fail with a named
+        # error rather than fall into the generic except and log a misleading warning.
+        if self._master_key is None:
+            raise RuntimeVaultMasterKeyRequiredError("write")
         canonical_path = canonical_runtime_vault_path(path)
         path_env, path_service, path_secret_name = canonical_path.split("/", 2)
         resolved_env = canonical_runtime_vault_field(env, field_name="env")
@@ -571,6 +589,11 @@ class RuntimeVaultStore:
                 return "decrypt_failed"
             return "ok"
 
+    # Deliberately unguarded against a missing master key: activation only moves a
+    # pointer and never decrypts. A keyless store can therefore still mutate state —
+    # "no master key" means "cannot reveal a value", not "read-only". The CLI is the
+    # only place that enforces read-only (cli_admin rejects activate/delete when no
+    # key source was supplied); a library caller must not assume the same.
     async def activate_secret(
         self,
         path: str,
@@ -628,6 +651,11 @@ class RuntimeVaultStore:
         )
 
     async def read_latest(self, path: str) -> RuntimeVaultResolvedSecret:
+        # Guard here too, not only in read_version: a path with no activation pointer
+        # raises NotFound below and never reaches read_version, so a keyless caller
+        # would be told the path is missing rather than that it cannot read at all.
+        if self._master_key is None:
+            raise RuntimeVaultMasterKeyRequiredError("read")
         canonical_path = canonical_runtime_vault_path(path)
         activation = await self.get_activation(canonical_path)
         if activation is None:
@@ -635,6 +663,12 @@ class RuntimeVaultStore:
         return await self.read_version(canonical_path, activation.version)
 
     async def read_version(self, path: str, version: str) -> RuntimeVaultResolvedSecret:
+        # Guard before _permission_guard and the try below. Inside them, the
+        # `except RuntimeVaultCryptoError` clause turns failures into decrypt_failure,
+        # and resolution_status maps that to "decrypt_failed" — a missing key would be
+        # reported as a corrupt secret, sending the operator after the wrong problem.
+        if self._master_key is None:
+            raise RuntimeVaultMasterKeyRequiredError("read")
         canonical_path = canonical_runtime_vault_path(path)
         resolved_version = canonical_specific_version(version)
         async with self._permission_guard("read", path=canonical_path, version=resolved_version):
@@ -691,6 +725,7 @@ class RuntimeVaultStore:
             is_active=is_active,
         )
 
+    # Deliberately unguarded against a missing master key — see activate_secret above.
     async def delete_secret(self, path: str, actor: str | None = None) -> RuntimeVaultSecretDeletion:
         canonical_path = canonical_runtime_vault_path(path)
         async with self._permission_guard("delete", path=canonical_path):
