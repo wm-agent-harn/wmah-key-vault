@@ -520,6 +520,33 @@ class RuntimeVaultStore:
                 if record is not None:
                     items.append(record.metadata(active_version=active_version))
             items.sort(key=lambda item: (item.created_at, item.version))
+            # inspect is one of the two commands that run without a master key
+            # (METADATA_ONLY_COMMANDS), and it discloses strictly more than list does: every
+            # version of the path plus key_id, created_at, and the activation history. Until
+            # #47 only list_paths emitted, so the larger disclosure was the unrecorded one and
+            # a keyless inspect left no trace at all.
+            #
+            # Emitted HERE and not in get_activation, which looks like the more natural spot:
+            # get_activation is a helper called by write_secret, activate_secret,
+            # delete_secret, read_latest and resolution_status, so emitting there would attach
+            # a spurious read_access to every mutation and double-count every read.
+            # list_secret_versions has exactly one caller — the CLI's inspect — so one command
+            # yields exactly one event.
+            #
+            # Emitted even when items is empty, matching list_paths' emit-on-zero: "this path
+            # holds nothing" is itself an answer the caller received.
+            _log_audit_event(
+                "runtime_vault_read_access",
+                level=logging.INFO,
+                runtime_vault_path=path,
+                runtime_vault_version_count=len(items),
+            )
+            await self._emit_audit_stream(
+                "read_access",
+                secret_path=path,
+                operation="inspect",
+                outcome="ok",
+            )
             return items
 
     async def get_activation(self, path: str) -> RuntimeVaultActivation | None:

@@ -68,7 +68,11 @@ Two consequences are deliberate:
   library caller must not read "no master key" as "read-only".
 
 The audit stream records `can_decrypt` on every event, so a metadata-only reader and
-a key-bearing operator are distinguishable after the fact.
+a key-bearing operator are distinguishable after the fact. Both metadata commands emit
+one `read_access` each — `list` with `operation=list`, `inspect` with `operation=inspect`
+— so neither disclosure is silent. That symmetry was missing until #47: only `list_paths`
+emitted, which left the *larger* disclosure unrecorded, since `inspect` returns every
+version of a path plus its `key_id`, `created_at`, and activation history.
 
 ## Crown-jewel secrets are vault-managed
 
