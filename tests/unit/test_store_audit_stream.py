@@ -170,3 +170,138 @@ def test_emit_is_noop_without_xadd() -> None:
         assert meta.is_active is True  # op succeeds even though emit is a no-op
 
     asyncio.run(scenario())
+
+
+# --- inspect emission (#47) ---------------------------------------------------------
+#
+# Before #47 only list_paths emitted, so `wmah-secret inspect` — keyless-capable since #44
+# and a strictly larger disclosure than list (every version, key_id, activation history) —
+# left no trace at all. These tests lock both that it emits and that it emits ONCE: the
+# obvious emission point, get_activation, is a helper shared by write/activate/delete/read,
+# and list_secret_versions calls it internally, so a naive placement double-counts.
+
+
+async def _seed(redis: FakeRedis) -> None:
+    store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+    await store.write_secret(
+        path=PATH, value=CANARY, env="prod", service="wm-lag",
+        secret_name="DATABASE_URL", version="rv_v1", activate=True,
+    )
+
+
+def _inspect_events(stream: list[dict[str, str]]) -> list[dict[str, str]]:
+    return [e for e in _events(stream, "read_access") if e.get("operation") == "inspect"]
+
+
+def test_inspect_emits_exactly_one_read_access() -> None:
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        await _seed(redis)
+        redis.stream.clear()
+
+        store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+        await store.list_secret_versions(env="prod", service="wm-lag", secret_name="DATABASE_URL")
+
+        emitted = _inspect_events(redis.stream)
+        assert len(emitted) == 1, f"expected exactly one inspect event, got {redis.stream}"
+        assert emitted[0]["secret_path"] == PATH
+        assert emitted[0]["outcome"] == "ok"
+        # The nested get_activation must not add a second read_access of its own.
+        assert len(_events(redis.stream, "read_access")) == 1
+
+    asyncio.run(scenario())
+
+
+def test_inspect_is_distinguishable_from_list_and_read() -> None:
+    """One operation value per disclosure shape, so an auditor can tell them apart."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        await _seed(redis)
+        redis.stream.clear()
+
+        store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+        await store.list_paths("prod")
+        await store.read_latest(PATH)
+        await store.list_secret_versions(env="prod", service="wm-lag", secret_name="DATABASE_URL")
+
+        ops = [e.get("operation") for e in _events(redis.stream, "read_access")]
+        assert sorted(ops) == ["inspect", "list", "read"], ops
+
+    asyncio.run(scenario())
+
+
+def test_keyless_inspect_is_recorded_and_marked_can_decrypt_false() -> None:
+    """The gap #47 closes: a metadata-only reader inspecting a path used to be invisible."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        await _seed(redis)
+        redis.stream.clear()
+
+        keyless = RuntimeVaultStore(redis, key_prefix="wmah")  # no master key (#44)
+        await keyless.list_secret_versions(
+            env="prod", service="wm-lag", secret_name="DATABASE_URL"
+        )
+
+        emitted = _inspect_events(redis.stream)
+        assert len(emitted) == 1
+        assert emitted[0]["can_decrypt"] == "false"
+
+    asyncio.run(scenario())
+
+
+def test_read_latest_still_emits_one_read_access() -> None:
+    """Regression guard for the emission-point choice: get_activation stayed silent, so a
+    decrypting read is still one event rather than two."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        await _seed(redis)
+        redis.stream.clear()
+
+        store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+        await store.read_latest(PATH)
+
+        reads = _events(redis.stream, "read_access")
+        assert len(reads) == 1, f"get_activation must not emit on its own: {redis.stream}"
+        assert reads[0]["operation"] == "read"
+
+    asyncio.run(scenario())
+
+
+def test_mutations_do_not_gain_a_spurious_read_access() -> None:
+    """write/activate/delete all call get_activation internally; none may look like a read."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=PATH, value=CANARY, env="prod", service="wm-lag",
+            secret_name="DATABASE_URL", version="rv_v1", activate=True,
+        )
+        await store.write_secret(
+            path=PATH, value=CANARY, env="prod", service="wm-lag",
+            secret_name="DATABASE_URL", version="rv_v2",
+        )
+        await store.activate_secret(PATH, "rv_v2")
+        await store.delete_secret(PATH)
+
+        assert _events(redis.stream, "read_access") == []
+
+    asyncio.run(scenario())
+
+
+def test_inspect_emits_for_a_path_that_holds_nothing() -> None:
+    """Mirrors list_paths' emit-on-zero: "this path holds nothing" is still an answer given."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        store = RuntimeVaultStore(redis, key_prefix="wmah")
+        await store.list_secret_versions(env="prod", service="wm-lag", secret_name="NEVER_WRITTEN")
+
+        emitted = _inspect_events(redis.stream)
+        assert len(emitted) == 1
+        assert emitted[0]["secret_path"] == "prod/wm-lag/NEVER_WRITTEN"
+
+    asyncio.run(scenario())
