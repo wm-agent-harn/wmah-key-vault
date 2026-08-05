@@ -10,6 +10,9 @@ secret value. Two contracts matter most here:
    read "decrypt_failed" and conclude the stored secret is corrupt.
 2. The audit stream must record whether the caller could decrypt, and can_decrypt must
    survive the _AUDIT_STREAM_ALLOWED_FIELDS gate rather than being silently dropped.
+3. Keyless means read-only at the STORE, not only at the CLI (#46). activate/delete
+   never decrypt, so nothing cryptographic stops them; the guard is policy, and these
+   tests are what keeps the policy from being a comment.
 """
 
 from __future__ import annotations
@@ -124,6 +127,73 @@ def test_write_without_master_key_raises_named_error() -> None:
                 path=PATH, value=VALUE, env="prod", service="wm-lag",
                 secret_name="DATABASE_URL", version="rv_v2",
             )
+
+    asyncio.run(scenario())
+
+
+# --- contract 3: keyless means read-only at the store, not just the CLI (#46) -------
+
+
+def test_activate_without_master_key_raises_named_error_and_changes_nothing() -> None:
+    """A keyless store must refuse to move the activation pointer. The assertions go
+    past the exception on purpose: the failure mode worth preventing is not "no error"
+    but "error raised after the pointer already moved"."""
+
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        await _seed(redis)
+        await RuntimeVaultStore(
+            redis, key_prefix="wmah", master_key=RAW_MASTER_KEY
+        ).write_secret(
+            path=PATH, value=VALUE, env="prod", service="wm-lag",
+            secret_name="DATABASE_URL", version="rv_v2",
+        )
+        redis.stream.clear()
+
+        store = _metadata_store(redis)
+        with pytest.raises(RuntimeVaultMasterKeyRequiredError):
+            await store.activate_secret(PATH, "rv_v2")
+        # set_active_version delegates to activate_secret; asserting it here keeps the
+        # wrapper from becoming an unguarded second door.
+        with pytest.raises(RuntimeVaultMasterKeyRequiredError):
+            await store.set_active_version(
+                env="prod", service="wm-lag", secret_name="DATABASE_URL", version="rv_v2"
+            )
+
+        activation = await store.get_activation(PATH)
+        assert activation is not None and activation.version == "rv_v1", (
+            "the activation pointer moved despite the guard"
+        )
+        assert redis.stream == [], (
+            "the guard must sit above _permission_guard: a caller who cannot perform the "
+            "operation at all should leave no audit trail for it"
+        )
+
+    asyncio.run(scenario())
+
+
+def test_delete_without_master_key_raises_named_error_and_changes_nothing() -> None:
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        await _seed(redis)
+        redis.stream.clear()
+
+        store = _metadata_store(redis)
+        with pytest.raises(RuntimeVaultMasterKeyRequiredError):
+            await store.delete_secret(PATH)
+
+        # Checked BEFORE the reads below: list_paths and list_secret_versions emit
+        # read_access events of their own, which would mask an emission by the guard.
+        assert redis.stream == [], (
+            "the guard must sit above _permission_guard: a caller who cannot perform the "
+            "operation at all should leave no audit trail for it"
+        )
+
+        assert PATH in await store.list_paths("prod"), "the path was deleted despite the guard"
+        versions = await store.list_secret_versions(
+            env="prod", service="wm-lag", secret_name="DATABASE_URL"
+        )
+        assert [item.version for item in versions] == ["rv_v1"]
 
     asyncio.run(scenario())
 

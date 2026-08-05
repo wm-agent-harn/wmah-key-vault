@@ -251,10 +251,13 @@ class RuntimeVaultStore:
         self._principal = principal
         # Metadata-only callers (wmah-secret list/inspect) construct the store without
         # a master key so operators can be granted read-only visibility without the
-        # decryption capability. Guarding is LOCAL: write_secret, read_latest, and
-        # read_version check for None. A new method that touches self._master_key must
-        # repeat that top-of-method guard — no type checker and no AttributeError will
-        # catch it.
+        # decryption capability. Guarding is LOCAL and covers five methods, for two
+        # different reasons: write_secret, read_latest, and read_version because they
+        # cannot do their work without the key at all; activate_secret and delete_secret
+        # because a keyless mutation would make "no master key" mean something other
+        # than read-only (#46). So a new method needs a top-of-method guard if EITHER it
+        # touches self._master_key — no type checker and no AttributeError will catch a
+        # miss — or it mutates stored state, even though it will never read the key.
         self._master_key = (
             validate_runtime_vault_master_key(master_key) if master_key is not None else None
         )
@@ -616,17 +619,25 @@ class RuntimeVaultStore:
                 return "decrypt_failed"
             return "ok"
 
-    # Deliberately unguarded against a missing master key: activation only moves a
-    # pointer and never decrypts. A keyless store can therefore still mutate state —
-    # "no master key" means "cannot reveal a value", not "read-only". The CLI is the
-    # only place that enforces read-only (cli_admin rejects activate/delete when no
-    # key source was supplied); a library caller must not assume the same.
+    # Guarded even though activation never decrypts — the one guard here that is policy
+    # rather than cryptographic necessity (#46). Without it "no master key" would mean
+    # "cannot reveal a value" while still permitting state change, and "keyless means
+    # read-only" is the reading a library caller will make. The CLI has always enforced
+    # exactly this (cli_admin's METADATA_ONLY_COMMANDS holds only list/inspect, so
+    # activate/delete are rejected without a key source), so the guard makes the library
+    # agree with the CLI instead of leaving the difference to a comment nobody reads.
+    #
+    # It sits ABOVE _permission_guard deliberately: a caller who may not perform the
+    # operation at all should not enter the audited section and leave a permission_denied
+    # trail for an attempt the vault never actually weighed.
     async def activate_secret(
         self,
         path: str,
         version: str,
         actor: str | None = None,
     ) -> RuntimeVaultActivation:
+        if self._master_key is None:
+            raise RuntimeVaultMasterKeyRequiredError("activate")
         canonical_path = canonical_runtime_vault_path(path)
         resolved_version = canonical_specific_version(version)
         activated_at = utc_now_iso()
@@ -752,8 +763,11 @@ class RuntimeVaultStore:
             is_active=is_active,
         )
 
-    # Deliberately unguarded against a missing master key — see activate_secret above.
+    # Guarded against a missing master key for the same reason as activate_secret above,
+    # and above _permission_guard for the same reason too.
     async def delete_secret(self, path: str, actor: str | None = None) -> RuntimeVaultSecretDeletion:
+        if self._master_key is None:
+            raise RuntimeVaultMasterKeyRequiredError("delete")
         canonical_path = canonical_runtime_vault_path(path)
         async with self._permission_guard("delete", path=canonical_path):
             deleted = await self._delete_path(

@@ -54,7 +54,7 @@ never opens a Redis connection at all.
 `env check` is key-gated because it resolves each binding all the way through
 decryption in order to distinguish a corrupt envelope from a missing one.
 
-Two consequences are deliberate:
+Three consequences are deliberate:
 
 - **Path names are visible to a metadata-only reader.** The existence of a secret,
   its name, and its activation history are disclosed; only values are protected.
@@ -62,10 +62,13 @@ Two consequences are deliberate:
 - **A missing key is never reported as a decryption failure.** The two are distinct
   events, and conflating them would send an operator looking for a corrupt secret
   that does not exist.
-- **Read-only is enforced by the CLI, not by the store.** `activate` and `delete`
-  move pointers without decrypting, so a keyless `RuntimeVaultStore` can still
-  perform them; the CLI is what refuses those commands when no key was supplied. A
-  library caller must not read "no master key" as "read-only".
+- **Read-only is enforced by the store, not only by the CLI.** `activate` and `delete`
+  move pointers without decrypting, so nothing cryptographic prevents a keyless caller
+  from performing them — a keyless `RuntimeVaultStore` refuses them anyway. This is the
+  one guard here that is policy rather than necessity, and it exists so that "no master
+  key" can be read as "read-only" from either entry point. The CLI has always rejected
+  those commands without a key source; the store now agrees, instead of leaving a
+  library caller to learn the difference from a comment.
 
 The audit stream records `can_decrypt` on every event, so a metadata-only reader and
 a key-bearing operator are distinguishable after the fact. Both metadata commands emit
