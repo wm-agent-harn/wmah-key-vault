@@ -206,6 +206,10 @@ def test_inspect_emits_exactly_one_read_access() -> None:
         assert len(emitted) == 1, f"expected exactly one inspect event, got {redis.stream}"
         assert emitted[0]["secret_path"] == PATH
         assert emitted[0]["outcome"] == "ok"
+        # Pairs with test_keyless_inspect_is_recorded_and_marked_can_decrypt_false: the
+        # column earns its place only if BOTH values are produced. Asserting one side
+        # alone would still pass if can_decrypt were hardwired to that value.
+        assert emitted[0]["can_decrypt"] == "true"
         # The nested get_activation must not add a second read_access of its own.
         assert len(_events(redis.stream, "read_access")) == 1
 
