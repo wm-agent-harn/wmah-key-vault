@@ -57,7 +57,7 @@ class _InfoOnlyClient:
 
 
 class _RecordingClient:
-    """Records any probe attempt so single-URL no-probe behavior is verifiable."""
+    """Records probe attempts for single-candidate behavior."""
 
     def __init__(self) -> None:
         self.probe_calls: list[str] = []
@@ -79,10 +79,10 @@ def _factory(clients: Mapping[str, object]):
     return lambda url: clients[url]
 
 
-# --- single-URL legacy path (backward-compat hard requirement) ----------------
+# --- single-URL defensive probe ----------------------------------------------
 
 
-def test_single_url_returns_client_without_probing() -> None:
+def test_single_url_master_returns_probed_client() -> None:
     client = _RecordingClient()
 
     async def scenario() -> None:
@@ -92,11 +92,11 @@ def test_single_url_returns_client_without_probing() -> None:
         assert result is client
 
     asyncio.run(scenario())
-    assert client.probe_calls == []
+    assert client.probe_calls == ["role"]
     assert client.closed is False
 
 
-def test_single_url_as_bare_string_returns_client_without_probing() -> None:
+def test_single_url_as_bare_string_probes_master() -> None:
     client = _RecordingClient()
 
     async def scenario() -> None:
@@ -106,7 +106,55 @@ def test_single_url_as_bare_string_returns_client_without_probing() -> None:
         assert result is client
 
     asyncio.run(scenario())
-    assert client.probe_calls == []
+    assert client.probe_calls == ["role"]
+
+
+@pytest.mark.parametrize("role", ["slave", "replica"])
+def test_single_url_confirmed_replica_fails_loud_and_closes(role: str) -> None:
+    client = _ProbeClient(role)
+
+    async def scenario() -> None:
+        with pytest.raises(RuntimeVaultRedisMasterError, match="is a replica"):
+            await open_vault_redis_client(
+                "redis://only/0", redis_client_factory=lambda _url: client
+            )
+
+    asyncio.run(scenario())
+    assert client.role_calls == 1
+    assert client.closed is True
+
+
+def test_single_url_probe_failure_warns_and_preserves_legacy_path(caplog) -> None:
+    client = _ProbeClient("unknown", role_error=ConnectionError("secret context"))
+    caplog.set_level(logging.WARNING, logger="wm_runtime_vault.audit")
+
+    async def scenario() -> None:
+        result = await open_vault_redis_client(
+            "redis://user:pw@only/0", redis_client_factory=lambda _url: client
+        )
+        assert result is client
+
+    asyncio.run(scenario())
+    assert client.closed is False
+    assert "runtime_vault_redis_single_probe_failure" in caplog.text
+    assert "secret context" not in caplog.text
+    assert "pw" not in caplog.text
+
+
+def test_single_url_unknown_role_warns_and_continues(caplog) -> None:
+    client = _ProbeClient("sentinel")
+    caplog.set_level(logging.WARNING, logger="wm_runtime_vault.audit")
+
+    async def scenario() -> None:
+        result = await open_vault_redis_client(
+            "redis://only/0", redis_client_factory=lambda _url: client
+        )
+        assert result is client
+
+    asyncio.run(scenario())
+    assert client.closed is False
+    assert "runtime_vault_redis_single_role_unknown" in caplog.text
+
 
 
 # --- multi-URL master selection ----------------------------------------------
@@ -299,7 +347,7 @@ def test_coerce_candidate_urls_dedupes_preserving_order() -> None:
     ) == ["redis://b/0", "redis://a/0"]
 
 
-def test_duplicate_master_url_collapses_to_single_and_skips_probe() -> None:
+def test_duplicate_master_url_collapses_to_single_and_probes_once() -> None:
     master = _ProbeClient("master")
 
     async def scenario() -> None:
@@ -310,8 +358,9 @@ def test_duplicate_master_url_collapses_to_single_and_skips_probe() -> None:
         assert result is master
 
     asyncio.run(scenario())
-    # de-duped to a single candidate -> legacy no-probe path, no false split-brain.
-    assert master.role_calls == 0
+    # De-duplicated to one candidate: no false split-brain, but the single-candidate
+    # replica guard still probes it once.
+    assert master.role_calls == 1
     assert master.closed is False
 
 
