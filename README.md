@@ -101,15 +101,17 @@ Both `wmah-secret` and `wmah-secret-run` accept `--redis-url` more than once. Th
 infra contract runs Redis as a 2-node HA pair that external clients reach in
 standalone mode, so the application must determine the current master:
 
-- A single `--redis-url` connects directly, exactly as before — no probe, no
-  behavior change.
-- Two or more `--redis-url` candidates are each probed with a short-timeout
-  `ROLE` check (falling back to `INFO replication`); the one reporting `master`
+- A single `--redis-url` is probed with the same short timeout. A confirmed
+  `replica`/`slave` fails loud before any vault operation, preventing reads from
+  succeeding while their Redis Stream audit writes are silently dropped. If the
+  role probe itself fails or returns an unknown role, the client logs a warning and
+  continues for compatibility with endpoints whose ACL does not expose role data.
+- Two or more `--redis-url` candidates are each probed with `ROLE` (falling back
+  to `INFO replication` when `ROLE` is unavailable); the one reporting `master`
   is selected and every other candidate connection is closed.
 - Zero masters (all replicas or unreachable) or two-plus masters (a split-brain
-  symptom) fail closed with a per-candidate report — a replica is never used, to
-  avoid write failures and stale reads. Probe output masks credentials in every
-  URL.
+  symptom) fail closed with a per-candidate report. Probe output masks credentials
+  in every URL.
 
 When the flag is omitted entirely, both CLIs fall back to the
 `WM_RUNTIME_VAULT_REDIS_URL` environment variable (whitespace-separated for

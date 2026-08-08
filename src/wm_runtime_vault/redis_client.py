@@ -17,6 +17,8 @@ RedisClientFactory = Callable[[str], Any]
 _LOGGER = logging.getLogger("wm_runtime_vault.audit")
 
 _ROLE_MASTER = "master"
+_ROLE_REPLICAS = frozenset({"replica", "slave"})
+
 
 # Short probe budget for the ROLE/INFO handshake against each candidate. The
 # bootstrap runner is a one-shot: a candidate that does not answer quickly is
@@ -81,17 +83,52 @@ async def open_vault_redis_client(
 ) -> Any:
     """Construct the single Redis client both CLIs use.
 
-    Exactly one candidate URL preserves the legacy behavior byte-for-byte: the
-    client is built and returned without any probe. Two or more candidates are
-    probed (external clients connect standalone, so the application must find the
-    master); the reporting master is selected and every other candidate client is
-    closed. Zero or multiple masters fail closed — a replica is never used.
+    A single candidate is probed defensively: a confirmed replica fails loud because
+    reads could otherwise succeed while every audit-stream write is dropped. Probe
+    failure or an unknown role preserves compatibility by warning and continuing.
+    Two or more candidates retain strict master selection: zero or multiple masters
+    fail closed, and every discarded candidate is closed.
     """
     factory = redis_client_factory or default_redis_client_factory
     urls = _coerce_candidate_urls(redis_url)
     if len(urls) == 1:
-        return factory(urls[0])
+        return await _open_single_candidate(urls[0], factory)
     return await _select_master_client(urls, factory)
+
+
+async def _open_single_candidate(url: str, factory: RedisClientFactory) -> Any:
+    client = factory(url)
+    masked = mask_redis_url(url)
+    try:
+        role = await asyncio.wait_for(
+            _probe_role(client), timeout=_probe_timeout_seconds()
+        )
+    except Exception as exc:
+        _log_probe_event(
+            "runtime_vault_redis_single_probe_failure",
+            level=logging.WARNING,
+            runtime_vault_candidate=masked,
+            runtime_vault_error_kind=_describe_error(exc),
+        )
+        return client
+    if role in _ROLE_REPLICAS:
+        _log_probe_event(
+            "runtime_vault_redis_single_replica",
+            level=logging.ERROR,
+            runtime_vault_candidate=masked,
+        )
+        await _safe_aclose(client)
+        raise RuntimeVaultRedisMasterError(
+            f"single Redis candidate is a replica, not a master: {masked}"
+        )
+    if role != _ROLE_MASTER:
+        _log_probe_event(
+            "runtime_vault_redis_single_role_unknown",
+            level=logging.WARNING,
+            runtime_vault_candidate=masked,
+            runtime_vault_role=role,
+        )
+    return client
 
 
 async def _select_master_client(urls: list[str], factory: RedisClientFactory) -> Any:

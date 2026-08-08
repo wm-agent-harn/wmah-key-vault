@@ -51,10 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--redis-url",
         action="append",
         metavar="URL",
-        help="Redis endpoint; repeat for HA 2-node candidates. A single URL "
-        "connects directly; with several, the reporting master is probed and "
-        "selected (fail-closed on zero or multiple masters; a replica is never "
-        "used). When omitted, candidates come from " + REDIS_URL_ENV + " "
+        help="Redis endpoint; repeat for HA 2-node candidates. A confirmed replica "
+        "fails before vault access; probe failure or an unknown role warns and "
+        "continues. With several candidates, exactly one reporting master is "
+        "required. When omitted, candidates come from " + REDIS_URL_ENV + " "
         "(whitespace-separated), keeping the Redis password out of process "
         "argv; an explicit flag takes precedence.",
     )
