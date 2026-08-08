@@ -141,6 +141,34 @@ def test_single_url_probe_failure_warns_and_preserves_legacy_path(caplog) -> Non
     assert "pw" not in caplog.text
 
 
+def test_single_url_probe_timeout_warns_and_preserves_client(
+    monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    class SlowProbeClient(_ProbeClient):
+        async def role(self) -> list[object]:
+            self.role_calls += 1
+            await asyncio.sleep(0.05)
+            return ["master", 0, []]
+
+    client = SlowProbeClient("master")
+    monkeypatch.setenv(redis_client.REDIS_PROBE_TIMEOUT_ENV, "0.001")
+    caplog.set_level(logging.WARNING, logger="wm_runtime_vault.audit")
+
+    async def scenario() -> None:
+        result = await open_vault_redis_client(
+            "redis://user:timeout-secret@only/0",
+            redis_client_factory=lambda _url: client,
+        )
+        assert result is client
+
+    asyncio.run(scenario())
+    assert client.role_calls == 1
+    assert client.closed is False
+    assert "runtime_vault_redis_single_probe_failure" in caplog.text
+    assert "timeout-secret" not in caplog.text
+    assert "TimeoutError" not in caplog.text
+
+
 def test_single_url_unknown_role_warns_and_continues(caplog) -> None:
     client = _ProbeClient("sentinel")
     caplog.set_level(logging.WARNING, logger="wm_runtime_vault.audit")
