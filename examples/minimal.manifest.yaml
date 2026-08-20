@@ -1,0 +1,27 @@
+# Minimal wmah-secret-run manifest — format only, no secret values.
+#
+# A manifest maps a process env var to a runtime-vault secret path. The path is
+# always three segments: env/service/secret_name. wmah-secret-run resolves every
+# binding before exec and injects the plaintext into the child environment only.
+#
+# Usage:
+#   wmah-secret-run --dev-key --redis-key-prefix wmah \
+#     --manifest examples/minimal.manifest.yaml -- <your command>
+#
+# A richer, production-annotated manifest lives at
+# wmah-infra/manifests/lag.manifest.yaml.
+
+# Shorthand form: required binding that follows the active version.
+DEMO_TOKEN: dev/wmah-demo/DEMO_TOKEN
+
+# Mapping form: `required: false` lets the binding land before the secret does.
+# An unresolvable optional binding is skipped instead of failing the bootstrap.
+DEMO_OPTIONAL_TOKEN:
+  path: dev/wmah-demo/DEMO_OPTIONAL_TOKEN
+  required: false
+
+# Mapping form with `version`: pin one exact version instead of tracking the
+# active pointer. Omit `version` (or set it to "active") to follow activation.
+DEMO_PINNED_TOKEN:
+  path: dev/wmah-demo/DEMO_TOKEN
+  version: v1
