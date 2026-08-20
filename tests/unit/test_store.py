@@ -8,6 +8,7 @@ import pytest
 from tests.integration._fake_redis import FakeRedis
 from wm_runtime_vault.models import (
     RuntimeVaultCryptoError,
+    RuntimeVaultNoActiveVersionError,
     RuntimeVaultNotFoundError,
     RuntimeVaultVersionConflictError,
 )
@@ -50,8 +51,14 @@ def test_store_round_trip_requires_activation_for_latest_reads() -> None:
         )
         assert first.is_active is False
         assert await store.get_activation(RUNTIME_SECRET_PATH) is None
-        with pytest.raises(RuntimeVaultNotFoundError, match="runtime vault secret not found"):
+        # Written but not activated is NOT "not found": the value is stored and
+        # decryptable. Saying "not found" sends the operator after a write that
+        # in fact succeeded.
+        with pytest.raises(RuntimeVaultNoActiveVersionError) as excinfo:
             await store.read_latest(RUNTIME_SECRET_PATH)
+        assert "has no active version" in str(excinfo.value)
+        assert "not found" not in str(excinfo.value)
+        assert "activate" in str(excinfo.value)
 
         activation = await store.activate_secret(RUNTIME_SECRET_PATH, "rv_20260627_v1")
         assert activation.version == "rv_20260627_v1"
@@ -423,3 +430,81 @@ def test_resolution_status_reports_decrypt_failed_and_active_version_missing() -
         assert await store.resolution_status(RUNTIME_SECRET_PATH) == "active_version_missing"
 
     asyncio.run(scenario())
+
+
+def test_read_latest_separates_absent_path_from_unactivated_path() -> None:
+    """The two failures must not share a message.
+
+    resolution_status() has always reported them as distinct reasons; this pins
+    the read path to the same distinction so `get` and `env check` agree.
+    """
+
+    async def scenario() -> None:
+        redis = FakeRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+
+        # (a) nothing was ever written -> genuinely not found
+        with pytest.raises(RuntimeVaultNotFoundError) as absent:
+            await store.read_latest(RUNTIME_SECRET_PATH)
+        assert "runtime vault secret not found" in str(absent.value)
+        assert not isinstance(absent.value, RuntimeVaultNoActiveVersionError)
+        assert await store.resolution_status(RUNTIME_SECRET_PATH) == "path_not_found"
+
+        # (b) written, never activated -> exists, but nothing is active
+        await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_20260627_v1",
+            activate=False,
+        )
+        with pytest.raises(RuntimeVaultNoActiveVersionError):
+            await store.read_latest(RUNTIME_SECRET_PATH)
+        assert await store.resolution_status(RUNTIME_SECRET_PATH) == "no_active_version"
+
+    asyncio.run(scenario())
+
+
+def test_unactivated_version_stays_readable_by_explicit_version() -> None:
+    """Regression guard: the fix changes the message, not what is reachable.
+
+    `get --version` on an unactivated version is what proves the value is there,
+    so it must keep working -- it is the evidence that "not found" was wrong.
+    """
+
+    async def scenario() -> None:
+        redis = FakeRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+
+        await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_20260627_v1",
+            activate=False,
+        )
+
+        resolved = await store.read_version(RUNTIME_SECRET_PATH, "rv_20260627_v1")
+        assert resolved.value == "postgres://user:pass@db/v1"
+        assert resolved.is_active is False
+
+
+    asyncio.run(scenario())
+
+
+def test_no_active_version_still_classifies_as_not_found_for_the_runner() -> None:
+    """The bootstrap runner must keep failing closed on an unactivated binding.
+
+    It classifies on RuntimeVaultNotFoundError, so the new error subclasses it:
+    the operator-facing wording improves without loosening the runner.
+    """
+    from wm_runtime_vault.bootstrap import _classify_resolution_error
+
+    assert issubclass(RuntimeVaultNoActiveVersionError, RuntimeVaultNotFoundError)
+    assert _classify_resolution_error(
+        RuntimeVaultNoActiveVersionError(RUNTIME_SECRET_PATH)
+    ) == "not_found"

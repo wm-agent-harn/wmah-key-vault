@@ -248,7 +248,10 @@ DATABASE_URL:
             "wm_runtime_vault.bootstrap.load_master_key",
             lambda **_kwargs: RAW_MASTER_KEY,
         )
-        with pytest.raises(RuntimeVaultRunnerError, match="runtime vault secret not found"):
+        # Still fails closed -- an unactivated binding must never boot the process.
+        # The message now names the actual cause instead of claiming the secret
+        # is missing; the runner's classification stays "not_found".
+        with pytest.raises(RuntimeVaultRunnerError, match="has no active version"):
             await prepare_runtime_vault_command(
                 redis_url="redis://example/0",
                 redis_key_prefix="lag",
