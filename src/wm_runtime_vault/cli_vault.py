@@ -23,7 +23,8 @@ def build_parser() -> argparse.ArgumentParser:
         "init",
         help=(
             "Generate a dev-only master key under ~/.wmah-key-vault/. "
-            "This key is never accepted by wmah-secret or wmah-secret-run and must not be used in production."
+            "wmah-secret and wmah-secret-run load this key only with an explicit dev opt-in "
+            "(--dev-key, or --allow-dev-key with --master-key-file); it must never be used in production."
         ),
     )
     init_parser.add_argument(

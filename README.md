@@ -3,6 +3,172 @@
 `wmah-key-vault` is shared operational infrastructure for WMAH services.
 It is not owned by `wmah-llm-auth-gateway` and it is not a LAG-adjacent runtime feature.
 
+## Quickstart (local dev)
+
+Shortest path from a fresh clone to reading a secret back. It uses the dev-only
+master key and a throwaway local Redis — none of it is a production procedure.
+
+**1. Install.** Python 3.10+ and [uv](https://docs.astral.sh/uv/) are the only
+prerequisites.
+
+```bash
+uv sync
+```
+
+**2. Generate the dev master key.** `wmah-vault init` writes 32 random bytes to
+`~/.wmah-key-vault/master.key` (mode `0600`). `wmah-secret` and `wmah-secret-run`
+load that path only when you opt in with `--dev-key`; it is never a production
+key source.
+
+```bash
+uv run wmah-vault init      # already exists? add --force to replace it
+```
+
+**3. Start a local Redis.**
+
+```bash
+docker run -d --rm --name wmah-vault-redis -p 6379:6379 redis:7-alpine
+export WM_RUNTIME_VAULT_REDIS_URL=redis://127.0.0.1:6379/0
+```
+
+Prefer the env var over `--redis-url`: a Redis URL carries its password, and CLI
+arguments are world-readable through `/proc/<pid>/cmdline` on a shared host.
+
+**4. Write a secret.** Every vault path is exactly three segments —
+`env/service/secret_name`. In `dev/wmah-demo/DEMO_TOKEN` that is `env=dev`,
+`service=wmah-demo`, `secret_name=DEMO_TOKEN`; anything with a different segment
+count is rejected before Redis is touched.
+
+```bash
+DEMO_TOKEN='hello-from-quickstart' uv run wmah-secret \
+  --dev-key --redis-key-prefix wmah \
+  write dev/wmah-demo/DEMO_TOKEN --value-env DEMO_TOKEN --version v1
+```
+
+`--value-env` and `--value-stdin` are the only ways to supply a value, so the
+secret itself never lands in argv.
+
+**5. Activate it — `write` alone is not enough.** A freshly written version is
+stored but inactive, and `get` resolves the *active* version, so `get` fails with
+exit 1 until you activate. That failure does not mean the write failed; `inspect`
+is the command that tells the two apart, because it shows the version present
+with no activation pointing at it:
+
+```bash
+uv run wmah-secret --dev-key --redis-key-prefix wmah get dev/wmah-demo/DEMO_TOKEN
+# fails, exit 1 — the version is stored, nothing points at it yet
+
+uv run wmah-secret --redis-key-prefix wmah inspect dev/wmah-demo/DEMO_TOKEN
+# "activation": null, versions: [{ "version": "v1", "is_active": false }]
+
+uv run wmah-secret --dev-key --redis-key-prefix wmah \
+  activate dev/wmah-demo/DEMO_TOKEN --version v1
+
+uv run wmah-secret --dev-key --redis-key-prefix wmah get dev/wmah-demo/DEMO_TOKEN
+# "value": "hello-from-quickstart"
+```
+
+`write --activate` does both in one step. The two-step form exists so a new
+version can be staged and cut over separately.
+
+**6. Inject it into a process.** `wmah-secret-run` resolves a manifest and execs
+your command with the secrets in its environment. It additionally requires the
+host-owned variables described under
+[Bootstrap runner prerequisites](#bootstrap-runner-prerequisites):
+
+```bash
+WM_RUNTIME_VAULT_RUNNER_PROVENANCE=batch_bootstrap \
+WM_RUNTIME_VAULT_BATCH_BOOTSTRAP_REDIS_PRINCIPAL=default \
+uv run wmah-secret-run --dev-key --redis-key-prefix wmah \
+  --manifest examples/minimal.manifest.yaml -- printenv DEMO_TOKEN
+# hello-from-quickstart
+```
+
+**7. Tear down.**
+
+```bash
+docker rm -f wmah-vault-redis
+```
+
+## Redis key prefix
+
+`--redis-key-prefix` names the Redis namespace this vault occupies: secret
+versions, activation pointers, and the audit stream are all written beneath it
+(`<prefix>:runtime_vault:…` and `<prefix>:vault:audit:stream`). There is no
+default — `wmah-secret-run` declares the flag `required`, and `wmah-secret`
+rejects every vault-touching command without it.
+
+**The canonical deployed value is `wmah`.** A reader and a writer that disagree
+on the prefix neither collide nor error; they address different namespaces, so a
+wrong prefix surfaces as an *empty vault* rather than a failure:
+
+```bash
+uv run wmah-secret --redis-key-prefix wmah        list dev/wmah-demo   # ["dev/wmah-demo/DEMO_TOKEN"]
+uv run wmah-secret --redis-key-prefix wrongprefix list dev/wmah-demo   # []   (exit 0)
+```
+
+The deployment-side pin and its rationale live in the sibling infra runbook,
+`wmah-infra/docs/operations/grafana-deploy.md` (§3 "Seed the vault secrets"),
+where `PREFIX=wmah` is pinned so a drifted shell cannot write into a namespace
+the service never reads.
+
+## Manifest format
+
+`wmah-secret-run --manifest` takes a YAML file mapping process env vars to vault
+paths. It carries no secret values. A minimal runnable example ships at
+[`examples/minimal.manifest.yaml`](examples/minimal.manifest.yaml):
+
+```yaml
+# Shorthand: required binding that follows the active version.
+DEMO_TOKEN: dev/wmah-demo/DEMO_TOKEN
+
+# Mapping form — `required: false` lets a binding land before its secret does;
+# an unresolvable optional binding is skipped instead of failing the bootstrap.
+DEMO_OPTIONAL_TOKEN:
+  path: dev/wmah-demo/DEMO_OPTIONAL_TOKEN
+  required: false
+
+# Mapping form with `version` — pin one exact version instead of following the
+# activation pointer.
+DEMO_PINNED_TOKEN:
+  path: dev/wmah-demo/DEMO_TOKEN
+  version: v1
+```
+
+Check the file's shape without touching Redis, then check that every required
+binding actually resolves in the vault:
+
+```bash
+uv run wmah-secret env validate examples/minimal.manifest.yaml
+uv run wmah-secret --dev-key --redis-key-prefix wmah \
+  env check examples/minimal.manifest.yaml --env dev
+```
+
+A production-annotated manifest with real service paths is
+`wmah-infra/manifests/lag.manifest.yaml`.
+
+## Bootstrap runner prerequisites
+
+`wmah-secret-run` refuses to load a manifest until the host has declared *who is
+bootstrapping*. Three environment variables govern that, and the host sets them
+(systemd unit in production, your shell in dev) — never the manifest:
+
+| Variable | Value | Failure when missing or wrong |
+|---|---|---|
+| `WM_RUNTIME_VAULT_RUNNER_PROVENANCE` | `gateway_bootstrap` or `batch_bootstrap` | `WM_RUNTIME_VAULT_RUNNER_PROVENANCE is required`; an unknown value gives `… must be one of: gateway_bootstrap, batch_bootstrap` |
+| `WM_RUNTIME_VAULT_GATEWAY_BOOTSTRAP_REDIS_PRINCIPAL` | expected Redis ACL user — read only when provenance is `gateway_bootstrap` | `… is required for gateway_bootstrap provenance` |
+| `WM_RUNTIME_VAULT_BATCH_BOOTSTRAP_REDIS_PRINCIPAL` | expected Redis ACL user — read only when provenance is `batch_bootstrap` | `… is required for batch_bootstrap provenance` |
+
+Exactly one principal variable is consulted, chosen by the provenance value. It
+is compared against `ACL WHOAMI` before the manifest is loaded, and a mismatch
+fails closed with `runtime vault runner principal mismatch`. On an ACL-less local
+Redis the connected user is `default`, which is why the Quickstart sets the
+principal to `default`.
+
+All three, plus `WM_RUNTIME_VAULT_REDIS_URL`, are stripped from the child
+environment before exec, so the exec'd process cannot re-read the vault's own
+Redis credentials or re-assert its bootstrap identity.
+
 ## Phase 1 boundary
 
 Phase 1 delivers two shared binaries from this project:

@@ -23,7 +23,15 @@ def build_parser() -> argparse.ArgumentParser:
         + REDIS_URL_ENV + " (whitespace-separated), keeping the Redis password "
         "out of process argv; an explicit flag takes precedence.",
     )
-    parser.add_argument("--redis-key-prefix", required=True)
+    parser.add_argument(
+        "--redis-key-prefix",
+        required=True,
+        help="Redis key namespace for this vault: secret versions, activation "
+        "pointers, and the audit stream all live under it. No default, and every "
+        "caller must supply the same value — a mismatched prefix is not an error, "
+        "it addresses a different namespace and reads back as an empty vault. "
+        "Canonical deployed value: wmah (see README, 'Redis key prefix').",
+    )
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--master-key-file")
     parser.add_argument("--master-key-fd", type=int)
