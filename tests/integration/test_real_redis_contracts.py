@@ -5,6 +5,7 @@ import os
 import shutil
 import socket
 import subprocess
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -23,6 +24,8 @@ ADMIN_USERNAME = "rv_admin"
 ADMIN_PASSWORD = "rv_admin_local_pw"
 GATEWAY_PASSWORD = "rv_gateway_local_pw"
 BATCH_PASSWORD = "rv_batch_local_pw"
+READY_TIMEOUT_SECONDS = 30.0
+READY_POLL_SECONDS = 0.25
 
 
 @pytest.fixture
@@ -98,7 +101,7 @@ def real_redis_urls(tmp_path: Path) -> Iterator[dict[str, str]]:
             "gateway": f"redis://rv_gateway:{GATEWAY_PASSWORD}@127.0.0.1:{host_port}/0",
             "batch": f"redis://rv_batch:{BATCH_PASSWORD}@127.0.0.1:{host_port}/0",
         }
-        _wait_for_port(int(host_port))
+        _wait_for_redis_ready(urls["admin"])
         yield urls
     finally:
         subprocess.run(
@@ -253,12 +256,88 @@ def test_real_redis_delete_cleans_stale_path_index_entries(
     asyncio.run(scenario())
 
 
-def _wait_for_port(host_port: int) -> None:
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", host_port), timeout=1):
+def test_the_readiness_probe_refuses_a_port_that_accepts_and_drops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The state the previous probe mistook for readiness, reproduced without docker.
+
+    docker-proxy publishes the host port before redis-server has read its aclfile, and a
+    client that connects inside that window gets the connection dropped. A listener that
+    accepts and immediately closes is that state exactly. Without this guard, reducing the
+    probe back to a TCP connect leaves every other test in this suite passing.
+    """
+    monkeypatch.setattr(f"{__name__}.READY_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(f"{__name__}.READY_POLL_SECONDS", 0.05)
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    host_port = listener.getsockname()[1]
+
+    def accept_and_drop() -> None:
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
                 return
-        except Exception:
-            time.sleep(0.25)
-    raise AssertionError("real Redis smoke container port did not become ready")
+            connection.close()
+
+    threading.Thread(target=accept_and_drop, daemon=True).start()
+    try:
+        # Assert the port really is connectable first: otherwise a bind that never came up
+        # would make the refusal below pass for the opposite reason.
+        with socket.create_connection(("127.0.0.1", host_port), timeout=1):
+            pass
+        with pytest.raises(AssertionError) as refusal:
+            _wait_for_redis_ready(
+                f"redis://{ADMIN_USERNAME}:{ADMIN_PASSWORD}@127.0.0.1:{host_port}/0"
+            )
+    finally:
+        listener.close()
+
+    message = str(refusal.value)
+    assert "authenticated PING" in message
+    # Scoped to the tail on purpose: asserting against the whole message would be satisfied
+    # by the word in the template itself, whatever the probe actually learned.
+    detail = message.split("last error: ", 1)[1]
+    assert "Error" in detail
+    assert detail.split("Error", 1)[1].strip(": ")
+
+
+def _wait_for_redis_ready(admin_url: str) -> None:
+    """Wait until an authenticated command completes a round trip, not until the port opens.
+
+    `docker run -p` publishes the host port from docker-proxy, which listens before
+    `redis-server` inside the container has read its `aclfile`. A TCP connect therefore
+    succeeds during a window in which no credential exists yet, and this fixture supplies
+    the ACL file, which makes that window as wide as the server's startup. What was
+    observed in that window is not a refusal but a dropped connection
+    (`ConnectionError: Connection closed by server.`), so connecting -- and even
+    authenticating -- is not enough evidence: a command has to come back.
+    """
+    asyncio.run(_await_redis_ready(admin_url))
+
+
+async def _await_redis_ready(admin_url: str) -> None:
+    deadline = time.monotonic() + READY_TIMEOUT_SECONDS
+    last_error: BaseException | None = None
+    while time.monotonic() < deadline:
+        # A fresh client per attempt: a pool that saw the drop must not hand the same
+        # dead connection to the test that follows.
+        client = redis.from_url(admin_url, decode_responses=True)
+        try:
+            await client.ping()
+            return
+        except Exception as exc:
+            last_error = exc
+        finally:
+            await client.aclose()
+        await asyncio.sleep(READY_POLL_SECONDS)
+    # Not !r: redis-py's RedisError.__repr__ returns "<error_type>:<ClassName>" and drops
+    # the message, so repr() of the exact failure seen here would read "network:ConnectionError"
+    # and lose "Connection closed by server." -- the one detail that names the cause.
+    raise AssertionError(
+        "real Redis smoke container did not answer an authenticated PING within "
+        f"{READY_TIMEOUT_SECONDS}s; last error: "
+        f"{type(last_error).__name__}: {last_error}"
+    )
