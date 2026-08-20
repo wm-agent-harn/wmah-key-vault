@@ -508,3 +508,36 @@ def test_no_active_version_still_classifies_as_not_found_for_the_runner() -> Non
     assert _classify_resolution_error(
         RuntimeVaultNoActiveVersionError(RUNTIME_SECRET_PATH)
     ) == "not_found"
+
+
+def test_orphaned_version_name_does_not_earn_the_activate_advice() -> None:
+    """A version name can outlive the hash it points at.
+
+    The advice "activate one with --version <v>" is only true when some version
+    still reads back. In the orphaned state both commands the message names --
+    `inspect` and `activate` -- report the path as missing, so `get` must say the
+    same rather than send the operator after a version that cannot be activated.
+    """
+
+    async def scenario() -> None:
+        redis = FakeRedis()
+        store = RuntimeVaultStore(redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_20260627_v1",
+            activate=False,
+        )
+
+        # The name survives in the versions set; the record it points at does not.
+        await redis.delete(store.version_key(RUNTIME_SECRET_PATH, "rv_20260627_v1"))
+
+        with pytest.raises(RuntimeVaultNotFoundError) as excinfo:
+            await store.read_latest(RUNTIME_SECRET_PATH)
+        assert not isinstance(excinfo.value, RuntimeVaultNoActiveVersionError)
+        assert "activate" not in str(excinfo.value)
+
+    asyncio.run(scenario())

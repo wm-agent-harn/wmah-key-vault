@@ -703,10 +703,18 @@ class RuntimeVaultStore:
             # and never activated. Same predicate resolution_status() uses, so
             # `get` and `env check` cannot disagree about the same secret.
             # Only runs on the failure path, so a normal read costs nothing.
+            # Membership in the versions set is not enough: a name can outlive the hash it
+            # points at (eviction, a partial delete), and then "activate one" would name a
+            # version that `activate` itself reports as missing. Only a version that still
+            # reads back can be activated, so only that state earns the advice.
             async with self._permission_guard("read", path=canonical_path):
-                has_versions = bool(
-                    await self._redis.smembers(self.path_versions_key(canonical_path))
-                )
+                has_versions = False
+                for candidate in await self._redis.smembers(
+                    self.path_versions_key(canonical_path)
+                ):
+                    if await self._redis.hgetall(self.version_key(canonical_path, candidate)):
+                        has_versions = True
+                        break
             if has_versions:
                 raise RuntimeVaultNoActiveVersionError(canonical_path)
             raise RuntimeVaultNotFoundError(canonical_path)
