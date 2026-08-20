@@ -49,13 +49,14 @@ DEMO_TOKEN='hello-from-quickstart' uv run wmah-secret \
 secret itself never lands in argv.
 
 **5. Activate it — `write` alone is not enough.** A freshly written version is
-stored but inactive, and `get` resolves the *active* version. Until you activate,
-`get` reports `runtime vault secret not found`, which reads like the write failed
-even though it did not:
+stored but inactive, and `get` resolves the *active* version, so `get` fails with
+exit 1 until you activate. That failure does not mean the write failed; `inspect`
+is the command that tells the two apart, because it shows the version present
+with no activation pointing at it:
 
 ```bash
 uv run wmah-secret --dev-key --redis-key-prefix wmah get dev/wmah-demo/DEMO_TOKEN
-# runtime vault secret not found: dev/wmah-demo/DEMO_TOKEN   (exit 1)
+# fails, exit 1 — the version is stored, nothing points at it yet
 
 uv run wmah-secret --redis-key-prefix wmah inspect dev/wmah-demo/DEMO_TOKEN
 # "activation": null, versions: [{ "version": "v1", "is_active": false }]
