@@ -20,6 +20,33 @@ class RuntimeVaultNotFoundError(RuntimeVaultError):
         super().__init__(f"runtime vault secret not found: {target}")
 
 
+class RuntimeVaultNoActiveVersionError(RuntimeVaultNotFoundError):
+    """The path exists and holds versions, but none of them is activated.
+
+    Subclasses NotFound on purpose: callers that fail closed on a missing secret
+    keep doing so (the bootstrap runner classifies on RuntimeVaultNotFoundError,
+    and an unactivated binding must stay a hard failure there). What changes is
+    the message, which is the part an operator reads and acts on -- "not found"
+    sends them looking for a write that never landed, when the write did land
+    and only the activation pointer is absent.
+
+    resolution_status() already reported these as two distinct reasons
+    ("path_not_found" vs "no_active_version"); this makes the read path agree.
+    """
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.version = None
+        # Skip RuntimeVaultNotFoundError.__init__ so the "not found" wording is
+        # not built at all; the attributes it would set are assigned above.
+        RuntimeVaultError.__init__(
+            self,
+            f"runtime vault secret has no active version: {path}; "
+            f"activate one with 'wmah-secret activate {path} --version <version>' "
+            f"(list versions with 'wmah-secret inspect {path}')",
+        )
+
+
 class RuntimeVaultVersionConflictError(RuntimeVaultError):
     def __init__(self, path: str, version: str) -> None:
         self.path = path

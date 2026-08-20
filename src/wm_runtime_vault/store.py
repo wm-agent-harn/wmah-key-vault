@@ -25,6 +25,7 @@ from wm_runtime_vault.models import (
     RuntimeVaultCryptoError,
     RuntimeVaultEnvelope,
     RuntimeVaultMasterKeyRequiredError,
+    RuntimeVaultNoActiveVersionError,
     RuntimeVaultNotFoundError,
     RuntimeVaultPermissionError,
     RuntimeVaultResolvedSecret,
@@ -697,6 +698,25 @@ class RuntimeVaultStore:
         canonical_path = canonical_runtime_vault_path(path)
         activation = await self.get_activation(canonical_path)
         if activation is None:
+            # A missing activation pointer has two causes that need different
+            # operator responses: the path was never written, or it was written
+            # and never activated. Same predicate resolution_status() uses, so
+            # `get` and `env check` cannot disagree about the same secret.
+            # Only runs on the failure path, so a normal read costs nothing.
+            # Membership in the versions set is not enough: a name can outlive the hash it
+            # points at (eviction, a partial delete), and then "activate one" would name a
+            # version that `activate` itself reports as missing. Only a version that still
+            # reads back can be activated, so only that state earns the advice.
+            async with self._permission_guard("read", path=canonical_path):
+                has_versions = False
+                for candidate in await self._redis.smembers(
+                    self.path_versions_key(canonical_path)
+                ):
+                    if await self._redis.hgetall(self.version_key(canonical_path, candidate)):
+                        has_versions = True
+                        break
+            if has_versions:
+                raise RuntimeVaultNoActiveVersionError(canonical_path)
             raise RuntimeVaultNotFoundError(canonical_path)
         return await self.read_version(canonical_path, activation.version)
 

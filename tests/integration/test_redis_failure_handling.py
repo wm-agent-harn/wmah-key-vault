@@ -130,7 +130,7 @@ def test_close_failure_does_not_mask_resolution_error(caplog, tmp_path: Path, mo
         manifest = tmp_path / "runtime-vault.yaml"
         manifest.write_text("DATABASE_URL:\n  path: prod/wm-lag/DATABASE_URL\n", encoding="utf-8")
         monkeypatch.setattr("wm_runtime_vault.bootstrap.load_master_key", lambda **_kwargs: RAW_MASTER_KEY)
-        with pytest.raises(RuntimeVaultRunnerError, match="runtime vault secret not found"):
+        with pytest.raises(RuntimeVaultRunnerError, match="has no active version"):
             await prepare_runtime_vault_command(
                 redis_url="redis://example/0",
                 redis_key_prefix="lag",
