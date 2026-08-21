@@ -305,9 +305,12 @@ def _fake_redis(
         yield int(listener.getsockname()[1])
     finally:
         stop.set()
+        # Closed before the join, not after the assertion: a listener left open because the
+        # assertion fired would leak the descriptor into every test that follows, and closing
+        # it is also what wakes an accept() that is between polls.
+        listener.close()
         worker.join(timeout=5)
         assert not worker.is_alive(), "the fake Redis thread outlived the test"
-        listener.close()
 
 
 def _accept_and_drop(connection: socket.socket, stop: threading.Event) -> None:
@@ -439,6 +442,13 @@ async def _await_redis_ready(admin_url: str) -> None:
             except Exception:
                 pass
         await asyncio.sleep(min(READY_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+    if last_error is None:
+        # Reachable through the module constant, which tests already rebind: a budget that
+        # leaves no room for one attempt would otherwise be reported as "NoneType: None".
+        raise AssertionError(
+            f"real Redis smoke container was never probed: READY_TIMEOUT_SECONDS is "
+            f"{READY_TIMEOUT_SECONDS}, which leaves no time for an attempt"
+        )
     # asyncio's TimeoutError carries no message, so the class alone would be the whole
     # diagnosis for the most likely failure.
     reason = str(last_error) or "no reply within the per-attempt bound"
