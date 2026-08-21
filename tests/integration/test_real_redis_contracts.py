@@ -7,7 +7,8 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,19 @@ GATEWAY_PASSWORD = "rv_gateway_local_pw"
 BATCH_PASSWORD = "rv_batch_local_pw"
 READY_TIMEOUT_SECONDS = 30.0
 READY_POLL_SECONDS = 0.25
+# Each attempt is bounded as well, and by the time that is left. Without it the deadline in
+# the failure message is not the deadline enforced: redis-py applies its own socket timeout
+# (5s, and unset entirely on versions this package still allows), so a single attempt against
+# a port that accepts and never answers can outrun the whole budget.
+READY_ATTEMPT_SECONDS = 2.0
+
+# What redis-py 8 sends first is `HELLO 3 AUTH <user> <pass>`, and it does not fall back when
+# that is refused -- so a fake that means to get past authentication has to answer it.
+HELLO_REPLY = (
+    b"%3\r\n$6\r\nserver\r\n$5\r\nredis\r\n"
+    b"$7\r\nversion\r\n$5\r\n7.4.0\r\n"
+    b"$5\r\nproto\r\n:3\r\n"
+)
 
 
 @pytest.fixture
@@ -256,52 +270,132 @@ def test_real_redis_delete_cleans_stale_path_index_entries(
     asyncio.run(scenario())
 
 
-def test_the_readiness_probe_refuses_a_port_that_accepts_and_drops(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The state the previous probe mistook for readiness, reproduced without docker.
+@contextmanager
+def _fake_redis(
+    handle: Callable[[socket.socket, threading.Event], None],
+) -> Iterator[int]:
+    """A listener on a free port, torn down deterministically.
 
-    docker-proxy publishes the host port before redis-server has read its aclfile, and a
-    client that connects inside that window gets the connection dropped. A listener that
-    accepts and immediately closes is that state exactly. Without this guard, reducing the
-    probe back to a TCP connect leaves every other test in this suite passing.
+    close() does not wake a thread already parked in accept(), so the loop polls and checks a
+    flag between polls. Left to the close alone the thread outlives the test, and the file
+    descriptor number it is still parked on is free for something else to be handed.
     """
-    monkeypatch.setattr(f"{__name__}.READY_TIMEOUT_SECONDS", 1.0)
-    monkeypatch.setattr(f"{__name__}.READY_POLL_SECONDS", 0.05)
-
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(8)
-    host_port = listener.getsockname()[1]
+    listener.settimeout(0.1)
+    stop = threading.Event()
 
-    def accept_and_drop() -> None:
-        while True:
+    def serve() -> None:
+        while not stop.is_set():
             try:
                 connection, _ = listener.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 return
-            connection.close()
+            try:
+                handle(connection, stop)
+            finally:
+                connection.close()
 
-    threading.Thread(target=accept_and_drop, daemon=True).start()
+    worker = threading.Thread(target=serve, daemon=True)
+    worker.start()
     try:
-        # Assert the port really is connectable first: otherwise a bind that never came up
-        # would make the refusal below pass for the opposite reason.
-        with socket.create_connection(("127.0.0.1", host_port), timeout=1):
-            pass
-        with pytest.raises(AssertionError) as refusal:
-            _wait_for_redis_ready(
-                f"redis://{ADMIN_USERNAME}:{ADMIN_PASSWORD}@127.0.0.1:{host_port}/0"
-            )
+        yield int(listener.getsockname()[1])
     finally:
+        stop.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "the fake Redis thread outlived the test"
         listener.close()
 
+
+def _accept_and_drop(connection: socket.socket, stop: threading.Event) -> None:
+    """docker-proxy's window: the port answers and the connection then goes away."""
+
+
+def _finish_the_handshake_then_go_quiet(
+    connection: socket.socket, stop: threading.Event
+) -> None:
+    """Connected and authenticated -- and no command ever comes back.
+
+    This is the half of the claim a dropped connection cannot test: authenticating is not
+    evidence of readiness either. The connection is held open rather than closed, because
+    closing it would answer the probe -- with an error, but an answer. Polling with a short
+    timeout keeps that hold from outliving the test.
+    """
+    connection.settimeout(0.2)
+    while not stop.is_set():
+        try:
+            request = connection.recv(4096)
+        except TimeoutError:
+            continue
+        except OSError:
+            return
+        if not request:
+            return
+        if b"HELLO" in request:
+            connection.sendall(HELLO_REPLY)
+        elif b"PING" not in request:
+            connection.sendall(b"+OK\r\n")
+
+
+def _refusal_from(monkeypatch: pytest.MonkeyPatch, host_port: int) -> str:
+    monkeypatch.setattr(f"{__name__}.READY_TIMEOUT_SECONDS", 1.5)
+    monkeypatch.setattr(f"{__name__}.READY_ATTEMPT_SECONDS", 0.5)
+    monkeypatch.setattr(f"{__name__}.READY_POLL_SECONDS", 0.05)
+    # Asserted first so a listener that never came up cannot make the refusal below pass for
+    # the opposite reason.
+    with socket.create_connection(("127.0.0.1", host_port), timeout=1):
+        pass
+    started = time.monotonic()
+    with pytest.raises(AssertionError) as refusal:
+        _wait_for_redis_ready(
+            f"redis://{ADMIN_USERNAME}:{ADMIN_PASSWORD}@127.0.0.1:{host_port}/0"
+        )
+    elapsed = time.monotonic() - started
+    # The deadline reported has to be the deadline enforced. Bounding only the loop leaves
+    # each attempt on redis-py's own socket timeout -- 5s, a constant rather than a load
+    # effect -- so a server that holds the connection open and answers nothing overruns this
+    # budget by more than twice over. The margin is wide enough that a slow host cannot
+    # produce it and narrow enough that an unbounded attempt cannot hide in it.
+    assert elapsed < READY_TIMEOUT_SECONDS + 2.0, (
+        f"the refusal took {elapsed:.1f}s while reporting a {READY_TIMEOUT_SECONDS}s "
+        "deadline; each attempt has to be bounded, not only the loop"
+    )
     message = str(refusal.value)
     assert "authenticated PING" in message
     # Scoped to the tail on purpose: asserting against the whole message would be satisfied
     # by the word in the template itself, whatever the probe actually learned.
     detail = message.split("last error: ", 1)[1]
-    assert "Error" in detail
-    assert detail.split("Error", 1)[1].strip(": ")
+    assert detail.split(":", 1)[1].strip(), "the deadline message names no cause"
+    return message
+
+
+def test_the_readiness_probe_refuses_a_port_that_accepts_and_drops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The state the previous probe mistook for readiness, reproduced without docker.
+
+    Without this guard, reducing the probe back to a TCP connect leaves every other test in
+    this file passing.
+    """
+    with _fake_redis(_accept_and_drop) as host_port:
+        _refusal_from(monkeypatch, host_port)
+
+
+def test_the_readiness_probe_refuses_a_server_that_authenticates_but_never_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other half, which a dropped connection cannot distinguish.
+
+    An accept-and-drop listener kills the handshake, so it refuses a probe that merely
+    connects *and* one that authenticates -- it cannot tell the two apart. This server
+    completes `HELLO ... AUTH` and then answers nothing, so a probe that stops at a
+    successful connection setup would call it ready.
+    """
+    with _fake_redis(_finish_the_handshake_then_go_quiet) as host_port:
+        _refusal_from(monkeypatch, host_port)
 
 
 def _wait_for_redis_ready(admin_url: str) -> None:
@@ -321,23 +415,37 @@ def _wait_for_redis_ready(admin_url: str) -> None:
 async def _await_redis_ready(admin_url: str) -> None:
     deadline = time.monotonic() + READY_TIMEOUT_SECONDS
     last_error: BaseException | None = None
-    while time.monotonic() < deadline:
-        # A fresh client per attempt: a pool that saw the drop must not hand the same
-        # dead connection to the test that follows.
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        # A fresh client per attempt: a pool that saw the drop must not hand the same dead
+        # connection to the test that follows.
         client = redis.from_url(admin_url, decode_responses=True)
         try:
-            await client.ping()
+            await asyncio.wait_for(
+                client.ping(), timeout=min(READY_ATTEMPT_SECONDS, remaining)
+            )
             return
         except Exception as exc:
             last_error = exc
         finally:
-            await client.aclose()
-        await asyncio.sleep(READY_POLL_SECONDS)
-    # Not !r: redis-py's RedisError.__repr__ returns "<error_type>:<ClassName>" and drops
-    # the message, so repr() of the exact failure seen here would read "network:ConnectionError"
+            # Closing a client that is being discarded must not become the failure. A slow
+            # FIN raises redis-py's own TimeoutError out of aclose(), which would escape a
+            # successful attempt and destroy the diagnostic on a failing one --
+            # `redis_client._safe_aclose` swallows it in production for the same reason.
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+        await asyncio.sleep(min(READY_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+    # asyncio's TimeoutError carries no message, so the class alone would be the whole
+    # diagnosis for the most likely failure.
+    reason = str(last_error) or "no reply within the per-attempt bound"
+    # Not !r: redis-py's RedisError.__repr__ returns "<error_type>:<ClassName>" and drops the
+    # message, so repr() of the exact failure seen here would read "network:ConnectionError"
     # and lose "Connection closed by server." -- the one detail that names the cause.
     raise AssertionError(
         "real Redis smoke container did not answer an authenticated PING within "
-        f"{READY_TIMEOUT_SECONDS}s; last error: "
-        f"{type(last_error).__name__}: {last_error}"
+        f"{READY_TIMEOUT_SECONDS}s; last error: {type(last_error).__name__}: {reason}"
     )
