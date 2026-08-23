@@ -385,6 +385,8 @@ DATABASE_URL: prod/wm-lag/DATABASE_URL
 LOG_LEVEL:
   secret: false
   default: info
+PREFECT_API_KEY:
+  remove: true
 """.strip(),
         encoding="utf-8",
     )
@@ -401,6 +403,7 @@ LOG_LEVEL:
             "secret": True,
             "required": True,
             "version": None,
+            "remove": False,
         },
         {
             "env_var": "LOG_LEVEL",
@@ -408,6 +411,17 @@ LOG_LEVEL:
             "secret": False,
             "required": True,
             "version": None,
+            "remove": False,
+        },
+        # A removal is visible in the static listing: secret=False alone would
+        # make it indistinguishable from the fixed-default binding above.
+        {
+            "env_var": "PREFECT_API_KEY",
+            "path": None,
+            "secret": False,
+            "required": False,
+            "version": None,
+            "remove": True,
         },
     ]
 
@@ -942,3 +956,68 @@ def test_missing_redis_url_flag_and_env_keeps_existing_error(fake_redis: FakeRed
         )
 
     assert "--redis-url and --redis-key-prefix are required" in str(excinfo.value)
+
+
+def test_env_check_counts_removals_apart_from_non_secret_bindings(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Removal bindings carry secret=False; the counters must not merge them.
+
+    "we inject a fixed value" and "we take the variable away" are different
+    operational facts, so collapsing both into checked_non_secret would hide
+    every removal an operator declared.
+    """
+    manifest = RuntimeVaultManifest(
+        bindings=[
+            RuntimeVaultManifestBinding(
+                env_var="LOG_LEVEL",
+                path=None,
+                required=True,
+                version=None,
+                secret=False,
+                default="info",
+            ),
+            RuntimeVaultManifestBinding(
+                env_var="PREFECT_API_KEY",
+                path=None,
+                required=False,
+                version=None,
+                secret=False,
+                default=None,
+                remove=True,
+            ),
+            RuntimeVaultManifestBinding(
+                env_var="PREFECT_API_AUTH_STRING",
+                path=None,
+                required=False,
+                version=None,
+                secret=False,
+                default=None,
+                remove=True,
+            ),
+        ]
+    )
+    monkeypatch.setattr(cli_admin, "load_runtime_vault_manifest", lambda _path, **_kwargs: manifest)
+
+    exit_code = cli_admin.main(
+        [
+            "--redis-url",
+            "redis://example/0",
+            "--redis-key-prefix",
+            "lag",
+            "--master-key-fd",
+            "3",
+            "env",
+            "check",
+            "unused-by-monkeypatch.yaml",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["checked_removed"] == 2
+    assert payload["checked_non_secret"] == 1
+    assert payload["checked_secret"] == 0
+    assert payload["skipped_optional"] == 0
+    assert payload["failures"] == []

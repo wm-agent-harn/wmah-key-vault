@@ -123,14 +123,27 @@ async def prepare_runtime_vault_command(
         child_env = _child_env(runner_env)
         resolved: list[RuntimeVaultResolvedSecret] = []
         injected_env_vars: list[str] = []
+        removed_env_vars: list[str] = []
         for binding in manifest.bindings:
+            if binding.remove:
+                # Idempotent by contract: declaring a var the parent never set is
+                # not an error. Tracked separately from injected_env_vars so the
+                # audit event distinguishes "we set this" from "we took this away".
+                child_env.pop(binding.env_var, None)
+                removed_env_vars.append(binding.env_var)
+                continue
             if not binding.secret:
                 if binding.default is None:
                     if binding.required:
                         raise RuntimeVaultRunnerError(
                             f"manifest binding for {binding.env_var} requires a default when secret is false"
                         )
+                    # No manifest can produce this shape (remove: true is caught
+                    # above; secret: false without a default is rejected at parse
+                    # time), but a programmatically built binding can — record it
+                    # so removals are audited uniformly however they were built.
                     child_env.pop(binding.env_var, None)
+                    removed_env_vars.append(binding.env_var)
                     continue
                 child_env[binding.env_var] = binding.default
                 injected_env_vars.append(binding.env_var)
@@ -178,6 +191,7 @@ async def prepare_runtime_vault_command(
             runtime_vault_command=argv[0],
             runtime_vault_secret_count=len(resolved),
             runtime_vault_env_vars=tuple(injected_env_vars),
+            runtime_vault_removed_env_vars=tuple(removed_env_vars),
             runtime_vault_runner_principal=actual_principal,
             runtime_vault_runner_provenance=runner_identity.provenance,
         )

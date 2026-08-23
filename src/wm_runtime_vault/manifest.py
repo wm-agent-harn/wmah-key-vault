@@ -44,6 +44,7 @@ class RuntimeVaultManifestBinding:
     secret: bool = True
     default: str | None = None
     vault_path_template: str | None = None
+    remove: bool = False
 
     @property
     def uses_active(self) -> bool:
@@ -127,6 +128,8 @@ def _parse_binding(
         raise RuntimeVaultRunnerError(f"manifest binding for {normalized_env_var} must be a string or mapping")
     description = _optional_string_field(normalized_env_var, raw_binding, "description")
     owner = _optional_string_field(normalized_env_var, raw_binding, "owner")
+    if _parse_optional_bool(normalized_env_var, raw_binding, "remove"):
+        return _parse_removal_binding(normalized_env_var, raw_binding, description=description, owner=owner)
     default = _optional_string_field(normalized_env_var, raw_binding, "default")
     raw_secret = raw_binding.get("secret")
     secret = True if raw_secret is None else _parse_bool(raw_secret, field_name=f"{normalized_env_var}.secret")
@@ -199,6 +202,48 @@ def _parse_binding(
     )
 
 
+# Every field that describes *where a value comes from* or *whether it must be
+# there*. A removal binding supplies no value and is idempotent, so each of these
+# would be silently ignored — reject them instead of letting a manifest state an
+# expectation the runner will not honor.
+_REMOVAL_CONFLICTING_FIELDS = (
+    "path",
+    "runtime_vault_path",
+    "vault_path_template",
+    "version",
+    "selector",
+    "default",
+    "secret",
+    "required",
+    "optional",
+)
+
+
+def _parse_removal_binding(
+    env_var: str,
+    raw_binding: dict[str, Any],
+    *,
+    description: str | None,
+    owner: str | None,
+) -> RuntimeVaultManifestBinding:
+    conflicting = [field for field in _REMOVAL_CONFLICTING_FIELDS if raw_binding.get(field) is not None]
+    if conflicting:
+        raise RuntimeVaultRunnerError(
+            f"manifest binding for {env_var} must not set {', '.join(conflicting)} when remove is true"
+        )
+    return RuntimeVaultManifestBinding(
+        env_var=env_var,
+        path=None,
+        required=False,
+        version=None,
+        description=description,
+        owner=owner,
+        secret=False,
+        default=None,
+        remove=True,
+    )
+
+
 def _resolve_path_template(
     env_var: str,
     template: str,
@@ -259,6 +304,14 @@ def _resolve_required_flag(env_var: str, raw_binding: dict[str, Any]) -> bool:
     if optional_value is not None:
         return not _parse_bool(optional_value, field_name=f"{env_var}.optional")
     return True
+
+
+
+def _parse_optional_bool(env_var: str, raw_binding: dict[str, Any], field: str) -> bool:
+    value = raw_binding.get(field)
+    if value is None:
+        return False
+    return _parse_bool(value, field_name=f"{env_var}.{field}")
 
 
 

@@ -381,3 +381,155 @@ DATABASE_URL:
     assert parsed["DATABASE_URL"]["required"] == 1
     assert isinstance(parsed["DATABASE_URL"]["required"], int)
     assert parsed["DATABASE_URL"]["path"] == "prod/wm-lag/DATABASE_URL"
+
+
+def test_load_runtime_vault_manifest_parses_removal_binding(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+PREFECT_API_KEY:
+  remove: true
+  description: control-plane credential must not reach the job child
+  owner: platform
+""".strip(),
+        encoding="utf-8",
+    )
+
+    manifest = load_runtime_vault_manifest(str(manifest_path))
+    binding = manifest.bindings[0]
+    assert binding.remove is True
+    assert binding.env_var == "PREFECT_API_KEY"
+    assert binding.description == "control-plane credential must not reach the job child"
+    assert binding.owner == "platform"
+    # A removal supplies no value and is idempotent, so it must not look like
+    # either an injection or a requirement to any consumer of the binding.
+    assert binding.secret is False
+    assert binding.default is None
+    assert binding.path is None
+    assert binding.version is None
+    assert binding.required is False
+
+
+def test_load_runtime_vault_manifest_defaults_remove_to_false(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL: prod/wm-lag/DATABASE_URL
+LOG_LEVEL:
+  secret: false
+  default: info
+PINNED:
+  path: prod/wm-lag/DATABASE_URL
+  version: rv_20260701_v1
+""".strip(),
+        encoding="utf-8",
+    )
+
+    manifest = load_runtime_vault_manifest(str(manifest_path))
+    assert [binding.remove for binding in manifest.bindings] == [False, False, False]
+
+
+def test_load_runtime_vault_manifest_honors_explicit_remove_false(tmp_path: Path) -> None:
+    """`remove: false` is inert — the binding is parsed by its remaining fields."""
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+DATABASE_URL:
+  remove: false
+  path: prod/wm-lag/DATABASE_URL
+""".strip(),
+        encoding="utf-8",
+    )
+
+    binding = load_runtime_vault_manifest(str(manifest_path)).bindings[0]
+    assert binding.remove is False
+    assert binding.path == "prod/wm-lag/DATABASE_URL"
+    assert binding.secret is True
+    assert binding.required is True
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("path", "prod/wm-lag/DATABASE_URL"),
+        ("runtime_vault_path", "prod/wm-lag/DATABASE_URL"),
+        ("vault_path_template", '"{env}/wm-lag/DATABASE_URL"'),
+        ("version", "rv_20260701_v1"),
+        ("selector", "rv_20260701_v1"),
+        ("default", "info"),
+        ("secret", "false"),
+        ("required", "true"),
+        ("optional", "true"),
+    ],
+)
+def test_load_runtime_vault_manifest_rejects_remove_with_conflicting_field(
+    tmp_path: Path, field: str, value: str
+) -> None:
+    """Every field that would be silently ignored under `remove: true` is rejected.
+
+    Parametrized rather than looped so a failure names the one field that
+    regressed instead of stopping at the first.
+    """
+    manifest_path = tmp_path / f"runtime-vault-{field}.yaml"
+    manifest_path.write_text(
+        f"""
+PREFECT_API_KEY:
+  remove: true
+  {field}: {value}
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeVaultRunnerError) as excinfo:
+        load_runtime_vault_manifest(str(manifest_path))
+    message = str(excinfo.value)
+    assert "when remove is true" in message
+    assert field in message
+
+
+def test_load_runtime_vault_manifest_reports_every_conflicting_field_with_remove(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+PREFECT_API_KEY:
+  remove: true
+  path: prod/wm-lag/DATABASE_URL
+  required: true
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeVaultRunnerError) as excinfo:
+        load_runtime_vault_manifest(str(manifest_path))
+    message = str(excinfo.value)
+    assert "path" in message
+    assert "required" in message
+
+
+def test_load_runtime_vault_manifest_rejects_non_boolean_remove(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+PREFECT_API_KEY:
+  remove: maybe
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeVaultRunnerError, match="PREFECT_API_KEY.remove must be boolean"):
+        load_runtime_vault_manifest(str(manifest_path))
+
+
+def test_load_runtime_vault_manifest_rejects_removal_of_protected_env_var(tmp_path: Path) -> None:
+    """The forbidden-target guard runs before `remove` is even read."""
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text(
+        """
+PATH:
+  remove: true
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeVaultRunnerError, match="bootstrap-protected env var"):
+        load_runtime_vault_manifest(str(manifest_path))
