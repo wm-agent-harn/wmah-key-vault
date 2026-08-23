@@ -285,15 +285,17 @@ async def _run_env_check(store: RuntimeVaultStore, args: argparse.Namespace) -> 
     manifest = load_runtime_vault_manifest(args.manifest_path, env=expected_env)
     checked_secret = 0
     checked_non_secret = 0
-    checked_removed = 0
+    declared_removed = 0
     skipped_optional = 0
     failures: list[dict[str, Any]] = []
     for binding in manifest.bindings:
         # Removal bindings carry secret=False, so they must be counted before the
         # non-secret branch or "we inject a fixed value" and "we take the var away"
-        # collapse into one number.
+        # collapse into one number. Named `declared_` rather than `checked_` because
+        # nothing is probed here: unlike a secret binding there is no vault state to
+        # resolve, so this is a count of manifest lines.
         if binding.remove:
-            checked_removed += 1
+            declared_removed += 1
             continue
         if not binding.secret:
             checked_non_secret += 1
@@ -323,7 +325,7 @@ async def _run_env_check(store: RuntimeVaultStore, args: argparse.Namespace) -> 
         "ok": not failures,
         "checked_secret": checked_secret,
         "checked_non_secret": checked_non_secret,
-        "checked_removed": checked_removed,
+        "declared_removed": declared_removed,
         "skipped_optional": skipped_optional,
         "failures": failures,
     }

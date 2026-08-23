@@ -1016,7 +1016,7 @@ def test_env_check_counts_removals_apart_from_non_secret_bindings(
     assert exit_code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
-    assert payload["checked_removed"] == 2
+    assert payload["declared_removed"] == 2
     assert payload["checked_non_secret"] == 1
     assert payload["checked_secret"] == 0
     assert payload["skipped_optional"] == 0

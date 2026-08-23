@@ -602,6 +602,9 @@ PREFECT_API_AUTH_STRING:
   remove: true
 NEVER_SET_IN_PARENT:
   remove: true
+OPTIONAL_MISSING_SECRET:
+  path: prod/wm-lag/DOES_NOT_EXIST
+  optional: true
 """.strip(),
             encoding="utf-8",
         )
@@ -624,6 +627,7 @@ NEVER_SET_IN_PARENT:
                     "BASELINE": "kept",
                     "PREFECT_API_KEY": "pnu_control_plane_token",
                     "PREFECT_API_AUTH_STRING": "admin:control-plane-password",
+                    "OPTIONAL_MISSING_SECRET": "stale-inherited-value",
                     master_key_module.INHERITED_FDS_ENV: "3",
                 }
             ),
@@ -634,14 +638,18 @@ NEVER_SET_IN_PARENT:
         assert "PREFECT_API_AUTH_STRING" not in prepared.env
         # Idempotent: a removal target the parent never set is not an error.
         assert "NEVER_SET_IN_PARENT" not in prepared.env
+        # An optional secret that does not resolve also takes the inherited value away.
+        assert "OPTIONAL_MISSING_SECRET" not in prepared.env
         # Coexistence: injection and fixed default are untouched by the removals.
         assert prepared.env["DATABASE_URL"] == "postgres://user:pass@db/v1"
         assert prepared.env["LOG_LEVEL"] == "info"
         assert prepared.env["BASELINE"] == "kept"
-        # The removed values must not survive anywhere in the prepared command.
-        prepared_repr = repr(prepared)
-        assert "pnu_control_plane_token" not in prepared_repr
-        assert "admin:control-plane-password" not in prepared_repr
+        # The removed values must not survive under any other key. Asserting on
+        # repr(prepared) would prove nothing here: RuntimeVaultPreparedCommand
+        # declares env and resolved with field(repr=False), so those strings could
+        # never appear in it whatever the removal did.
+        assert "pnu_control_plane_token" not in prepared.env.values()
+        assert "admin:control-plane-password" not in prepared.env.values()
 
         # The real child process is the contract's subject: assert on the env it
         # actually receives after execve, not only on the prepared mapping.
@@ -660,13 +668,21 @@ NEVER_SET_IN_PARENT:
     inject_record = next(
         record for record in caplog.records if record.msg == "runtime_vault_runner_inject_success"
     )
-    # Injection and removal must be distinguishable in the audit trail.
+    # Injection and removal must be distinguishable in the audit trail, and the
+    # removal list must report the EFFECT, not the manifest's intent: a variable the
+    # runner never held was not taken away from anyone. Recording it anyway would make
+    # a misspelled removal target read as a credential successfully withheld.
+    # OPTIONAL_MISSING_SECRET is here because the audit field means "what disappeared
+    # from the child", not "what a remove: true binding named". A field that listed only
+    # the latter would report a child env cleaner than the one actually handed over.
     assert inject_record.runtime_vault_removed_env_vars == (
         "PREFECT_API_KEY",
         "PREFECT_API_AUTH_STRING",
-        "NEVER_SET_IN_PARENT",
+        "OPTIONAL_MISSING_SECRET",
     )
+    assert "NEVER_SET_IN_PARENT" not in inject_record.runtime_vault_removed_env_vars
     assert inject_record.runtime_vault_env_vars == ("DATABASE_URL", "LOG_LEVEL")
     assert inject_record.runtime_vault_secret_count == 1
+    assert "stale-inherited-value" not in caplog.text
     assert "pnu_control_plane_token" not in caplog.text
     assert "admin:control-plane-password" not in caplog.text

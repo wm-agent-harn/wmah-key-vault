@@ -45,6 +45,12 @@ RUNNER_CONTROL_ENV_VARS = frozenset(
 )
 
 
+# Sentinel for "the key was not in the child env", so a removal can tell "took it
+# away" from "there was nothing to take". None would be ambiguous — an env value is
+# always a str, but a default of None reads as a legitimate miss either way.
+_ABSENT = object()
+
+
 @dataclass(frozen=True)
 class RuntimeVaultPreparedCommand:
     argv: list[str]
@@ -124,26 +130,32 @@ async def prepare_runtime_vault_command(
         resolved: list[RuntimeVaultResolvedSecret] = []
         injected_env_vars: list[str] = []
         removed_env_vars: list[str] = []
+        def drop_from_child(env_var: str) -> None:
+            """Remove an inherited variable and record what was actually taken away.
+
+            Recording the pop's outcome rather than the intent matters: a removal
+            aimed at a misspelled name must not appear in the audit trail as a
+            removal that happened, or a typo reads as a credential successfully
+            withheld while the real one is still in the child.
+            """
+            if child_env.pop(env_var, _ABSENT) is not _ABSENT:
+                removed_env_vars.append(env_var)
+
         for binding in manifest.bindings:
-            if binding.remove:
-                # Idempotent by contract: declaring a var the parent never set is
-                # not an error. Tracked separately from injected_env_vars so the
-                # audit event distinguishes "we set this" from "we took this away".
-                child_env.pop(binding.env_var, None)
-                removed_env_vars.append(binding.env_var)
-                continue
             if not binding.secret:
                 if binding.default is None:
+                    # `remove: true` parses to exactly this shape (secret=False,
+                    # default=None, required=False), so one branch serves both it and
+                    # a programmatically built binding of the same shape. Keeping a
+                    # second branch for the manifest keyword would be two ways to
+                    # express one concept, free to drift apart.
                     if binding.required:
                         raise RuntimeVaultRunnerError(
                             f"manifest binding for {binding.env_var} requires a default when secret is false"
                         )
-                    # No manifest can produce this shape (remove: true is caught
-                    # above; secret: false without a default is rejected at parse
-                    # time), but a programmatically built binding can — record it
-                    # so removals are audited uniformly however they were built.
-                    child_env.pop(binding.env_var, None)
-                    removed_env_vars.append(binding.env_var)
+                    # Idempotent by contract: declaring a variable the runner never
+                    # held is not an error — it simply removes nothing, and says so.
+                    drop_from_child(binding.env_var)
                     continue
                 child_env[binding.env_var] = binding.default
                 injected_env_vars.append(binding.env_var)
@@ -180,7 +192,11 @@ async def prepare_runtime_vault_command(
                             runtime_vault_runner_provenance=runner_identity.provenance,
                         )
                         continue
-                child_env.pop(binding.env_var, None)
+                # An optional secret that did not resolve also takes the inherited
+                # value away, so it belongs in the same audit list — otherwise
+                # runtime_vault_removed_env_vars is not the set of variables that
+                # disappeared, only the subset a manifest asked for by name.
+                drop_from_child(binding.env_var)
                 continue
             child_env[binding.env_var] = secret.value
             resolved.append(secret)

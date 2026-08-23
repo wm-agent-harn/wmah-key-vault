@@ -202,21 +202,13 @@ def _parse_binding(
     )
 
 
-# Every field that describes *where a value comes from* or *whether it must be
-# there*. A removal binding supplies no value and is idempotent, so each of these
-# would be silently ignored — reject them instead of letting a manifest state an
-# expectation the runner will not honor.
-_REMOVAL_CONFLICTING_FIELDS = (
-    "path",
-    "runtime_vault_path",
-    "vault_path_template",
-    "version",
-    "selector",
-    "default",
-    "secret",
-    "required",
-    "optional",
-)
+# A removal supplies no value and is idempotent, so every field describing *where a
+# value comes from* or *whether it must be there* is meaningless alongside it. This is
+# an allowlist rather than a list of the conflicting names on purpose: `_parse_binding`
+# ignores keys it does not recognize, so a denylist would silently accept both a typo
+# and any field a later release adds — failing open in exactly the case the rule exists
+# to catch. Only documentation fields ride along.
+_REMOVAL_ALLOWED_FIELDS = frozenset({"remove", "description", "owner"})
 
 
 def _parse_removal_binding(
@@ -226,10 +218,12 @@ def _parse_removal_binding(
     description: str | None,
     owner: str | None,
 ) -> RuntimeVaultManifestBinding:
-    conflicting = [field for field in _REMOVAL_CONFLICTING_FIELDS if raw_binding.get(field) is not None]
-    if conflicting:
+    # Membership, not `is not None`: an explicitly-null field (`default: null`) is
+    # still a field the author wrote expecting it to mean something.
+    unexpected = sorted(key for key in raw_binding if key not in _REMOVAL_ALLOWED_FIELDS)
+    if unexpected:
         raise RuntimeVaultRunnerError(
-            f"manifest binding for {env_var} must not set {', '.join(conflicting)} when remove is true"
+            f"manifest binding for {env_var} must not set {', '.join(unexpected)} when remove is true"
         )
     return RuntimeVaultManifestBinding(
         env_var=env_var,
