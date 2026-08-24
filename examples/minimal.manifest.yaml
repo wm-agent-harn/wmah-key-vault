@@ -25,3 +25,12 @@ DEMO_OPTIONAL_TOKEN:
 DEMO_PINNED_TOKEN:
   path: dev/wmah-demo/DEMO_TOKEN
   version: v1
+
+# Removal form: the child inherits the runner's environment, so a variable the
+# runner holds reaches the child unless a binding takes it away. `remove: true`
+# deletes it — the key is absent from the child, not set to an empty string.
+# Removing a variable the runner never had is a no-op, not an error. It takes no
+# other field (no path/default/secret/required); `description` documents why.
+DEMO_INHERITED_TOKEN:
+  remove: true
+  description: inherited by the runner, deliberately withheld from the child

@@ -44,6 +44,7 @@ class RuntimeVaultManifestBinding:
     secret: bool = True
     default: str | None = None
     vault_path_template: str | None = None
+    remove: bool = False
 
     @property
     def uses_active(self) -> bool:
@@ -127,6 +128,8 @@ def _parse_binding(
         raise RuntimeVaultRunnerError(f"manifest binding for {normalized_env_var} must be a string or mapping")
     description = _optional_string_field(normalized_env_var, raw_binding, "description")
     owner = _optional_string_field(normalized_env_var, raw_binding, "owner")
+    if _parse_optional_bool(normalized_env_var, raw_binding, "remove"):
+        return _parse_removal_binding(normalized_env_var, raw_binding, description=description, owner=owner)
     default = _optional_string_field(normalized_env_var, raw_binding, "default")
     raw_secret = raw_binding.get("secret")
     secret = True if raw_secret is None else _parse_bool(raw_secret, field_name=f"{normalized_env_var}.secret")
@@ -199,6 +202,42 @@ def _parse_binding(
     )
 
 
+# A removal supplies no value and is idempotent, so every field describing *where a
+# value comes from* or *whether it must be there* is meaningless alongside it. This is
+# an allowlist rather than a list of the conflicting names on purpose: `_parse_binding`
+# ignores keys it does not recognize, so a denylist would silently accept both a typo
+# and any field a later release adds — failing open in exactly the case the rule exists
+# to catch. Only documentation fields ride along.
+_REMOVAL_ALLOWED_FIELDS = frozenset({"remove", "description", "owner"})
+
+
+def _parse_removal_binding(
+    env_var: str,
+    raw_binding: dict[str, Any],
+    *,
+    description: str | None,
+    owner: str | None,
+) -> RuntimeVaultManifestBinding:
+    # Membership, not `is not None`: an explicitly-null field (`default: null`) is
+    # still a field the author wrote expecting it to mean something.
+    unexpected = sorted(key for key in raw_binding if key not in _REMOVAL_ALLOWED_FIELDS)
+    if unexpected:
+        raise RuntimeVaultRunnerError(
+            f"manifest binding for {env_var} must not set {', '.join(unexpected)} when remove is true"
+        )
+    return RuntimeVaultManifestBinding(
+        env_var=env_var,
+        path=None,
+        required=False,
+        version=None,
+        description=description,
+        owner=owner,
+        secret=False,
+        default=None,
+        remove=True,
+    )
+
+
 def _resolve_path_template(
     env_var: str,
     template: str,
@@ -259,6 +298,14 @@ def _resolve_required_flag(env_var: str, raw_binding: dict[str, Any]) -> bool:
     if optional_value is not None:
         return not _parse_bool(optional_value, field_name=f"{env_var}.optional")
     return True
+
+
+
+def _parse_optional_bool(env_var: str, raw_binding: dict[str, Any], field: str) -> bool:
+    value = raw_binding.get(field)
+    if value is None:
+        return False
+    return _parse_bool(value, field_name=f"{env_var}.{field}")
 
 
 

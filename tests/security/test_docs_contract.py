@@ -100,3 +100,8 @@ def test_redis_key_prefix_and_manifest_format_are_documented_here() -> None:
     assert bindings["DEMO_TOKEN"].version is None
     assert bindings["DEMO_OPTIONAL_TOKEN"].required is False
     assert bindings["DEMO_PINNED_TOKEN"].version == "v1"
+    # The removal example is pinned like the other three: it is the only executable
+    # documentation of the syntax, so a rename that left the README prose intact would
+    # otherwise ship a manifest teaching a keyword the loader no longer accepts.
+    assert bindings["DEMO_INHERITED_TOKEN"].remove is True
+    assert bindings["DEMO_INHERITED_TOKEN"].path is None

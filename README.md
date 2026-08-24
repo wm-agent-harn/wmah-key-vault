@@ -133,7 +133,58 @@ DEMO_OPTIONAL_TOKEN:
 DEMO_PINNED_TOKEN:
   path: dev/wmah-demo/DEMO_TOKEN
   version: v1
+
+# Removal form — take an inherited variable away from the child. The key is
+# absent from the child environment, not set to an empty string.
+DEMO_INHERITED_TOKEN:
+  remove: true
 ```
+
+### What the child inherits
+
+The child environment starts as a **copy of the runner's own environment**, minus
+the runner's control variables (`WM_RUNTIME_VAULT_RUNNER_PROVENANCE`, the two
+bootstrap-principal variables, `WM_RUNTIME_VAULT_INHERITED_FDS`, and the vault's
+own `WM_RUNTIME_VAULT_REDIS_URL`, which carries a password). Everything else the
+runner was started with is passed through. Manifest bindings then apply on top:
+
+| Binding | Effect on the child |
+|---|---|
+| `NAME: env/service/secret` or `path:` | injects the resolved vault plaintext |
+| `secret: false` + `default:` | injects a fixed non-secret value |
+| `remove: true` | deletes the inherited variable — the key is absent |
+
+`remove: true` takes no other field: `path`, `runtime_vault_path`,
+`vault_path_template`, `version`, `selector`, `default`, `secret`, `required`,
+and `optional` are all rejected alongside it, because a removal supplies no value
+and is idempotent — declaring a variable the runner never had is not an error.
+
+Removals are audited apart from injections: the `runtime_vault_runner_inject_success`
+event carries them in `runtime_vault_removed_env_vars`, never in
+`runtime_vault_env_vars`. That field reports **what actually left the child**, so a
+variable the runner never held is absent from it however loudly the manifest asked —
+otherwise a misspelled target would read as a credential successfully withheld. For the
+same reason an optional binding whose secret does not resolve appears there too: it also
+takes an inherited value away. `env check` reports `declared_removed`, which counts
+manifest lines and probes nothing.
+
+Two limits are worth knowing before you rely on removal:
+
+- **Removal targets go through the same denylist as injection.** `PATH`, `PYTHONHOME`,
+  `PYTHONPATH`, `WM_RUNTIME_VAULT_INHERITED_FDS` and the `LD_*` / `DYLD_*` prefixes are
+  refused as removal targets, not only as injection targets. That list was written for
+  the injection hazard ("could hijack the exec'd process"), and for removal the hazard
+  runs the other way — dropping `LD_PRELOAD` is hardening, while dropping `PATH` breaks
+  the child. Until that is split, those names cannot be removed.
+- **Removal matches the variable name exactly; some consumers read env case-insensitively.**
+  POSIX environments are case-sensitive and so is this, but a program built on
+  pydantic-settings (Prefect, for one) reads `prefect_api_key` and `PREFECT_API_KEY`
+  alike. Removing one spelling there leaves the other readable, so a consumer with that
+  property needs to strip case-insensitively in its own launcher as well.
+
+Nothing checks that a removal target is safe to remove: taking away a variable a job
+needs (`KIS_ENV`, `WMAH_DB_SCHEMA`) changes what that job does rather than failing it.
+Removal lists are reviewed like the injection lists next to them.
 
 Check the file's shape without touching Redis, then check that every required
 binding actually resolves in the vault:

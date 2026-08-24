@@ -564,3 +564,125 @@ LOG_LEVEL:
         assert prepared.resolved == []
 
     asyncio.run(scenario())
+
+
+def test_prepare_runtime_vault_command_removes_inherited_env_vars(
+    tmp_path, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Removal, fixed default, and vault injection coexist in one manifest.
+
+    The removal assertions test for key *absence*, never for an empty value: a
+    child that inherits PREFECT_API_KEY="" still holds the variable, and the
+    contract this backs (wmah-infra ADR-0001 D5) is that the key is gone.
+    """
+
+    async def scenario() -> None:
+        store = RuntimeVaultStore(fake_redis, key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await store.write_secret(
+            path=RUNTIME_SECRET_PATH,
+            value="postgres://user:pass@db/v1",
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_20260823_v1",
+            activate=True,
+        )
+        manifest_path = tmp_path / "runtime-vault.yaml"
+        manifest_path.write_text(
+            """
+DATABASE_URL:
+  path: prod/wm-lag/DATABASE_URL
+LOG_LEVEL:
+  secret: false
+  default: info
+PREFECT_API_KEY:
+  remove: true
+  description: control-plane credential must not reach the job child
+PREFECT_API_AUTH_STRING:
+  remove: true
+NEVER_SET_IN_PARENT:
+  remove: true
+OPTIONAL_MISSING_SECRET:
+  path: prod/wm-lag/DOES_NOT_EXIST
+  optional: true
+""".strip(),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "wm_runtime_vault.bootstrap.load_master_key",
+            lambda **_kwargs: RAW_MASTER_KEY,
+        )
+        prepared = await prepare_runtime_vault_command(
+            redis_url="redis://example/0",
+            redis_key_prefix="lag",
+            manifest_path=str(manifest_path),
+            argv=[
+                sys.executable,
+                "-c",
+                "import json, os; print(json.dumps(sorted(os.environ)))",
+            ],
+            master_key_fd=3,
+            base_env=runner_env(
+                extra={
+                    "BASELINE": "kept",
+                    "PREFECT_API_KEY": "pnu_control_plane_token",
+                    "PREFECT_API_AUTH_STRING": "admin:control-plane-password",
+                    "OPTIONAL_MISSING_SECRET": "stale-inherited-value",
+                    master_key_module.INHERITED_FDS_ENV: "3",
+                }
+            ),
+            redis_client_factory=lambda _url: fake_redis,
+        )
+        # Removed: the key is absent, not blank.
+        assert "PREFECT_API_KEY" not in prepared.env
+        assert "PREFECT_API_AUTH_STRING" not in prepared.env
+        # Idempotent: a removal target the parent never set is not an error.
+        assert "NEVER_SET_IN_PARENT" not in prepared.env
+        # An optional secret that does not resolve also takes the inherited value away.
+        assert "OPTIONAL_MISSING_SECRET" not in prepared.env
+        # Coexistence: injection and fixed default are untouched by the removals.
+        assert prepared.env["DATABASE_URL"] == "postgres://user:pass@db/v1"
+        assert prepared.env["LOG_LEVEL"] == "info"
+        assert prepared.env["BASELINE"] == "kept"
+        # The removed values must not survive under any other key. Asserting on
+        # repr(prepared) would prove nothing here: RuntimeVaultPreparedCommand
+        # declares env and resolved with field(repr=False), so those strings could
+        # never appear in it whatever the removal did.
+        assert "pnu_control_plane_token" not in prepared.env.values()
+        assert "admin:control-plane-password" not in prepared.env.values()
+
+        # The real child process is the contract's subject: assert on the env it
+        # actually receives after execve, not only on the prepared mapping.
+        exit_code, stdout = _run_prepared_command_probe(prepared)
+        assert exit_code == 0
+        child_env_keys = set(json.loads(stdout))
+        assert "PREFECT_API_KEY" not in child_env_keys
+        assert "PREFECT_API_AUTH_STRING" not in child_env_keys
+        assert "NEVER_SET_IN_PARENT" not in child_env_keys
+        assert "DATABASE_URL" in child_env_keys
+        assert "LOG_LEVEL" in child_env_keys
+
+    with caplog.at_level(logging.INFO, logger="wm_runtime_vault.audit"):
+        asyncio.run(scenario())
+
+    inject_record = next(
+        record for record in caplog.records if record.msg == "runtime_vault_runner_inject_success"
+    )
+    # Injection and removal must be distinguishable in the audit trail, and the
+    # removal list must report the EFFECT, not the manifest's intent: a variable the
+    # runner never held was not taken away from anyone. Recording it anyway would make
+    # a misspelled removal target read as a credential successfully withheld.
+    # OPTIONAL_MISSING_SECRET is here because the audit field means "what disappeared
+    # from the child", not "what a remove: true binding named". A field that listed only
+    # the latter would report a child env cleaner than the one actually handed over.
+    assert inject_record.runtime_vault_removed_env_vars == (
+        "PREFECT_API_KEY",
+        "PREFECT_API_AUTH_STRING",
+        "OPTIONAL_MISSING_SECRET",
+    )
+    assert "NEVER_SET_IN_PARENT" not in inject_record.runtime_vault_removed_env_vars
+    assert inject_record.runtime_vault_env_vars == ("DATABASE_URL", "LOG_LEVEL")
+    assert inject_record.runtime_vault_secret_count == 1
+    assert "stale-inherited-value" not in caplog.text
+    assert "pnu_control_plane_token" not in caplog.text
+    assert "admin:control-plane-password" not in caplog.text
