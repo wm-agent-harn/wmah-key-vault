@@ -289,9 +289,28 @@ That boundary is already on record: `wmah-key-vault#1` (Phase 2a, path-scoped se
 authorization) was closed **NOT_PLANNED**, and it named "Redis ACL key-pattern scoping per
 service principal" as a *candidate mechanism to be chosen*, never as something in place.
 
-What actually bounds a leaked Redis credential today is the application layer — privileged
-mutations go through an EVALSHA-only admin path pinned to approved Lua SHAs, and that is
-what the line above claims. Nothing at the Redis level narrows it further.
+What actually bounds a leaked Redis credential today is **encryption**: the values are
+stored encrypted, the master key is provisioned out-of-band and never enters the vault, so
+what a leaked credential yields is ciphertext. That is not an expectation of infrastructure
+we do not own — it is a property this project implements, which is why it belongs in this
+section while the ACL claim did not.
+
+Be precise about what that does and does not cover. Encryption bounds **confidentiality**,
+and only for the values:
+
+| A holder of leaked Redis credentials | Outcome |
+|---|---|
+| reads a secret's value | ❌ ciphertext only — the master key is not in Redis |
+| reads a version record's metadata | ✅ not encrypted — only `envelope` is. `RuntimeVaultSecretVersion` stores `path`, `version`, `key_id`, `env`, `service`, `secret_name`, `created_at`, `activated_at`, and `activated_by` (an actor identity) in the clear (`store.py`) |
+| deletes or overwrites entries | ✅ **nothing stops this** — encryption is not integrity or availability |
+| replays an approved Lua script | ✅ the SHAs are pinned, not secret |
+
+🔴 **The EVALSHA-only admin path is not this boundary.** It constrains what reaches Redis
+*through this application*, and someone holding the credentials connects with `redis-cli`
+instead — they never traverse it. Naming it here would repeat the error the ACL line made:
+a mechanism that is real in its own place, cited as a boundary in a scenario where it is
+bypassed by construction. Its true scope is stated above, in the list of what the admin
+path enforces.
 
 ## Metadata reads without a master key
 
