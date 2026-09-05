@@ -251,10 +251,47 @@ Current Phase 1 implementation in this project now includes:
 - manifest-driven active-only bootstrap resolution and fail-closed runner behavior
 - privileged mutations are pinned to approved Lua scripts and executed through an EVALSHA-only admin path
 - `wmah-secret-run` requires host-owned `WM_RUNTIME_VAULT_RUNNER_PROVENANCE` (`gateway_bootstrap` or `batch_bootstrap`) and verifies `ACL WHOAMI` before manifest load
-- Redis ACLs constrain command/key-family scope, while approved Lua SHA exactness stays application-enforced
+- approved Lua SHA exactness stays application-enforced — this half is real; the ACL half is
+  not ours to provide, see below
 - metadata-only commands (`list` / `inspect`) run without a master key, so read-only
   visibility can be granted without the ability to decrypt any secret
 - focused unit / integration / security coverage for the current Phase 1 surface
+
+## What the Redis ACLs do and do not constrain
+
+An earlier revision listed *"Redis ACLs constrain command/key-family scope"* in the
+implemented surface above. **That was not true, and it is the more dangerous kind of
+untrue** — a reader takes it to mean a leaked Redis credential has a bounded blast
+radius, and plans accordingly.
+
+Measured on both dev nodes (2026-09-05, `ACL LIST`, hashes redacted):
+
+```
+port 53311  role=slave     user default  on sanitize-payload #… ~* &* +@all
+                           user etluser  on sanitize-payload #… ~* &* +@all
+port 53312  role=master    user default  on sanitize-payload #… ~* &* +@all
+                           user etluser  on sanitize-payload #… ~* &* +@all
+```
+
+`~*` = every key pattern. `&*` = every pub/sub channel. `+@all` = every command. There is
+no scoping of any kind. `sanitize-payload` is a RESTORE payload check, not a scope
+restriction. So `wmah-secret-run`'s `ACL WHOAMI` verification tells you **which user you
+are** and constrains nothing — it is a provenance check, and the README describes it as
+one.
+
+**This is an expectation of infrastructure this project does not own, not an implemented
+property of this project.** The Redis is shared: we are allocated DB 13 on a cluster whose
+other databases belong to other teams, and a dedicated cluster is something to request. We
+connect as `etluser`, a shared account rather than a per-service principal. Provisioning
+constrained ACLs there is not ours to do.
+
+That boundary is already on record: `wmah-key-vault#1` (Phase 2a, path-scoped service
+authorization) was closed **NOT_PLANNED**, and it named "Redis ACL key-pattern scoping per
+service principal" as a *candidate mechanism to be chosen*, never as something in place.
+
+What actually bounds a leaked Redis credential today is the application layer — privileged
+mutations go through an EVALSHA-only admin path pinned to approved Lua SHAs, and that is
+what the line above claims. Nothing at the Redis level narrows it further.
 
 ## Metadata reads without a master key
 
