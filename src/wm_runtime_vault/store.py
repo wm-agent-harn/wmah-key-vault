@@ -230,6 +230,11 @@ _AUDIT_STREAM_ALLOWED_FIELDS = frozenset(
         "is_active_read",
         "deleted_version_count",
         "can_decrypt",
+        # The operator's justification for a reveal (reveal_version) and nothing else.
+        # Downstream it is a RETENTION input, not just content: the wmah-data sink keeps
+        # every access row whose reason is non-NULL forever (wmah-data#505, V042). Do not
+        # reuse this name for any other text (e.g. a denial reason) — such rows would
+        # silently become kept-forever.
         "reason",
     }
 )
