@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -62,6 +62,21 @@ class RuntimeVaultPermissionError(RuntimeVaultError):
         self.path = path
         target = f" for {path}" if path else ""
         super().__init__(f"runtime vault permission denied: {operation}{target}")
+
+
+class RuntimeVaultAuditError(RuntimeVaultError):
+    """Raised when an audit record that MUST precede an operation could not be written.
+
+    Only the strict emitter behind reveal_version raises it, and it is raised before the
+    value is decrypted, so a caller that sees it has been given no plaintext. Deliberately
+    NOT a RuntimeVaultCryptoError: reveal_version catches that type to report
+    decrypt_failure, and an unwritable audit stream says nothing about the envelope.
+    The message names the event type and the failure mode only, never a field value.
+    """
+
+    def __init__(self, event_type: str, detail: str) -> None:
+        self.event_type = event_type
+        super().__init__(f"runtime vault audit record not written for {event_type}: {detail}")
 
 
 class RuntimeVaultMasterKeyRequiredError(RuntimeVaultError):
@@ -196,7 +211,10 @@ class RuntimeVaultSecretMetadata:
 class RuntimeVaultResolvedSecret:
     path: str
     version: str
-    value: str
+    # Kept out of repr so the plaintext cannot reach a log line or a traceback through an
+    # f-string or a debugger print of the object. asdict() still includes it, which is
+    # what `wmah-secret get` serializes.
+    value: str = field(repr=False)
     key_id: str
     created_at: str
     activated_at: str | None

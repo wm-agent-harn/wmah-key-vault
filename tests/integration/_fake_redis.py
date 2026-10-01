@@ -239,13 +239,14 @@ class FakeRedis:
             )
         return 1
 
-    async def _eval_activate_version(self, keys: list[str], args: list[str]) -> int:
+    async def _eval_activate_version(self, keys: list[str], args: list[str]) -> int | list[Any]:
         version_key, activation_key = keys
         activated_at, activated_by = args
         await self._check("write", version_key)
         bucket = self.state.hashes.get(version_key)
         if not bucket:
             return 0
+        prior_active_version = self.state.hashes.get(activation_key, {}).get("version", "")
         bucket.update({"activated_at": activated_at, "activated_by": activated_by})
         await self._check("write", activation_key)
         self.state.hashes[activation_key].update(
@@ -259,7 +260,7 @@ class FakeRedis:
                 "secret_name": bucket["secret_name"],
             }
         )
-        return 1
+        return [1, prior_active_version]
 
     async def _eval_delete_secret(self, keys: list[str], args: list[str]) -> int | list[Any]:
         path_versions_key, path_key, activation_key, all_paths_key = keys

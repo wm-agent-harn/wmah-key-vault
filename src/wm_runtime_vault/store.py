@@ -22,6 +22,7 @@ from wm_runtime_vault.crypto import (
 from wm_runtime_vault.models import (
     RuntimeVaultAad,
     RuntimeVaultActivation,
+    RuntimeVaultAuditError,
     RuntimeVaultCryptoError,
     RuntimeVaultEnvelope,
     RuntimeVaultMasterKeyRequiredError,
@@ -101,6 +102,7 @@ ACTIVATE_VERSION_LUA = """
 if redis.call("EXISTS", KEYS[1]) == 0 then
   return 0
 end
+local prior_active_version = redis.call("HGET", KEYS[2], "version") or ""
 local path = redis.call("HGET", KEYS[1], "path")
 local version = redis.call("HGET", KEYS[1], "version")
 local env = redis.call("HGET", KEYS[1], "env")
@@ -123,7 +125,7 @@ redis.call(
   "service", service,
   "secret_name", secret_name
 )
-return 1
+return {1, prior_active_version}
 """.strip()
 ACTIVATE_VERSION_LUA_SHA = hashlib.sha1(
     ACTIVATE_VERSION_LUA.encode("utf-8"),
@@ -228,8 +230,15 @@ _AUDIT_STREAM_ALLOWED_FIELDS = frozenset(
         "is_active_read",
         "deleted_version_count",
         "can_decrypt",
+        "reason",
     }
 )
+
+# Upper bound on the operator-supplied reason a reveal records. The reason is free text
+# that lands verbatim in the durable audit stream (and from there in Postgres), so it is
+# bounded rather than trusted: long enough for a ticket reference and a sentence, short
+# enough that a pasted blob is refused instead of stored.
+REVEAL_REASON_MAX_LENGTH = 500
 
 
 class RuntimeVaultStore:
@@ -252,13 +261,14 @@ class RuntimeVaultStore:
         self._principal = principal
         # Metadata-only callers (wmah-secret list/inspect) construct the store without
         # a master key so operators can be granted read-only visibility without the
-        # decryption capability. Guarding is LOCAL and covers five methods, for two
-        # different reasons: write_secret, read_latest, and read_version because they
-        # cannot do their work without the key at all; activate_secret and delete_secret
-        # because a keyless mutation would make "no master key" mean something other
-        # than read-only (#46). So a new method needs a top-of-method guard if EITHER it
-        # touches self._master_key — no type checker and no AttributeError will catch a
-        # miss — or it mutates stored state, even though it will never read the key.
+        # decryption capability. Guarding is LOCAL and covers six methods, for two
+        # different reasons: write_secret, read_latest, read_version, and reveal_version
+        # because they cannot do their work without the key at all; activate_secret and
+        # delete_secret because a keyless mutation would make "no master key" mean
+        # something other than read-only (#46). So a new method needs a top-of-method
+        # guard if EITHER it touches self._master_key — no type checker and no
+        # AttributeError will catch a miss — or it mutates stored state, even though it
+        # will never read the key.
         self._master_key = (
             validate_runtime_vault_master_key(master_key) if master_key is not None else None
         )
@@ -313,6 +323,50 @@ class RuntimeVaultStore:
                 runtime_vault_error_class=type(exc).__name__,
             )
 
+    async def _emit_audit_stream_strict(self, event_type: str, **fields: object) -> None:
+        """Append an audit event that the caller may not proceed without.
+
+        Same entry shape and allowlist as _emit_audit_stream, opposite failure policy:
+        every way the record can fail to land raises RuntimeVaultAuditError instead of
+        being logged and passed over. A separate function on purpose — the best-effort
+        one returns quietly when the client has no xadd and writes the entry minus any
+        rejected field, so a caller gating plaintext on it would be gated on nothing.
+        """
+        if not callable(getattr(self._redis, "xadd", None)):
+            raise RuntimeVaultAuditError(event_type, "redis client does not support xadd")
+        fields = {**fields, "can_decrypt": self._master_key is not None}
+        entry: dict[str, str] = {"event_type": event_type, "occurred_at": utc_now_iso()}
+        if self._provenance is not None:
+            entry["provenance"] = self._provenance
+        if self._principal is not None:
+            entry["principal"] = self._principal
+        for name, value in fields.items():
+            if value is None:
+                continue
+            if name not in _AUDIT_STREAM_ALLOWED_FIELDS:
+                # Refused rather than dropped: writing the rest of the entry would record
+                # an event that is missing what the caller meant to record. NAME only.
+                _log_audit_event(
+                    "runtime_vault_audit_field_rejected",
+                    level=logging.ERROR,
+                    runtime_vault_audit_event=event_type,
+                    runtime_vault_audit_rejected_field=name,
+                )
+                raise RuntimeVaultAuditError(event_type, f"field {name!r} is not allowlisted")
+            entry[name] = "true" if value is True else "false" if value is False else str(value)
+        try:
+            await self._redis.xadd(self._audit_stream_key, entry)
+        except Exception as exc:
+            _log_audit_event(
+                "runtime_vault_audit_emit_failure",
+                level=logging.ERROR,
+                runtime_vault_audit_event=event_type,
+                runtime_vault_error_class=type(exc).__name__,
+            )
+            raise RuntimeVaultAuditError(
+                event_type, f"xadd failed ({type(exc).__name__})"
+            ) from exc
+
     @property
     def all_paths_key(self) -> str:
         return f"{self._prefix}:paths"
@@ -340,6 +394,7 @@ class RuntimeVaultStore:
         path: str | None = None,
         version: str | None = None,
         prefix: str | None = None,
+        actor: str | None = None,
     ) -> AsyncGenerator[None, None]:
         """Turn a Redis ACL denial into a typed, audited permission error.
 
@@ -365,6 +420,9 @@ class RuntimeVaultStore:
                 version=version or "",
                 operation=operation,
                 prefix=prefix or "",
+                # None is skipped by the emitter, so a caller without an actor keeps the
+                # exact entry it produced before actor was threaded through here.
+                actor=actor,
                 outcome="denied",
             )
             raise RuntimeVaultPermissionError(operation, path=path) from exc
@@ -430,7 +488,7 @@ class RuntimeVaultStore:
                 envelope=envelope,
             )
             async with self._permission_guard(
-                "write", path=canonical_path, version=resolved_version
+                "write", path=canonical_path, version=resolved_version, actor=actor
             ):
                 wrote = await self._write_version(
                     version_key=version_key,
@@ -512,9 +570,10 @@ class RuntimeVaultStore:
         env: str,
         service: str,
         secret_name: str,
+        actor: str | None = None,
     ) -> list[RuntimeVaultSecretMetadata]:
         path = build_runtime_vault_path(env=env, service=service, secret_name=secret_name)
-        async with self._permission_guard("inspect", path=path):
+        async with self._permission_guard("inspect", path=path, actor=actor):
             versions = sorted(await self._redis.smembers(self.path_versions_key(path)))
             activation = await self.get_activation(path)
             active_version = activation.version if activation is not None else None
@@ -550,28 +609,18 @@ class RuntimeVaultStore:
                 secret_path=path,
                 operation="inspect",
                 outcome="ok",
+                actor=actor,
             )
             return items
 
     async def get_activation(self, path: str) -> RuntimeVaultActivation | None:
         canonical_path = canonical_runtime_vault_path(path)
         async with self._permission_guard("read", path=canonical_path):
-            data = await self._redis.hgetall(self.activation_key(canonical_path))
-            if not data:
-                return None
-            return RuntimeVaultActivation(
-                path=canonical_path,
-                version=data["version"],
-                activated_at=data["activated_at"],
-                activated_by=data.get("activated_by") or None,
-                env=data["env"],
-                service=data["service"],
-                secret_name=data["secret_name"],
-            )
+            return await self._get_activation(canonical_path)
 
-    async def list_paths(self, prefix: str) -> list[str]:
+    async def list_paths(self, prefix: str, *, actor: str | None = None) -> list[str]:
         canonical_prefix = canonical_runtime_vault_prefix(prefix)
-        async with self._permission_guard("list", prefix=canonical_prefix):
+        async with self._permission_guard("list", prefix=canonical_prefix, actor=actor):
             paths = sorted(
                 path
                 for path in await self._redis.smembers(self.all_paths_key)
@@ -589,6 +638,29 @@ class RuntimeVaultStore:
                 path_count=len(paths),
                 operation="list",
                 outcome="ok",
+                actor=actor,
+            )
+            return paths
+
+    # The whole inventory, for a caller that has no prefix to scope by. No master-key
+    # guard: it neither touches the key nor mutates state (see __init__). Recorded like
+    # list_paths, except that prefix is OMITTED rather than written as "" or "*" — an
+    # unscoped list is a different disclosure from any prefix, and a placeholder value
+    # would read as a prefix that was asked for.
+    async def list_all_paths(self, *, actor: str | None = None) -> list[str]:
+        async with self._permission_guard("list", actor=actor):
+            paths = sorted(await self._redis.smembers(self.all_paths_key))
+            _log_audit_event(
+                "runtime_vault_read_access",
+                level=logging.INFO,
+                runtime_vault_path_count=len(paths),
+            )
+            await self._emit_audit_stream(
+                "read_access",
+                path_count=len(paths),
+                operation="list",
+                outcome="ok",
+                actor=actor,
             )
             return paths
 
@@ -643,9 +715,9 @@ class RuntimeVaultStore:
         resolved_version = canonical_specific_version(version)
         activated_at = utc_now_iso()
         async with self._permission_guard(
-            "activate", path=canonical_path, version=resolved_version
+            "activate", path=canonical_path, version=resolved_version, actor=actor
         ):
-            activated = await self._activate_version(
+            activated, prior_active_version = await self._activate_version(
                 version_key=self.version_key(canonical_path, resolved_version),
                 activation_key=self.activation_key(canonical_path),
                 activated_at=activated_at,
@@ -669,6 +741,9 @@ class RuntimeVaultStore:
             secret_path=canonical_path,
             version=resolved_version,
             active_version=resolved_version,
+            # Read inside the activation script, so it is the version THIS call replaced
+            # even under a concurrent activate. None (nothing was active) is omitted.
+            prior_active_version=prior_active_version,
             actor=actor or "",
             outcome="ok",
         )
@@ -783,13 +858,116 @@ class RuntimeVaultStore:
             is_active=is_active,
         )
 
+    # The plaintext path for an interactive operator, kept apart from read_version so the
+    # runner and `wmah-secret get` keep their best-effort audit unchanged. The order is
+    # the contract:
+    #   1. resolve the activation pointer and the version record — a miss raises NotFound
+    #      having recorded nothing, so no audit row ever names a version that is absent;
+    #   2. write read_access(operation=reveal, outcome=authorized) through the STRICT
+    #      emitter — if it does not land, RuntimeVaultAuditError propagates undecrypted;
+    #   3. decrypt; 4. return.
+    # "authorized", not "ok": the event precedes the decrypt, so it records the decision
+    # to disclose. One reveal is exactly one read_access — the post-read outcome=ok event
+    # read_version emits is NOT emitted here. If decryption then fails, the best-effort
+    # decrypt_failure follows the authorized event; read that pair as "authorized, nothing
+    # disclosed" (an attempt recorded without a disclosure errs in the safe direction). A
+    # record that fails its integrity check in step 1 yields decrypt_failure alone.
+    async def reveal_version(
+        self,
+        path: str,
+        version: str | None = None,
+        *,
+        actor: str,
+        reason: str,
+    ) -> RuntimeVaultResolvedSecret:
+        # Top of method for read_version's reason: above every try and _permission_guard,
+        # a keyless store is told it lacks the key — not that the path is missing or the
+        # envelope corrupt — and leaves no audit trail for a reveal it could never do.
+        if self._master_key is None:
+            raise RuntimeVaultMasterKeyRequiredError("reveal")
+        canonical_path = canonical_runtime_vault_path(path)
+        requested_version = canonical_specific_version(version) if version is not None else None
+        resolved_actor = actor.strip()
+        if not resolved_actor:
+            raise ValueError("runtime vault reveal actor is required")
+        resolved_reason = canonical_reveal_reason(reason)
+        async with self._permission_guard(
+            "reveal", path=canonical_path, version=requested_version, actor=resolved_actor
+        ):
+            activation = await self._get_activation(canonical_path)
+            if requested_version is not None:
+                target_version = requested_version
+            elif activation is not None:
+                target_version = activation.version
+            else:
+                raise RuntimeVaultNotFoundError(canonical_path)
+            try:
+                record = await self._get_secret_version(canonical_path, target_version)
+                if record is None:
+                    raise RuntimeVaultNotFoundError(canonical_path, target_version)
+                is_active = activation is not None and activation.version == record.version
+                await self._emit_audit_stream_strict(
+                    "read_access",
+                    secret_path=record.path,
+                    version=record.version,
+                    operation="reveal",
+                    is_active_read=is_active,
+                    actor=resolved_actor,
+                    reason=resolved_reason,
+                    outcome="authorized",
+                )
+                # The reason is deliberately NOT logged. It is operator free text whose
+                # durable home is the audit stream; copying it into the process log would
+                # spread it to a wider-read channel without adding an audit fact.
+                _log_audit_event(
+                    "runtime_vault_reveal_authorized",
+                    level=logging.INFO,
+                    runtime_vault_path=record.path,
+                    runtime_vault_version=record.version,
+                    runtime_vault_actor=resolved_actor,
+                    runtime_vault_is_active=is_active,
+                )
+                plaintext = decrypt_secret_value(
+                    master_key=self._master_key, envelope=record.envelope
+                )
+            except RuntimeVaultCryptoError:
+                _log_audit_event(
+                    "runtime_vault_decrypt_failure",
+                    level=logging.WARNING,
+                    runtime_vault_path=canonical_path,
+                    runtime_vault_version=target_version,
+                    runtime_vault_actor=resolved_actor,
+                )
+                await self._emit_audit_stream(
+                    "decrypt_failure",
+                    secret_path=canonical_path,
+                    version=target_version,
+                    operation="reveal",
+                    actor=resolved_actor,
+                    outcome="decrypt_failed",
+                )
+                raise
+        return RuntimeVaultResolvedSecret(
+            path=record.path,
+            version=record.version,
+            value=plaintext,
+            key_id=record.key_id,
+            created_at=record.created_at,
+            activated_at=record.activated_at,
+            activated_by=record.activated_by,
+            env=record.env,
+            service=record.service,
+            secret_name=record.secret_name,
+            is_active=is_active,
+        )
+
     # Guarded against a missing master key for the same reason as activate_secret above,
     # and above _permission_guard for the same reason too.
     async def delete_secret(self, path: str, actor: str | None = None) -> RuntimeVaultSecretDeletion:
         if self._master_key is None:
             raise RuntimeVaultMasterKeyRequiredError("delete")
         canonical_path = canonical_runtime_vault_path(path)
-        async with self._permission_guard("delete", path=canonical_path):
+        async with self._permission_guard("delete", path=canonical_path, actor=actor):
             deleted = await self._delete_path(
                 path_versions_key=self.path_versions_key(canonical_path),
                 path_key=self.path_key(canonical_path),
@@ -870,7 +1048,8 @@ class RuntimeVaultStore:
         activation_key: str,
         activated_at: str,
         activated_by: str | None,
-    ) -> bool:
+    ) -> tuple[bool, str | None]:
+        """Return (activated, prior_active_version)."""
         result = await self._eval_pinned_script(
             script_name="activate_version",
             script=ACTIVATE_VERSION_LUA,
@@ -883,7 +1062,9 @@ class RuntimeVaultStore:
                 activated_by or "",
             ],
         )
-        return _script_result_succeeded(result)
+        if not _script_result_succeeded(result):
+            return False, None
+        return True, _script_result_item(result[1]) or None
 
     async def _delete_path(
         self,
@@ -941,6 +1122,23 @@ class RuntimeVaultStore:
                     f"runtime vault {script_name} script loaded unexpected sha {reloaded_sha!r}"
                 )
             return await evalsha(expected_sha, numkeys, *keys_and_args)
+
+    async def _get_activation(self, canonical_path: str) -> RuntimeVaultActivation | None:
+        # get_activation's unguarded body, for callers already inside their own
+        # _permission_guard: a denial then surfaces under THEIR operation and actor
+        # instead of being recorded by get_activation's nested guard as a bare "read".
+        data = await self._redis.hgetall(self.activation_key(canonical_path))
+        if not data:
+            return None
+        return RuntimeVaultActivation(
+            path=canonical_path,
+            version=data["version"],
+            activated_at=data["activated_at"],
+            activated_by=data.get("activated_by") or None,
+            env=data["env"],
+            service=data["service"],
+            secret_name=data["secret_name"],
+        )
 
     async def _get_secret_version(self, path: str, version: str) -> RuntimeVaultSecretVersion | None:
         data = await self._redis.hgetall(self.version_key(path, version))
@@ -1065,6 +1263,19 @@ def canonical_specific_version(version: str) -> str:
         raise ValueError("runtime vault version must not contain '/'")
     if stripped == LATEST_VERSION:
         raise ValueError("specific runtime vault version cannot be 'latest'")
+    return stripped
+
+
+def canonical_reveal_reason(reason: str) -> str:
+    # Neither message echoes the reason: it is operator free text, and an error string is
+    # exactly where a value pasted into it by mistake would otherwise travel next.
+    stripped = reason.strip()
+    if not stripped:
+        raise ValueError("runtime vault reveal reason is required")
+    if len(stripped) > REVEAL_REASON_MAX_LENGTH:
+        raise ValueError(
+            f"runtime vault reveal reason must be at most {REVEAL_REASON_MAX_LENGTH} characters"
+        )
     return stripped
 
 
