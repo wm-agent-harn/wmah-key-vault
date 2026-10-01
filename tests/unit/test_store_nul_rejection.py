@@ -20,6 +20,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 
 from tests.integration._fake_redis import FakeRedis, SharedRedisState
+from wm_runtime_vault.crypto import DEFAULT_RUNTIME_VAULT_KEY_ID
 from wm_runtime_vault.store import RuntimeVaultStore
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
@@ -91,6 +92,12 @@ CASES: list[tuple[str, str, Call]] = [
      lambda s, v: s.write_secret(
          path=f"prod/wm-lag/{v}", value="new-value", env="prod", service="wm-lag",
          secret_name=v, version="rv_v2")),
+    # key_id reaches the stream on write (secret_write carries it); only the field check
+    # guards it, since it is not part of the path.
+    ("write-key_id", DEFAULT_RUNTIME_VAULT_KEY_ID,
+     lambda s, v: s.write_secret(
+         path=PATH, value="new-value", env="prod", service="wm-lag",
+         secret_name="DATABASE_URL", version="rv_v2", key_id=v)),
     ("activate-actor", ACTOR,
      lambda s, v: s.activate_secret(PATH, "rv_v1", actor=v)),
     ("set_active_version-actor", ACTOR,

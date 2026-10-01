@@ -1241,7 +1241,6 @@ def canonical_runtime_vault_path(path: str) -> str:
 
 
 def canonical_runtime_vault_prefix(prefix: str) -> str:
-    _reject_nul(prefix, field_name="prefix")
     stripped = prefix.strip().strip("/")
     if not stripped:
         raise ValueError("runtime vault prefix is required")
