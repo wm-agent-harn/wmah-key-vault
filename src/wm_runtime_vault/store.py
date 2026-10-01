@@ -256,6 +256,12 @@ class RuntimeVaultStore:
         provenance: str | None = None,
         principal: str | None = None,
     ) -> None:
+        # Stamped on every audit entry this store emits, so held to the same NUL rule as
+        # method arguments (see _reject_nul) — here, before the store can emit anything.
+        if provenance is not None:
+            _reject_nul(provenance, field_name="provenance")
+        if principal is not None:
+            _reject_nul(principal, field_name="principal")
         self._redis = redis
         self._prefix = f"{key_prefix}:runtime_vault"
         # Durable audit stream (metadata only). provenance/principal identify the
@@ -675,10 +681,14 @@ class RuntimeVaultStore:
 
     async def resolution_status(self, path: str, version: str | None = None) -> str:
         canonical_path = canonical_runtime_vault_path(path)
-        async with self._permission_guard("read", path=canonical_path, version=version):
+        # Normalized BEFORE the guard, like every other guarded method: the guard writes
+        # `version` into a permission_denied entry, so the raw argument must not reach it.
+        # This also moves the 'latest' and '/' rejections ahead of the first Redis call
+        # (they used to follow smembers).
+        resolved_version = canonical_specific_version(version) if version is not None else None
+        async with self._permission_guard("read", path=canonical_path, version=resolved_version):
             versions = await self._redis.smembers(self.path_versions_key(canonical_path))
-            if version is not None:
-                resolved_version = canonical_specific_version(version)
+            if resolved_version is not None:
                 if resolved_version not in versions or not await self._redis.hgetall(
                     self.version_key(canonical_path, resolved_version)
                 ):
@@ -1284,8 +1294,10 @@ def canonical_specific_version(version: str) -> str:
 # together with its stream checkpoint in ONE transaction — so a single NUL in any field
 # that reaches the audit stream fails that batch and, the checkpoint never advancing,
 # every batch after it: one entry halts replication of the whole stream. Every
-# caller-supplied text that can land in an audit field therefore passes through here
-# before anything touches Redis. The message names the field and never echoes the value.
+# caller-supplied text that can land in an audit field — method arguments, and the
+# provenance/principal the constructor stamps on every entry — therefore passes through
+# here before anything touches Redis. The message names the field and never echoes the
+# value.
 def _reject_nul(value: str, *, field_name: str) -> None:
     if "\x00" in value:
         raise ValueError(f"runtime vault {field_name} must not contain NUL (0x00)")

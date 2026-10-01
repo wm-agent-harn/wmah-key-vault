@@ -98,6 +98,9 @@ CASES: list[tuple[str, str, Call]] = [
      lambda s, v: s.write_secret(
          path=PATH, value="new-value", env="prod", service="wm-lag",
          secret_name="DATABASE_URL", version="rv_v2", key_id=v)),
+    # The version argument used to reach _permission_guard un-normalized (2R).
+    ("resolution_status-version", "rv_v1",
+     lambda s, v: s.resolution_status(PATH, v)),
     ("activate-actor", ACTOR,
      lambda s, v: s.activate_secret(PATH, "rv_v1", actor=v)),
     ("set_active_version-actor", ACTOR,
@@ -140,3 +143,32 @@ def test_control_the_same_call_without_the_nul_reaches_redis(
     assert exc is None, f"{field}: control call failed: {exc!r}"
     assert redis.ops, f"{field}: control call never touched Redis"
     assert redis.stream, f"{field}: control call recorded no audit entry"
+
+
+# --- the store's own identity: stamped on every entry, checked at construction --------
+
+IDENTITY = {"provenance": "admin_ui", "principal": "rv_admin"}
+
+
+@pytest.mark.parametrize("kwarg", sorted(IDENTITY))
+def test_a_nul_in_the_stores_identity_is_refused_at_construction(kwarg: str) -> None:
+    redis = RecordingRedis(_seeded_state())
+    with pytest.raises(ValueError, match=r"NUL \(0x00\)") as excinfo:
+        RuntimeVaultStore(
+            redis, key_prefix="wmah", master_key=RAW_MASTER_KEY,
+            **{kwarg: _with_nul(IDENTITY[kwarg])},
+        )
+    assert kwarg in str(excinfo.value)
+    assert "\x00" not in str(excinfo.value)
+    assert redis.ops == []
+    assert redis.stream == []
+
+
+@pytest.mark.parametrize("kwarg", sorted(IDENTITY))
+def test_control_a_clean_identity_is_stamped_on_entries(kwarg: str) -> None:
+    redis = RecordingRedis(_seeded_state())
+    store = RuntimeVaultStore(
+        redis, key_prefix="wmah", master_key=RAW_MASTER_KEY, **{kwarg: IDENTITY[kwarg]}
+    )
+    asyncio.run(store.list_all_paths())
+    assert redis.stream and redis.stream[-1][kwarg] == IDENTITY[kwarg]
