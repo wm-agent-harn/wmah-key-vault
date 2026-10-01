@@ -81,7 +81,11 @@ async def _confirms_master(client: Any) -> bool:
         if isawaitable(reply):
             reply = await asyncio.wait_for(reply, timeout=DEFAULT_REDIS_PROBE_TIMEOUT_SECONDS)
     except Exception as exc:  # an unanswered ROLE is "not confirmed", which reselects
-        log_event("vault_admin_redis_role_probe_failure", logging.WARNING, error_class=type(exc).__name__)
+        log_event(
+            "vault_admin_redis_role_probe_failure",
+            logging.WARNING,
+            error_class=type(exc).__name__,
+        )
         return False
     if not isinstance(reply, (list, tuple)) or not reply:
         return False
@@ -98,4 +102,6 @@ async def _close(client: Any) -> None:
         if isawaitable(result):
             await result
     except Exception as exc:  # closing a discarded client must not mask the reselection
-        log_event("vault_admin_redis_close_failure", logging.WARNING, error_class=type(exc).__name__)
+        log_event(
+            "vault_admin_redis_close_failure", logging.WARNING, error_class=type(exc).__name__
+        )

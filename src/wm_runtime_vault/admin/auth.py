@@ -106,7 +106,8 @@ def format_operator(user: str, password: str) -> str:
         user=user, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, salt=salt, hash=bytes(SCRYPT_KEY_LEN)
     )
     digest = _scrypt(password, issued)
-    return f"{user}:scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${b64url_encode(salt)}${b64url_encode(digest)}"
+    parameters = f"{SCRYPT_N}${SCRYPT_R}${SCRYPT_P}"
+    return f"{user}:scrypt${parameters}${b64url_encode(salt)}${b64url_encode(digest)}"
 
 
 def parse_operators(raw: str) -> tuple[Operator, ...]:
@@ -200,7 +201,8 @@ def read_session(key: str, token: str | None, now: int) -> str | None:
         payload_bytes = payload.encode("ascii")
     except UnicodeEncodeError:
         return None
-    if not hmac.compare_digest(signature.encode("utf-8"), _sign(key, payload_bytes).encode("ascii")):
+    expected = _sign(key, payload_bytes).encode("ascii")
+    if not hmac.compare_digest(signature.encode("utf-8"), expected):
         return None
     try:
         raw = b64url_decode(payload).decode("utf-8")

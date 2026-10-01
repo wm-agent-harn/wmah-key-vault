@@ -377,7 +377,7 @@ def create_app(
                 409, "version_conflict", "that version already exists; retry"
             ),
             RuntimeVaultCryptoError: _fixed(
-                500, "vault_record_unreadable", "a stored record failed its integrity check"
+                500, "vault_record_unreadable", "a stored record could not be read or decrypted"
             ),
             psycopg.OperationalError: _fixed(
                 503, "audit_database_unavailable", "the audit database is not reachable"
@@ -592,6 +592,10 @@ def create_app(
         for name, moment in (("since", since), ("until", until)):
             if moment is not None and moment.tzinfo is None:
                 raise ApiError(400, "invalid_time", f"{name} must carry a UTC offset")
+        # PostgreSQL text cannot hold NUL; refused here rather than as a driver error.
+        filters = (env, service, path, actor, action, operation, result)
+        if any("\x00" in value for value in filters if value):
+            raise ApiError(400, "invalid_filter", "filters must not contain NUL (0x00)")
         try:
             position = AuditCursor.decode(cursor) if cursor else None
         except ValueError:
@@ -791,7 +795,9 @@ def _check_value(value: str) -> None:
         raise ApiError(400, "value_not_text", "the secret value must be valid UTF-8 text") from None
     if size > SECRET_VALUE_MAX_BYTES:
         raise ApiError(
-            413, "value_too_large", f"the secret value must be at most {SECRET_VALUE_MAX_BYTES} bytes"
+            413,
+            "value_too_large",
+            f"the secret value must be at most {SECRET_VALUE_MAX_BYTES} bytes",
         )
 
 
@@ -817,7 +823,12 @@ def _fixed(
     status: int, code: str, message: str
 ) -> Callable[[Request, Exception], Awaitable[JSONResponse]]:
     async def handler(_request: Request, exc: Exception) -> JSONResponse:
-        log_event("vault_admin_request_refused", logging.WARNING, code=code, error_class=type(exc).__name__)
+        log_event(
+            "vault_admin_request_refused",
+            logging.WARNING,
+            code=code,
+            error_class=type(exc).__name__,
+        )
         return _error_response(status, code, message)
 
     return handler

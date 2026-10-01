@@ -638,6 +638,29 @@ def test_reveal_requires_a_reason(
         assert at_cap.status_code == 200
 
 
+def test_a_nul_in_any_text_that_reaches_the_audit_trail_is_refused_before_redis(
+    backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes
+) -> None:
+    # PostgreSQL text cannot hold U+0000, and one such audit field would stall the sink.
+    _seed(backend, master_key)
+    with running_app(backend, monkeypatch, **KEYED) as client:
+        client.signed_in()
+        before_entries, before = backend.entries(), backend.snapshot()
+        refusals = [
+            (client.post(secret_url(PATH, "/reveal"), json={"reason": "INC-1\x00"}), "reason_invalid"),
+            (client.post(secret_url(PATH, "/reveal"), json={"reason": REASON, "version": "v1\x00"}), "invalid_version"),
+            (client.post(SECRETS, json={"path": "dev/wmah-demo/A\x00B", "value": "CANARY-nul"}), "invalid_path"),
+            (client.post(secret_url(PATH, "/activate"), json={"version": "v\x002"}), "invalid_version"),
+            (client.get(f"{API_PREFIX}/secrets/dev/wmah-demo/API%00TOKEN"), "invalid_path"),
+            (client.get(AUDIT, params={"actor": "alice\x00"}), "invalid_filter"),
+        ]
+        for response, code in refusals:
+            assert response.status_code == 400, (code, response.text)
+            assert response.json()["error"] == code
+        assert backend.entries() == before_entries
+        assert backend.snapshot() == before
+
+
 def test_reveal_withholds_the_value_when_its_audit_record_cannot_be_written(
     backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes
 ) -> None:
