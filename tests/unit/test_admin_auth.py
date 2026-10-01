@@ -1,0 +1,211 @@
+"""Operator credentials, sessions, CSRF and throttling of the admin app (kv#69).
+
+wm_runtime_vault.admin.auth is standard-library only, so these run with or without the
+`admin` extra. The two fixed vectors below were produced by wmah-ops-console's own
+server/auth.ts (formatOperator via scripts/console-credential.mjs, and signSession) from
+test-only inputs; they pin that a credential line or session written by either
+implementation reads back in the other.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import subprocess
+import sys
+
+import pytest
+
+from wm_runtime_vault.admin import auth
+
+# `printf 'cross-impl vector password, test only\n' | node scripts/console-credential.mjs vector.op`
+OPS_CONSOLE_OPERATOR_LINE = (
+    "vector.op:scrypt$16384$8$1$NqqFAyT7E0ACknk5iJ8QCg$FmBStgL0qQRdoHmf13faNNWePHhIZM2CElEJmyL3v8Q"
+)
+OPS_CONSOLE_PASSWORD = "cross-impl vector password, test only"
+# signSession('session-key-vector-0123456789abcdef', 'vector.op', 4102444800)
+OPS_CONSOLE_SESSION_KEY = "session-key-vector-0123456789abcdef"
+OPS_CONSOLE_SESSION = "dmVjdG9yLm9wfDQxMDI0NDQ4MDA.oCFFDY0CgrsSKLt54E86R26Tju4REgLGUJz2Hyr72mQ"
+OPS_CONSOLE_SESSION_EXPIRY = 4102444800
+
+KEY = "unit-session-key-0123456789abcdef-test"
+
+
+def _verify(operators: tuple[auth.Operator, ...], user: str, password: str) -> bool:
+    return asyncio.run(auth.verify_password(operators, user, password))
+
+
+def test_a_credential_issued_by_ops_console_verifies_here() -> None:
+    operators = auth.parse_operators(OPS_CONSOLE_OPERATOR_LINE)
+    assert [(o.user, o.n, o.r, o.p) for o in operators] == [("vector.op", 16384, 8, 1)]
+    assert _verify(operators, "vector.op", OPS_CONSOLE_PASSWORD) is True
+    assert _verify(operators, "vector.op", OPS_CONSOLE_PASSWORD + " ") is False
+
+
+def test_a_session_signed_by_ops_console_reads_back_here_and_is_reproduced_exactly() -> None:
+    assert auth.sign_session(OPS_CONSOLE_SESSION_KEY, "vector.op", OPS_CONSOLE_SESSION_EXPIRY) == OPS_CONSOLE_SESSION
+    assert auth.read_session(OPS_CONSOLE_SESSION_KEY, OPS_CONSOLE_SESSION, 0) == "vector.op"
+    assert auth.read_session(OPS_CONSOLE_SESSION_KEY, OPS_CONSOLE_SESSION, OPS_CONSOLE_SESSION_EXPIRY) is None
+
+
+def test_a_credential_issued_here_has_the_ops_console_shape_and_verifies() -> None:
+    line = auth.format_operator("alice", "a long enough test password")
+    user, _, credential = line.partition(":")
+    parts = credential.split("$")
+    assert user == "alice"
+    assert parts[:4] == ["scrypt", str(auth.SCRYPT_N), str(auth.SCRYPT_R), str(auth.SCRYPT_P)]
+    assert len(auth.b64url_decode(parts[4])) == auth.SCRYPT_SALT_LEN
+    assert len(auth.b64url_decode(parts[5])) == auth.SCRYPT_KEY_LEN
+    operators = auth.parse_operators(line)
+    assert _verify(operators, "alice", "a long enough test password") is True
+    assert _verify(operators, "alice", "a long enough test passwor") is False
+    # Two issues of the same password differ: the salt is fresh each time.
+    assert line != auth.format_operator("alice", "a long enough test password")
+
+
+def test_an_unknown_operator_is_refused_after_a_full_verification() -> None:
+    operators = auth.parse_operators(OPS_CONSOLE_OPERATOR_LINE)
+    assert _verify(operators, "nobody", OPS_CONSOLE_PASSWORD) is False
+    assert _verify((), "vector.op", OPS_CONSOLE_PASSWORD) is False
+
+
+def test_an_unusable_operator_entry_stops_parsing_and_is_never_quoted() -> None:
+    hash_canary = "CANARYHASHCANARYHASHCANARYHASHCANARYHASHCAN"
+    good = OPS_CONSOLE_OPERATOR_LINE
+    for raw, message in (
+        ("alice", "entry #1 has no 'user:' prefix"),
+        (f"{good};alice:plaintext-{hash_canary}", "entry #2 has an unreadable credential"),
+        (f"{good}\n{good}", "entry #2 repeats an earlier name"),
+        # 45 base64url characters cannot encode whole bytes: the hash does not decode.
+        (f"alice:scrypt$16384$8$1$AAAA${hash_canary}xy", "entry #1 has an unreadable credential"),
+    ):
+        with pytest.raises(auth.OperatorFormatError, match=message) as excinfo:
+            auth.parse_operators(raw)
+        assert hash_canary not in str(excinfo.value)
+    assert len(auth.parse_operators(f"{good}\n{auth.format_operator('bob', 'x' * 12)}")) == 2
+    assert auth.parse_operators(" ;\n ") == ()
+
+
+def test_a_name_that_could_carry_the_session_separator_is_refused_everywhere() -> None:
+    for bad in ("a|b", "a b", "a/b", "", "bob|9999999999"):
+        with pytest.raises(auth.OperatorFormatError):
+            auth.format_operator(bad, "x" * 12)
+        with pytest.raises(auth.OperatorFormatError):
+            auth.parse_operators(f"{bad}:scrypt$16384$8$1$AAAA$BBBB")
+    # A genuine signature over a name with the separator still reads as no session — and the
+    # expiry is taken from the LAST separator, so the name cannot push it into the future.
+    assert auth.read_session(KEY, auth.sign_session(KEY, "alice|x", 2**40), 0) is None
+    assert auth.read_session(KEY, auth.sign_session(KEY, "alice|9999999999", 5), 10) is None
+
+
+def test_scrypt_parameters_are_probed_with_memory_sized_from_them() -> None:
+    salt = bytes(16)
+    n, r, p = 2**15, 8, 1
+    digest = hashlib.scrypt(b"pw", salt=salt, n=n, r=r, p=p, maxmem=auth.scrypt_maxmem(n, r, p), dklen=32)
+    heavier = auth.Operator(user="heavy", n=n, r=r, p=p, salt=salt, hash=digest)
+    # Control: under OpenSSL's default ceiling these parameters do not run at all.
+    with pytest.raises(ValueError):
+        hashlib.scrypt(b"pw", salt=salt, n=n, r=r, p=p, dklen=32)
+    auth.probe_operator(heavier, position=1)
+    assert _verify((heavier,), "heavy", "pw") is True
+    for bad in (
+        auth.Operator(user="odd", n=3, r=8, p=1, salt=salt, hash=digest),
+        auth.Operator(user="huge", n=2**30, r=8, p=1, salt=salt, hash=digest),
+    ):
+        with pytest.raises(auth.OperatorFormatError, match="entry #4 carries scrypt parameters"):
+            auth.probe_operator(bad, position=4)
+
+
+def test_a_tampered_or_malformed_session_is_no_session() -> None:
+    token = auth.sign_session(KEY, "alice", 2**40)
+    payload, signature = token.split(".")
+    assert auth.read_session(KEY, token, 0) == "alice"
+    for broken in (
+        None, "", payload, f".{signature}", f"{payload}.", f"{payload}x.{signature}",
+        f"{payload}.{signature}x", "é.é", auth.sign_session("another-key-" + "k" * 30, "alice", 2**40),
+    ):
+        assert auth.read_session(KEY, broken, 0) is None, broken
+
+
+def test_a_csrf_token_belongs_to_one_session_and_is_never_a_session_signature() -> None:
+    first = auth.sign_session(KEY, "alice", 2**40)
+    second = auth.sign_session(KEY, "alice", 2**40 + 1)
+    token = auth.csrf_token(KEY, first)
+    assert auth.csrf_matches(KEY, first, token) is True
+    for presented in (None, "", auth.csrf_token(KEY, second), auth.csrf_token("x" * 40, first), token + "A"):
+        assert auth.csrf_matches(KEY, first, presented) is False
+    assert auth.read_session(KEY, f"{first.split('.')[0]}.{token}", 0) is None
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_the_login_limiter_counts_per_account_and_across_accounts_in_a_window() -> None:
+    clock = _Clock()
+    limiter = auth.LoginLimiter(
+        max_failures_per_account=2, max_failures_global=3, window_seconds=60, clock=clock
+    )
+    assert limiter.retry_after("alice") is None
+    limiter.record_failure("alice")
+    clock.now += 10
+    limiter.record_failure("alice")
+    assert limiter.retry_after("alice") == 50  # until the first failure leaves the window
+    assert limiter.retry_after("bob") is None
+    limiter.record_failure("bob")
+    assert limiter.retry_after("bob") == 50  # global full
+    assert limiter.retry_after("carol") == 50
+    clock.now += 50  # the first failure leaves the window
+    assert limiter.retry_after("carol") is None
+    assert limiter.retry_after("alice") is None  # one failure left in its window
+    limiter.record_success("bob")
+    clock.now += 100
+    assert limiter.retry_after("alice") is None and limiter.retry_after("bob") is None
+
+
+def test_a_success_clears_only_that_accounts_failures() -> None:
+    clock = _Clock()
+    limiter = auth.LoginLimiter(
+        max_failures_per_account=2, max_failures_global=4, window_seconds=60, clock=clock
+    )
+    limiter.record_failure("alice")
+    limiter.record_failure("bob")
+    limiter.record_success("alice")
+    limiter.record_failure("alice")
+    assert limiter.retry_after("alice") is None  # one failure since the success
+    limiter.record_failure("bob")
+    assert limiter.retry_after("bob") is not None  # bob's two were not cleared
+    assert limiter.retry_after("carol") is not None  # the success did not shrink the global count
+
+
+def test_the_verify_gate_admits_up_to_its_limit() -> None:
+    gate = auth.VerifyGate(2)
+    assert gate.try_acquire() and gate.try_acquire()
+    assert gate.try_acquire() is False
+    gate.release()
+    assert gate.try_acquire() is True
+
+
+def test_the_credential_helper_reads_the_password_from_stdin_only() -> None:
+    pytest.importorskip("psycopg")  # credential.py imports the admin config module
+
+    def run(*args: str, stdin: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "wm_runtime_vault.admin.credential", *args],
+            input=stdin, capture_output=True, text=True, timeout=60, check=False,
+        )
+
+    short = run("alice", stdin="too-short\n")
+    assert short.returncode == 1 and "too-short" not in short.stderr + short.stdout
+    bad_name = run("alice|x", stdin="long enough password\n")
+    assert bad_name.returncode == 2
+    issued = run("alice", stdin="long enough password\n")
+    assert issued.returncode == 0, issued.stderr
+    assert "long enough password" not in issued.stdout
+    operators = auth.parse_operators(issued.stdout.strip())
+    # The trailing newline is the terminator, not part of the password.
+    assert _verify(operators, "alice", "long enough password") is True

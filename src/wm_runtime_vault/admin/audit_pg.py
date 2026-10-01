@@ -1,0 +1,247 @@
+"""Read-only queries over the PostgreSQL audit projection (wmah-data `vault_audit`).
+
+The DSN is the shared wm_user one. psycopg opens every transaction as `BEGIN READ ONLY`
+(read_only=True with autocommit off): pgbouncer does not forward startup `options`, so a
+default_transaction_read_only carried in the DSN would never reach the server. wm_user
+owns the vault_audit schema, so this is bug prevention, not a defence against a
+compromised app — such an app could open a read-write transaction itself.
+
+Columns are read from vault_audit.audit_events as defined by wmah-data V007, V013
+(can_decrypt), V034 and V042 (reason). SELECT only.
+"""
+
+from __future__ import annotations
+
+import binascii
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import psycopg
+from psycopg.rows import dict_row
+
+from wm_runtime_vault.admin.auth import b64url_decode, b64url_encode
+from wm_runtime_vault.admin.config import (
+    ADMIN_PROVENANCE,
+    ADMIN_SERVICE_SEGMENT,
+    OVERVIEW_WINDOW_HOURS,
+    OWN_SECRET_RECENT_LIMIT,
+    PG_CONNECT_TIMEOUT_SECONDS,
+    PROVENANCE_TOP_LIMIT,
+)
+
+_AUDIT_COLUMNS = (
+    "stream_entry_id",
+    "event_type",
+    "occurred_at",
+    "secret_path",
+    "version",
+    "key_id",
+    "active_version",
+    "prior_active_version",
+    "provenance",
+    "principal",
+    "operation",
+    "prefix",
+    "path_count",
+    "is_active_read",
+    "deleted_version_count",
+    "actor",
+    "outcome",
+    "is_lifecycle",
+    "can_decrypt",
+    "reason",
+)
+
+# env and service come from the path an event names, or from the prefix a list asked
+# for. An unscoped list has neither and matches no env/service filter.
+_SCOPE = "coalesce(secret_path, prefix)"
+
+
+@dataclass(frozen=True)
+class AuditCursor:
+    """Keyset position: the (occurred_at, stream_entry_id) of the last row served.
+
+    stream_entry_id breaks ties between events with the same occurred_at, so a page
+    boundary falling inside a tie neither repeats nor skips a row.
+    """
+
+    occurred_at: datetime
+    entry_id: str
+
+    def encode(self) -> str:
+        payload = {"t": self.occurred_at.isoformat(), "id": self.entry_id}
+        return b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+
+    @classmethod
+    def decode(cls, text: str) -> AuditCursor:
+        try:
+            payload = json.loads(b64url_decode(text).decode("utf-8"))
+            occurred_at = datetime.fromisoformat(payload["t"])
+            entry_id = payload["id"]
+        except (binascii.Error, ValueError, KeyError, TypeError):
+            raise ValueError("audit cursor is not readable") from None
+        if occurred_at.tzinfo is None or not isinstance(entry_id, str) or not entry_id:
+            raise ValueError("audit cursor is not readable")
+        return cls(occurred_at=occurred_at, entry_id=entry_id)
+
+
+@dataclass(frozen=True)
+class AuditFilters:
+    limit: int
+    env: str | None = None
+    service: str | None = None
+    path: str | None = None
+    actor: str | None = None
+    action: str | None = None
+    operation: str | None = None
+    result: str | None = None
+    since: datetime | None = None
+    until: datetime | None = None
+    cursor: AuditCursor | None = None
+
+
+class AuditReader:
+    def __init__(self, dsn: str) -> None:
+        self._dsn = dsn
+
+    @asynccontextmanager
+    async def read_only_connection(self) -> AsyncIterator[psycopg.AsyncConnection[dict[str, Any]]]:
+        """The one way this app talks to PostgreSQL: a fresh, read-only, non-autocommit
+        connection, rolled back and closed when the block ends."""
+        connection = await psycopg.AsyncConnection.connect(
+            self._dsn,
+            autocommit=False,
+            row_factory=dict_row,
+            connect_timeout=PG_CONNECT_TIMEOUT_SECONDS,
+        )
+        try:
+            await connection.set_read_only(True)
+            yield connection
+            await connection.rollback()
+        finally:
+            await connection.close()
+
+    async def search(self, filters: AuditFilters) -> dict[str, Any]:
+        clauses: list[str] = []
+        params: dict[str, Any] = {"limit": filters.limit + 1}
+        for column_sql, name, value in (
+            (f"split_part({_SCOPE}, '/', 1)", "env", filters.env),
+            (f"split_part({_SCOPE}, '/', 2)", "service", filters.service),
+            ("secret_path", "path", filters.path),
+            ("actor", "actor", filters.actor),
+            ("event_type", "action", filters.action),
+            ("operation", "operation", filters.operation),
+            ("outcome", "result", filters.result),
+        ):
+            if value is not None:
+                clauses.append(f"{column_sql} = %({name})s")
+                params[name] = value
+        if filters.since is not None:
+            clauses.append("occurred_at >= %(since)s")
+            params["since"] = filters.since
+        if filters.until is not None:
+            clauses.append("occurred_at < %(until)s")
+            params["until"] = filters.until
+        if filters.cursor is not None:
+            clauses.append("(occurred_at, stream_entry_id) < (%(cursor_at)s, %(cursor_id)s)")
+            params["cursor_at"] = filters.cursor.occurred_at
+            params["cursor_id"] = filters.cursor.entry_id
+        where = f"where {' and '.join(clauses)}" if clauses else ""
+        query = (
+            f"select {', '.join(_AUDIT_COLUMNS)} from vault_audit.audit_events {where} "
+            "order by occurred_at desc, stream_entry_id desc limit %(limit)s"
+        )
+        async with self.read_only_connection() as connection:
+            rows = await (await connection.execute(query, params)).fetchall()
+        page = rows[: filters.limit]
+        next_cursor = None
+        if len(rows) > filters.limit:
+            last = page[-1]
+            next_cursor = AuditCursor(last["occurred_at"], last["stream_entry_id"]).encode()
+        return {"items": [_audit_item(row) for row in page], "next_cursor": next_cursor}
+
+    async def overview(self) -> dict[str, Any]:
+        params = {
+            "window_hours": OVERVIEW_WINDOW_HOURS,
+            "admin_provenance": ADMIN_PROVENANCE,
+            "own_service": ADMIN_SERVICE_SEGMENT,
+            "own_limit": OWN_SECRET_RECENT_LIMIT,
+            "top_limit": PROVENANCE_TOP_LIMIT,
+        }
+        async with self.read_only_connection() as connection:
+            counts = await (await connection.execute(_OVERVIEW_COUNTS_SQL, params)).fetchone()
+            provenance = await (await connection.execute(_PROVENANCE_TOP_SQL, params)).fetchall()
+            own_writes = await (await connection.execute(_OWN_SECRET_WRITES_SQL, params)).fetchall()
+        return {
+            "counts": dict(counts or {}),
+            "read_access_by_provenance": [dict(row) for row in provenance],
+            "own_secret_writes": {
+                "total": own_writes[0]["total"] if own_writes else 0,
+                "recent": [
+                    {key: value for key, value in row.items() if key != "total"}
+                    for row in own_writes
+                ],
+            },
+        }
+
+
+def _audit_item(row: dict[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    path = item.get("secret_path")
+    item["own_secret"] = bool(path) and path.split("/")[1:2] == [ADMIN_SERVICE_SEGMENT]
+    return item
+
+
+# Ported from wmah-ops-console's vault read-model (vite.config.ts vaultReadModel, the KPI
+# query), with one deliberate change: the keyless count leaves out this app's own events.
+# The app lists the inventory without the master key, so every page view would otherwise
+# raise the very signal that is meant to catch keyless CLI access. The exclusion is
+# `IS DISTINCT FROM`, never `<>`: CLI events carry provenance NULL, and `NULL <> 'admin_ui'`
+# is NULL — `<>` would drop exactly the rows the figure exists to count, permanently.
+# The excluded events are counted on their own line, so the split is visible.
+_OVERVIEW_COUNTS_SQL = """
+select count(*)::int as total,
+       count(*) filter (where is_lifecycle)::int as lifecycle,
+       count(*) filter (where not is_lifecycle)::int as access,
+       count(*) filter (where event_type = 'read_access'
+                        and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
+         as read_access_24h,
+       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+                        and can_decrypt is true)::int as keyed_24h,
+       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+                        and can_decrypt is false
+                        and provenance is distinct from %(admin_provenance)s)::int as keyless_24h,
+       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+                        and can_decrypt is false
+                        and provenance is not distinct from %(admin_provenance)s)::int
+         as keyless_admin_ui_24h,
+       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+                        and can_decrypt is null)::int as unobserved_24h,
+       count(*) filter (where event_type = 'permission_denied')::int as denied,
+       count(*) filter (where event_type = 'decrypt_failure')::int as decrypt_failures
+from vault_audit.audit_events
+"""
+
+_PROVENANCE_TOP_SQL = """
+select provenance, count(*)::int as events
+from vault_audit.audit_events
+where event_type = 'read_access'
+group by provenance
+order by events desc, provenance nulls last
+limit %(top_limit)s
+"""
+
+# Lifecycle events on the app's own secrets: these change who can sign in (or how the app
+# reaches Redis/PG) at the next restart, so they are surfaced on their own.
+_OWN_SECRET_WRITES_SQL = """
+select occurred_at, event_type, secret_path, version, actor, provenance,
+       count(*) over ()::int as total
+from vault_audit.audit_events
+where is_lifecycle and split_part(secret_path, '/', 2) = %(own_service)s
+order by occurred_at desc, stream_entry_id desc
+limit %(own_limit)s
+"""

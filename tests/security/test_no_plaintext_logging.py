@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from pathlib import Path
 
@@ -335,3 +336,91 @@ def test_reveal_logging_does_not_leak_plaintext_or_the_reason(caplog) -> None:
     for record in caplog.records:
         assert SECRET_VALUE not in str(record.__dict__)
         assert REVEAL_REASON not in str(record.__dict__)
+
+
+ADMIN_VALUE = "CANARY-admin-log-value"
+ADMIN_REASON = "INC-7 admin note that must stay out of the process log"
+ADMIN_WRONG_PASSWORD = "CANARY-admin-wrong-password"
+ADMIN_PATH = "dev/wmah-demo/LOGGED_TOKEN"
+
+
+@pytest.mark.parametrize("backend_kind", ["fake", "real"])
+def test_admin_app_requests_leak_no_value_reason_or_password(
+    backend_kind: str,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every admin path that handles a value, a reason or a password — sign-in (failed and
+    good), write, reveal, a reveal withheld for want of an audit record, and the 400/403/
+    404/422 refusals — through every logger in the process (uvicorn's included), rendered
+    the way the app's own formatter writes them, and through every error body."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("psycopg")
+    from tests.integration import _admin_harness as harness
+    from tests.integration._docker_lane import REQUIRE_REDIS_ENV, require_docker
+    from tests.integration.test_real_redis_contracts import _wait_for_redis_ready
+    from wm_runtime_vault.admin._log import JsonLineFormatter
+    from wm_runtime_vault.admin.config import API_PREFIX, DEV_KEY_ENV
+
+    caplog.set_level(logging.DEBUG)
+    secrets_url = f"{API_PREFIX}/secrets"
+    reveal_url = harness.secret_url(ADMIN_PATH, "/reveal")
+    error_bodies: list[str] = []
+    with contextlib.ExitStack() as cleanup:
+        if backend_kind == "fake":
+            backend: object = harness.FakeBackend()
+        else:
+            require_docker(require_env=REQUIRE_REDIS_ENV, purpose="the admin log-leak test")
+            container_id = harness.start_redis_container(tmp_path / "redis")
+            cleanup.callback(harness.docker, "rm", "-f", container_id)
+            urls = harness.redis_urls_for(container_id)
+            _wait_for_redis_ready(urls["root"])
+            backend = harness.RealBackend(urls)
+        harness.install_dev_master_key(tmp_path / "home", monkeypatch)
+        keyed = {DEV_KEY_ENV: "1"}
+        with harness.running_app(backend, monkeypatch, **keyed) as client:  # type: ignore[arg-type]
+            error_bodies.append(client.login(harness.OPERATOR, ADMIN_WRONG_PASSWORD).text)
+            client.signed_in()
+            written = client.post(
+                secrets_url, json={"path": ADMIN_PATH, "value": ADMIN_VALUE, "activate": True}
+            )
+            assert written.status_code == 200, written.text
+            error_bodies.append(written.text)
+            revealed = client.post(reveal_url, json={"reason": ADMIN_REASON})
+            assert revealed.status_code == 200 and revealed.json()["value"] == ADMIN_VALUE
+            refusals = [
+                client.post(secrets_url, json={"value": ADMIN_VALUE}),
+                client.post(secrets_url, json={"path": "bad", "value": ADMIN_VALUE}),
+                client.post(reveal_url, json={"reason": ADMIN_REASON, "version": "nope"}),
+                client.post(reveal_url, json={"reason": ADMIN_REASON}, with_csrf=False),
+            ]
+            assert [r.status_code for r in refusals] == [422, 400, 404, 403]
+            error_bodies += [r.text for r in refusals]
+        with harness.running_app(  # type: ignore[arg-type]
+            backend, monkeypatch, redis_user="nostream", **keyed
+        ) as client:
+            client.signed_in()
+            withheld = client.post(reveal_url, json={"reason": ADMIN_REASON})
+            assert withheld.status_code == 503
+            error_bodies.append(withheld.text)
+
+    events = [record.getMessage() for record in caplog.records]
+    for expected in (
+        "vault_admin_login_failure",
+        "vault_admin_login_success",
+        "runtime_vault_secret_write",
+        "runtime_vault_reveal_authorized",
+        "vault_admin_reveal_withheld",
+        "vault_admin_csrf_rejected",
+    ):
+        assert expected in events, expected
+    formatter = JsonLineFormatter()
+    forbidden = (ADMIN_VALUE, ADMIN_REASON, ADMIN_WRONG_PASSWORD, harness.OPERATOR_PASSWORD, "ciphertext")
+    for record in caplog.records:
+        rendered = formatter.format(record) + str(record.__dict__)
+        for text in forbidden:
+            assert text not in rendered, (record.getMessage(), text)
+    for body in error_bodies:
+        for text in forbidden:
+            assert text not in body, text

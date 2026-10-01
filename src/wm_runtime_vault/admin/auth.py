@@ -1,0 +1,321 @@
+"""Operator credentials, sessions, CSRF tokens and login throttling for the admin app.
+
+The operator list uses the ops-console credential format so one provisioning habit covers
+both consoles: `user:scrypt$N$r$p$salt$hash`, entries separated by `;` or newlines, salt
+and hash in unpadded base64url. The algorithm mirrors wmah-ops-console server/auth.ts
+(formatOperator / parseOperators / verifyPassword / signSession / readSession); a fixed
+vector produced by that implementation pins the compatibility in the tests.
+
+Standard library only (hashlib, hmac), so this module imports without the admin extra.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import hmac
+import math
+import re
+import secrets
+import time
+from collections import deque
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+
+# The parameters new credentials are issued with — the same values ops-console issues, so
+# a line from either helper verifies in both. Older or newer lines carry their own
+# parameters in the string and are verified with those.
+SCRYPT_N = 16384
+SCRYPT_R = 8
+SCRYPT_P = 1
+SCRYPT_KEY_LEN = 32
+SCRYPT_SALT_LEN = 16
+
+# fullmatch, so `|` can never appear: the session payload is `user|exp`, and a name
+# carrying the separator would let a signed session re-read its own expiry (ops-console
+# review MED-1). Enforced where a credential is formatted, parsed, and read back.
+USER_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+_CREDENTIAL_RE = re.compile(r"scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9_-]+)\$([A-Za-z0-9_-]+)")
+_ENTRY_SEPARATOR_RE = re.compile(r"[;\n]")
+_CSRF_LABEL = b"csrf:"
+
+
+class OperatorFormatError(ValueError):
+    """An operator entry that cannot be used. The message never quotes the entry."""
+
+
+@dataclass(frozen=True)
+class Operator:
+    user: str
+    n: int
+    r: int
+    p: int
+    salt: bytes = field(repr=False)
+    hash: bytes = field(repr=False)
+
+
+# Verified against when the user is unknown, so an unknown name costs the same scrypt run
+# as a wrong password and the response time does not say which names exist.
+_DUMMY = Operator(
+    user="",
+    n=SCRYPT_N,
+    r=SCRYPT_R,
+    p=SCRYPT_P,
+    salt=bytes(SCRYPT_SALT_LEN),
+    hash=bytes(SCRYPT_KEY_LEN),
+)
+
+
+def b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def b64url_decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def scrypt_maxmem(n: int, r: int, p: int) -> int:
+    """The exact memory OpenSSL's scrypt needs for these parameters (B + V buffers).
+
+    hashlib.scrypt otherwise uses OpenSSL's default ceiling of 32 MiB, under which a
+    credential issued with N=32768 cannot be verified at all.
+    """
+    return 128 * r * p + 128 * r * (n + 2)
+
+
+def _scrypt(password: str, operator: Operator) -> bytes:
+    return hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=operator.salt,
+        n=operator.n,
+        r=operator.r,
+        p=operator.p,
+        maxmem=scrypt_maxmem(operator.n, operator.r, operator.p),
+        dklen=len(operator.hash),
+    )
+
+
+def format_operator(user: str, password: str) -> str:
+    if not USER_RE.fullmatch(user):
+        raise OperatorFormatError("operator name must match [A-Za-z0-9._-]+")
+    salt = secrets.token_bytes(SCRYPT_SALT_LEN)
+    issued = Operator(
+        user=user, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, salt=salt, hash=bytes(SCRYPT_KEY_LEN)
+    )
+    digest = _scrypt(password, issued)
+    return f"{user}:scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${b64url_encode(salt)}${b64url_encode(digest)}"
+
+
+def parse_operators(raw: str) -> tuple[Operator, ...]:
+    """Parse the operator list. Any unusable entry raises — never a quietly shorter roster.
+
+    Skipping a malformed line would lock exactly one operator out while everyone else
+    still signs in, so nothing would look wrong. Errors name the entry by its 1-based
+    position: the entry itself holds a password hash and is not repeated anywhere.
+    """
+    entries = [entry.strip() for entry in _ENTRY_SEPARATOR_RE.split(raw)]
+    operators: list[Operator] = []
+    for position, entry in enumerate((entry for entry in entries if entry), start=1):
+        user, separator, credential = entry.partition(":")
+        if not separator or not user:
+            raise OperatorFormatError(f"operator entry #{position} has no 'user:' prefix")
+        if not USER_RE.fullmatch(user):
+            raise OperatorFormatError(
+                f"operator entry #{position} has a name outside [A-Za-z0-9._-]+"
+            )
+        match = _CREDENTIAL_RE.fullmatch(credential)
+        if match is None:
+            raise OperatorFormatError(f"operator entry #{position} has an unreadable credential")
+        if any(operator.user == user for operator in operators):
+            raise OperatorFormatError(
+                f"operator entry #{position} repeats an earlier name — one of the two "
+                "passwords would silently never work"
+            )
+        try:
+            salt = b64url_decode(match.group(4))
+            digest = b64url_decode(match.group(5))
+        except (binascii.Error, ValueError):
+            raise OperatorFormatError(
+                f"operator entry #{position} has an unreadable credential"
+            ) from None
+        if not digest:
+            raise OperatorFormatError(f"operator entry #{position} has an empty hash")
+        operators.append(
+            Operator(
+                user=user,
+                n=int(match.group(1)),
+                r=int(match.group(2)),
+                p=int(match.group(3)),
+                salt=salt,
+                hash=digest,
+            )
+        )
+    return tuple(operators)
+
+
+def probe_operator(operator: Operator, *, position: int) -> None:
+    """Run the operator's scrypt parameters once, so an unusable credential fails at start.
+
+    Parsing only proves the digits are digits. A parameter set this runtime cannot execute
+    would otherwise pass start-up and fail on the first login — ops-console review MED-2.
+    """
+    try:
+        _scrypt("startup-probe", operator)
+    except (ValueError, OverflowError, MemoryError) as exc:
+        raise OperatorFormatError(
+            f"operator entry #{position} carries scrypt parameters this runtime cannot "
+            f"execute ({type(exc).__name__}); re-issue it with "
+            "python -m wm_runtime_vault.admin.credential"
+        ) from None
+
+
+async def verify_password(operators: Sequence[Operator], user: str, password: str) -> bool:
+    """Constant-shape verification, off the event loop.
+
+    hashlib.scrypt releases the GIL, so a worker thread keeps one login from stalling every
+    other request for the duration of the hash; the caller bounds how many run at once.
+    """
+    operator = next((candidate for candidate in operators if candidate.user == user), None)
+    target = operator if operator is not None else _DUMMY
+    digest = await asyncio.to_thread(_scrypt, password, target)
+    return operator is not None and hmac.compare_digest(digest, target.hash)
+
+
+def sign_session(key: str, user: str, expires_at: int) -> str:
+    payload = b64url_encode(f"{user}|{expires_at}".encode("utf-8"))
+    return f"{payload}.{_sign(key, payload.encode('ascii'))}"
+
+
+def read_session(key: str, token: str | None, now: int) -> str | None:
+    """The operator a session token names, or None. Signature first, then expiry."""
+    if not token:
+        return None
+    payload, dot, signature = token.partition(".")
+    if not dot or not payload:
+        return None
+    try:
+        payload_bytes = payload.encode("ascii")
+    except UnicodeEncodeError:
+        return None
+    if not hmac.compare_digest(signature.encode("utf-8"), _sign(key, payload_bytes).encode("ascii")):
+        return None
+    try:
+        raw = b64url_decode(payload).decode("utf-8")
+    except (binascii.Error, ValueError):
+        return None
+    # The LAST separator: USER_RE already keeps `|` out of names, and splitting from the
+    # right means a name that slipped past it still cannot move the expiry field.
+    user, bar, expiry = raw.rpartition("|")
+    if not bar or not user or not expiry.isascii() or not expiry.isdigit():
+        return None
+    if not USER_RE.fullmatch(user):
+        return None
+    if int(expiry) <= now:
+        return None
+    return user
+
+
+def csrf_token(key: str, session_token: str) -> str:
+    """A token bound to one session: only a holder of the session key can derive it.
+
+    The label keeps the two HMAC uses apart — a session payload is base64url and can never
+    begin with `csrf:`, so no CSRF token is ever also a valid session signature.
+    """
+    return _sign(key, _CSRF_LABEL + session_token.encode("utf-8"))
+
+
+def csrf_matches(key: str, session_token: str, presented: str | None) -> bool:
+    if not presented:
+        return False
+    return hmac.compare_digest(
+        presented.encode("utf-8"), csrf_token(key, session_token).encode("ascii")
+    )
+
+
+def _sign(key: str, message: bytes) -> str:
+    return b64url_encode(hmac.new(key.encode("utf-8"), message, hashlib.sha256).digest())
+
+
+class VerifyGate:
+    """Caps how many password verifications run at once (ops-console MAX_INFLIGHT_VERIFY).
+
+    Acquire and release are synchronous on purpose: with no await between the check and
+    the increment, concurrent requests on the event loop cannot all observe a free slot.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._inflight = 0
+
+    def try_acquire(self) -> bool:
+        if self._inflight >= self._limit:
+            return False
+        self._inflight += 1
+        return True
+
+    def release(self) -> None:
+        self._inflight -= 1
+
+
+class LoginLimiter:
+    """Failed-login throttle, per account AND across all accounts, in a sliding window.
+
+    Per-IP limiting would be meaningless here: every request reaches the app through the
+    SSH tunnel and arrives from 127.0.0.1. While a limit is reached, attempts are refused
+    before any password is checked — a correct password included — until the oldest
+    counted failure leaves the window. A success clears that account's failures only.
+
+    Memory is bounded by the global limit: a failure is only recorded when the attempt was
+    admitted, and admission stops once the global window is full.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_failures_per_account: int,
+        max_failures_global: int,
+        window_seconds: int,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._per_account = max_failures_per_account
+        self._global = max_failures_global
+        self._window = window_seconds
+        self._clock = clock
+        self._failures: deque[float] = deque()
+        self._account_failures: dict[str, deque[float]] = {}
+
+    def retry_after(self, user: str) -> int | None:
+        """Seconds until an attempt for this account is admitted again, or None if now."""
+        now = self._clock()
+        self._prune(now)
+        waits: list[float] = []
+        if len(self._failures) >= self._global:
+            waits.append(self._failures[0] + self._window - now)
+        account = self._account_failures.get(user)
+        if account is not None and len(account) >= self._per_account:
+            waits.append(account[0] + self._window - now)
+        if not waits:
+            return None
+        return max(1, math.ceil(max(waits)))
+
+    def record_failure(self, user: str) -> None:
+        now = self._clock()
+        self._failures.append(now)
+        self._account_failures.setdefault(user, deque()).append(now)
+
+    def record_success(self, user: str) -> None:
+        self._account_failures.pop(user, None)
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self._window
+        while self._failures and self._failures[0] <= cutoff:
+            self._failures.popleft()
+        for user in list(self._account_failures):
+            account = self._account_failures[user]
+            while account and account[0] <= cutoff:
+                account.popleft()
+            if not account:
+                del self._account_failures[user]
