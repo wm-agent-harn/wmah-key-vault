@@ -18,8 +18,8 @@ import json
 import logging
 import time
 import traceback
-from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any, TypeVar
@@ -478,9 +478,10 @@ def create_app(
         path = _path_from_segments(env, service, name)
         env, service, name = path.split("/", 2)
         store = keyless_store(await vault_redis.master_client())
-        versions = await store.list_secret_versions(
-            env=env, service=service, secret_name=name, actor=user
-        )
+        with _refused_input():
+            versions = await store.list_secret_versions(
+                env=env, service=service, secret_name=name, actor=user
+            )
         if not versions:
             raise ApiError(404, "not_found", "no such secret or version")
         return _secret_view(path, versions)
@@ -494,17 +495,18 @@ def create_app(
         path = _canonical_path(body.path)
         env, service, name = path.split("/", 2)
         _check_value(body.value)
-        metadata = await run_keyed(
-            lambda store: store.write_secret(
-                path=path,
-                value=body.value,
-                env=env,
-                service=service,
-                secret_name=name,
-                activate=body.activate,
-                actor=user,
+        with _refused_input():
+            metadata = await run_keyed(
+                lambda store: store.write_secret(
+                    path=path,
+                    value=body.value,
+                    env=env,
+                    service=service,
+                    secret_name=name,
+                    activate=body.activate,
+                    actor=user,
+                )
             )
-        )
         return {**asdict(metadata), "restart_required": service == ADMIN_SERVICE_SEGMENT}
 
     @app.post(f"{API_PREFIX}/secrets/{{env}}/{{service}}/{{name}}/activate")
@@ -518,11 +520,12 @@ def create_app(
         path = _path_from_segments(env, service, name)
         env, service, name = path.split("/", 2)
         version = _canonical_version(body.version)
-        activation = await run_keyed(
-            lambda store: store.set_active_version(
-                env=env, service=service, secret_name=name, version=version, actor=user
+        with _refused_input():
+            activation = await run_keyed(
+                lambda store: store.set_active_version(
+                    env=env, service=service, secret_name=name, version=version, actor=user
+                )
             )
-        )
         return {**asdict(activation), "restart_required": service == ADMIN_SERVICE_SEGMENT}
 
     @app.post(f"{API_PREFIX}/secrets/{{env}}/{{service}}/{{name}}/reveal")
@@ -535,6 +538,7 @@ def create_app(
     ) -> JSONResponse:
         path = _path_from_segments(env, service, name)
         try:
+            _refuse_nul(body.reason)
             reason = canonical_reveal_reason(body.reason)
         except ValueError:
             raise ApiError(
@@ -559,7 +563,8 @@ def create_app(
                     "the reveal could not be recorded, so nothing was disclosed",
                 ) from None
 
-        resolved = await run_keyed(disclose)
+        with _refused_input():
+            resolved = await run_keyed(disclose)
         return JSONResponse(
             {
                 "path": resolved.path,
@@ -592,10 +597,12 @@ def create_app(
         for name, moment in (("since", since), ("until", until)):
             if moment is not None and moment.tzinfo is None:
                 raise ApiError(400, "invalid_time", f"{name} must carry a UTC offset")
-        # PostgreSQL text cannot hold NUL; refused here rather than as a driver error.
-        filters = (env, service, path, actor, action, operation, result)
-        if any("\x00" in value for value in filters if value):
-            raise ApiError(400, "invalid_filter", "filters must not contain NUL (0x00)")
+        try:
+            _refuse_nul(*(v for v in (env, service, path, actor, action, operation, result) if v))
+        except ValueError:
+            raise ApiError(
+                400, "invalid_filter", "filters must not contain NUL (0x00)"
+            ) from None
         try:
             position = AuditCursor.decode(cursor) if cursor else None
         except ValueError:
@@ -763,8 +770,36 @@ def _set_session_cookie(response: Response, token: str, *, max_age: int) -> None
     )
 
 
+def _refuse_nul(*values: str) -> None:
+    """Refuse U+0000 at the HTTP edge, whatever the store would do with it.
+
+    PostgreSQL text cannot hold NUL, and one audit field carrying it stalls wmah-data's
+    sink for every event after it. The store refuses it too (PR #68); this check does not
+    lean on that. Raised as ValueError so each caller maps it to its own 400.
+    """
+    if any("\x00" in value for value in values):
+        raise ValueError("NUL is not accepted")
+
+
+@contextmanager
+def _refused_input() -> Iterator[None]:
+    """A ValueError from the store, on input that came from the request, becomes a 400.
+
+    The store says what it refused in its message; that message is not passed on, so the
+    body repeats nothing the caller sent — the same rule as the 422 handler. Used only
+    around store calls whose arguments come from the request: an inventory read that
+    trips on a malformed stored path is a server fault and stays a 500.
+    """
+    try:
+        yield
+    except ValueError:
+        log_event("vault_admin_input_refused_by_store", logging.WARNING)
+        raise ApiError(400, "invalid_input", "the request was refused as invalid input") from None
+
+
 def _canonical_path(path: str) -> str:
     try:
+        _refuse_nul(path)
         return canonical_runtime_vault_path(path)
     except ValueError:
         raise ApiError(400, "invalid_path", "a path is env/service/secret_name") from None
@@ -772,6 +807,7 @@ def _canonical_path(path: str) -> str:
 
 def _path_from_segments(env: str, service: str, name: str) -> str:
     try:
+        _refuse_nul(env, service, name)
         return build_runtime_vault_path(env=env, service=service, secret_name=name)
     except ValueError:
         raise ApiError(400, "invalid_path", "a path is env/service/secret_name") from None
@@ -779,6 +815,7 @@ def _path_from_segments(env: str, service: str, name: str) -> str:
 
 def _canonical_version(version: str) -> str:
     try:
+        _refuse_nul(version)
         return canonical_specific_version(version)
     except ValueError:
         raise ApiError(

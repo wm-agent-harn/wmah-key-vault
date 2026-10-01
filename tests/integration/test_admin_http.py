@@ -642,6 +642,7 @@ def test_a_nul_in_any_text_that_reaches_the_audit_trail_is_refused_before_redis(
     backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes
 ) -> None:
     # PostgreSQL text cannot hold U+0000, and one such audit field would stall the sink.
+    # The app refuses it at its own edge; the store's refusal (PR #68) is a second layer.
     _seed(backend, master_key)
     with running_app(backend, monkeypatch, **KEYED) as client:
         client.signed_in()
@@ -652,11 +653,18 @@ def test_a_nul_in_any_text_that_reaches_the_audit_trail_is_refused_before_redis(
             (client.post(SECRETS, json={"path": "dev/wmah-demo/A\x00B", "value": "CANARY-nul"}), "invalid_path"),
             (client.post(secret_url(PATH, "/activate"), json={"version": "v\x002"}), "invalid_version"),
             (client.get(f"{API_PREFIX}/secrets/dev/wmah-demo/API%00TOKEN"), "invalid_path"),
+            (
+                client.post(
+                    f"{API_PREFIX}/secrets/dev/wmah-demo/API%00TOKEN/reveal", json={"reason": REASON}
+                ),
+                "invalid_path",
+            ),
             (client.get(AUDIT, params={"actor": "alice\x00"}), "invalid_filter"),
         ]
         for response, code in refusals:
             assert response.status_code == 400, (code, response.text)
             assert response.json()["error"] == code
+            assert "\x00" not in response.text and "\\u0000" not in response.text
         assert backend.entries() == before_entries
         assert backend.snapshot() == before
 
