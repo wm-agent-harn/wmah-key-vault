@@ -223,6 +223,20 @@ def test_denied_list_all_paths_follows_the_guard_convention_for_prefix() -> None
     assert redis.stream[0]["prefix"] == ""
 
 
+def test_denied_resolution_status_records_the_normalized_version() -> None:
+    """resolution_status normalizes its version BEFORE the guard, like every other guarded
+    method, so a permission_denied entry never carries the raw argument (#67 review 2R)."""
+    redis = _denying_redis()
+    store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+
+    with pytest.raises(RuntimeVaultPermissionError):
+        asyncio.run(store.resolution_status(PATH, "  rv_v1  "))
+
+    assert len(redis.stream) == 1
+    assert redis.stream[0]["event_type"] == "permission_denied"
+    assert redis.stream[0]["version"] == "rv_v1"
+
+
 # --- activate: prior_active_version -------------------------------------------------
 
 
