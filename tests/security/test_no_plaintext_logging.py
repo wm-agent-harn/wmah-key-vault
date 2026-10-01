@@ -8,7 +8,7 @@ import pytest
 
 from tests.integration._fake_redis import FakeRedis, SharedRedisState, runner_env, tamper_envelope_service
 from wm_runtime_vault.bootstrap import RuntimeVaultRunnerError, prepare_runtime_vault_command
-from wm_runtime_vault.models import RuntimeVaultCryptoError
+from wm_runtime_vault.models import RuntimeVaultAuditError, RuntimeVaultCryptoError
 from wm_runtime_vault.store import RuntimeVaultStore
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
@@ -266,3 +266,72 @@ def test_inline_activation_logging_emits_activate_event_without_leaking_plaintex
     assert activate_record.runtime_vault_version == "rv_log_inline_activate_v1"
     assert activate_record.runtime_vault_actor == "writer"
     assert SECRET_VALUE not in caplog.text
+
+
+class _FakeRedisWithStream(FakeRedis):
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.stream: list[dict[str, str]] = []
+
+    async def xadd(self, key: str, fields: dict[str, str]) -> str:
+        self.stream.append(dict(fields))
+        return f"{len(self.stream)}-0"
+
+
+REVEAL_REASON = "INC-4242 operator note that must stay out of the process log"
+
+
+def test_reveal_logging_does_not_leak_plaintext_or_the_reason(caplog) -> None:
+    """All three reveal outcomes — disclosed, audit not written, decrypt failed — through
+    every level of the package logger. The reason is operator free text whose durable home
+    is the audit stream; the process log carries who/what/which version, never why."""
+    caplog.set_level(logging.DEBUG, logger="wm_runtime_vault")
+
+    async def scenario() -> None:
+        state = SharedRedisState()
+        writer = RuntimeVaultStore(FakeRedis(state), key_prefix="lag", master_key=RAW_MASTER_KEY)
+        await writer.write_secret(
+            path=PATH,
+            value=SECRET_VALUE,
+            env="prod",
+            service="wm-lag",
+            secret_name="DATABASE_URL",
+            version="rv_log_reveal_v1",
+            activate=True,
+        )
+
+        disclosed = _FakeRedisWithStream(state)
+        resolved = await RuntimeVaultStore(
+            disclosed, key_prefix="lag", master_key=RAW_MASTER_KEY
+        ).reveal_version(PATH, actor="operator", reason=REVEAL_REASON)
+        assert resolved.value == SECRET_VALUE
+        for entry in disclosed.stream:
+            for field_value in entry.values():
+                assert SECRET_VALUE not in field_value
+
+        # No xadd on the client: the strict emitter refuses before any decrypt.
+        with pytest.raises(RuntimeVaultAuditError):
+            await RuntimeVaultStore(
+                FakeRedis(state), key_prefix="lag", master_key=RAW_MASTER_KEY
+            ).reveal_version(PATH, actor="operator", reason=REVEAL_REASON)
+
+        with pytest.raises(RuntimeVaultCryptoError):
+            await RuntimeVaultStore(
+                _FakeRedisWithStream(state), key_prefix="lag", master_key=OTHER_MASTER_KEY
+            ).reveal_version(PATH, actor="operator", reason=REVEAL_REASON)
+
+    asyncio.run(scenario())
+
+    events = [record.msg for record in caplog.records]
+    assert "runtime_vault_reveal_authorized" in events
+    assert "runtime_vault_audit_emit_failure" not in events  # no-xadd fails before the try
+    assert "runtime_vault_decrypt_failure" in events
+    authorized = next(r for r in caplog.records if r.msg == "runtime_vault_reveal_authorized")
+    assert authorized.runtime_vault_path == PATH
+    assert authorized.runtime_vault_version == "rv_log_reveal_v1"
+    assert authorized.runtime_vault_actor == "operator"
+    assert SECRET_VALUE not in caplog.text
+    assert REVEAL_REASON not in caplog.text
+    for record in caplog.records:
+        assert SECRET_VALUE not in str(record.__dict__)
+        assert REVEAL_REASON not in str(record.__dict__)
