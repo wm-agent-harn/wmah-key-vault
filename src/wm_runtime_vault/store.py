@@ -449,6 +449,7 @@ class RuntimeVaultStore:
         # error rather than fall into the generic except and log a misleading warning.
         if self._master_key is None:
             raise RuntimeVaultMasterKeyRequiredError("write")
+        actor = canonical_audit_actor(actor)
         canonical_path = canonical_runtime_vault_path(path)
         path_env, path_service, path_secret_name = canonical_path.split("/", 2)
         resolved_env = canonical_runtime_vault_field(env, field_name="env")
@@ -577,6 +578,7 @@ class RuntimeVaultStore:
         secret_name: str,
         actor: str | None = None,
     ) -> list[RuntimeVaultSecretMetadata]:
+        actor = canonical_audit_actor(actor)
         path = build_runtime_vault_path(env=env, service=service, secret_name=secret_name)
         async with self._permission_guard("inspect", path=path, actor=actor):
             versions = sorted(await self._redis.smembers(self.path_versions_key(path)))
@@ -624,6 +626,7 @@ class RuntimeVaultStore:
             return await self._get_activation(canonical_path)
 
     async def list_paths(self, prefix: str, *, actor: str | None = None) -> list[str]:
+        actor = canonical_audit_actor(actor)
         canonical_prefix = canonical_runtime_vault_prefix(prefix)
         async with self._permission_guard("list", prefix=canonical_prefix, actor=actor):
             paths = sorted(
@@ -653,6 +656,7 @@ class RuntimeVaultStore:
     # unscoped list is a different disclosure from any prefix, and a placeholder value
     # would read as a prefix that was asked for.
     async def list_all_paths(self, *, actor: str | None = None) -> list[str]:
+        actor = canonical_audit_actor(actor)
         async with self._permission_guard("list", actor=actor):
             paths = sorted(await self._redis.smembers(self.all_paths_key))
             _log_audit_event(
@@ -716,6 +720,7 @@ class RuntimeVaultStore:
     ) -> RuntimeVaultActivation:
         if self._master_key is None:
             raise RuntimeVaultMasterKeyRequiredError("activate")
+        actor = canonical_audit_actor(actor)
         canonical_path = canonical_runtime_vault_path(path)
         resolved_version = canonical_specific_version(version)
         activated_at = utc_now_iso()
@@ -895,6 +900,7 @@ class RuntimeVaultStore:
         resolved_actor = actor.strip()
         if not resolved_actor:
             raise ValueError("runtime vault reveal actor is required")
+        canonical_audit_actor(resolved_actor)
         resolved_reason = canonical_reveal_reason(reason)
         async with self._permission_guard(
             "reveal", path=canonical_path, version=requested_version, actor=resolved_actor
@@ -971,6 +977,7 @@ class RuntimeVaultStore:
     async def delete_secret(self, path: str, actor: str | None = None) -> RuntimeVaultSecretDeletion:
         if self._master_key is None:
             raise RuntimeVaultMasterKeyRequiredError("delete")
+        actor = canonical_audit_actor(actor)
         canonical_path = canonical_runtime_vault_path(path)
         async with self._permission_guard("delete", path=canonical_path, actor=actor):
             deleted = await self._delete_path(
@@ -1221,6 +1228,7 @@ def build_runtime_vault_path(*, env: str, service: str, secret_name: str) -> str
 
 
 def canonical_runtime_vault_path(path: str) -> str:
+    _reject_nul(path, field_name="path")
     stripped = path.strip().strip("/")
     if not stripped:
         raise ValueError("runtime vault path is required")
@@ -1233,6 +1241,7 @@ def canonical_runtime_vault_path(path: str) -> str:
 
 
 def canonical_runtime_vault_prefix(prefix: str) -> str:
+    _reject_nul(prefix, field_name="prefix")
     stripped = prefix.strip().strip("/")
     if not stripped:
         raise ValueError("runtime vault prefix is required")
@@ -1261,6 +1270,7 @@ def canonical_runtime_vault_version(version: str | None) -> str:
 
 
 def canonical_specific_version(version: str) -> str:
+    _reject_nul(version, field_name="version")
     stripped = version.strip()
     if not stripped:
         raise ValueError("runtime vault version is required")
@@ -1271,9 +1281,31 @@ def canonical_specific_version(version: str) -> str:
     return stripped
 
 
+# PostgreSQL text cannot hold U+0000, and wmah-data's vault_audit_sink commits a batch
+# together with its stream checkpoint in ONE transaction — so a single NUL in any field
+# that reaches the audit stream fails that batch and, the checkpoint never advancing,
+# every batch after it: one entry halts replication of the whole stream. Every
+# caller-supplied text that can land in an audit field therefore passes through here
+# before anything touches Redis. The message names the field and never echoes the value.
+def _reject_nul(value: str, *, field_name: str) -> None:
+    if "\x00" in value:
+        raise ValueError(f"runtime vault {field_name} must not contain NUL (0x00)")
+
+
+# Every method that takes an `actor` calls this first (after any master-key guard), so
+# the check is one helper rather than a rule each new entry point must remember. The
+# actor is returned unchanged — None stays None, so a caller without an actor keeps
+# emitting exactly the entry it emitted before.
+def canonical_audit_actor(actor: str | None) -> str | None:
+    if actor is not None:
+        _reject_nul(actor, field_name="actor")
+    return actor
+
+
 def canonical_reveal_reason(reason: str) -> str:
     # Neither message echoes the reason: it is operator free text, and an error string is
     # exactly where a value pasted into it by mistake would otherwise travel next.
+    _reject_nul(reason, field_name="reveal reason")
     stripped = reason.strip()
     if not stripped:
         raise ValueError("runtime vault reveal reason is required")
@@ -1289,6 +1321,7 @@ def canonical_secret_name(secret_name: str) -> str:
 
 
 def canonical_runtime_vault_field(value: str, *, field_name: str) -> str:
+    _reject_nul(value, field_name=field_name)
     stripped = value.strip()
     if not stripped:
         raise ValueError(f"runtime vault {field_name} is required")
