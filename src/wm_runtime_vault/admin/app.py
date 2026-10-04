@@ -51,6 +51,7 @@ from wm_runtime_vault.admin.config import (
     CSRF_HEADER_NAME,
     LOG_NAME_MAX_CHARS,
     LOGIN_BODY_MAX_BYTES,
+    LOGIN_MEDIA_TYPE,
     LOGIN_PATH,
     LOGOUT_PATH,
     MAX_INFLIGHT_VERIFY,
@@ -246,9 +247,13 @@ class _SessionGate:
     one exception: it is how a session is obtained.
     """
 
-    def __init__(self, app: ASGIApp, *, session_key: str) -> None:
+    def __init__(self, app: ASGIApp, *, session_key: str, operator_names: frozenset[str]) -> None:
         self.app = app
         self._session_key = session_key
+        # The signature only proves the session was issued; the operator list says who may
+        # still use it. Removing an operator and restarting must end their sessions even
+        # though the session key (and so every signature) is unchanged.
+        self._operator_names = operator_names
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not _governed(scope["path"]):
@@ -262,6 +267,10 @@ class _SessionGate:
         token = request.cookies.get(SESSION_COOKIE_NAME)
         user = auth.read_session(self._session_key, token, int(time.time()))
         if user is None or token is None:
+            await _error_response(401, "unauthenticated", "sign in first")(scope, receive, send)
+            return
+        if user not in self._operator_names:
+            log_event("vault_admin_session_operator_removed", logging.WARNING, user=user)
             await _error_response(401, "unauthenticated", "sign in first")(scope, receive, send)
             return
         if scope["method"] not in _SAFE_METHODS and not auth.csrf_matches(
@@ -364,7 +373,11 @@ def create_app(
             Middleware(_ErrorBoundary),
             Middleware(_HostAllowlist),
             Middleware(_BodyLimit),
-            Middleware(_SessionGate, session_key=config.session_key),
+            Middleware(
+                _SessionGate,
+                session_key=config.session_key,
+                operator_names=frozenset(operator.user for operator in config.operators),
+            ),
         ],
         exception_handlers={
             RequestValidationError: _validation_error,
@@ -419,6 +432,14 @@ def create_app(
 
     @app.post(LOGIN_PATH)
     async def login(request: Request) -> JSONResponse:
+        # Before anything is counted: a cross-site page can send text/plain (a CORS simple
+        # request) without a preflight, so a sign-in that does not declare JSON is refused
+        # here rather than parsed — otherwise it could drive the attempt limiter from an
+        # operator's browser and lock an account out.
+        if _media_type(request.headers.get("content-type")) != LOGIN_MEDIA_TYPE:
+            raise ApiError(
+                415, "unsupported_media_type", f"send the sign-in as {LOGIN_MEDIA_TYPE}"
+            )
         if not verify_gate.try_acquire():
             log_event("vault_admin_login_busy", logging.WARNING)
             raise ApiError(
@@ -732,6 +753,10 @@ def _secret_view(path: str, versions: list[RuntimeVaultSecretMetadata]) -> dict[
             for version in versions
         ],
     }
+
+
+def _media_type(header: str | None) -> str:
+    return (header or "").split(";", 1)[0].strip().lower()
 
 
 def _login_credentials(body: bytes) -> tuple[str, str]:

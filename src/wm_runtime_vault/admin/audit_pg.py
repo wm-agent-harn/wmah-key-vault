@@ -86,6 +86,10 @@ class AuditCursor:
             raise ValueError("audit cursor is not readable") from None
         if occurred_at.tzinfo is None or not isinstance(entry_id, str) or not entry_id:
             raise ValueError("audit cursor is not readable")
+        # The id is bound into the keyset query; PostgreSQL text cannot hold U+0000, so a
+        # forged cursor carrying one would surface as a driver error (a 500), not a 400.
+        if "\x00" in entry_id:
+            raise ValueError("audit cursor is not readable")
         return cls(occurred_at=occurred_at, entry_id=entry_id)
 
 

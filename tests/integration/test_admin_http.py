@@ -12,9 +12,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import logging
 import secrets
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -44,6 +46,7 @@ from tests.integration._admin_harness import (  # noqa: E402,F401
 )
 from wm_runtime_vault.admin import auth  # noqa: E402
 from wm_runtime_vault.admin.app import create_app  # noqa: E402
+from wm_runtime_vault.admin.audit_pg import AuditCursor  # noqa: E402
 from wm_runtime_vault.admin.config import (  # noqa: E402
     API_PREFIX,
     BASE_PATH,
@@ -150,6 +153,38 @@ def test_a_tampered_expired_or_foreign_session_is_refused(
         for label, cookie in cases.items():
             response = client.get(SESSION_PATH, headers={"cookie": f"{SESSION_COOKIE_NAME}={cookie}"})
             assert response.status_code == 401, label
+
+
+def test_a_session_of_an_operator_removed_from_the_list_is_refused(
+    backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes
+) -> None:
+    # The same session key on both sides of the "restart", so bob's signature still
+    # verifies: only the operator list can end his session (review 1R condition 1).
+    _seed(backend, master_key)
+    alice_only = auth.format_operator(OPERATOR, OPERATOR_PASSWORD)
+    with running_app(backend, monkeypatch, **KEYED) as before_restart:
+        alice = AdminClient(before_restart.base_url).signed_in()
+        bob = AdminClient(before_restart.base_url).signed_in(OTHER_OPERATOR, OTHER_OPERATOR_PASSWORD)
+        assert bob.post(secret_url(PATH, "/reveal"), json={"reason": REASON}).status_code == 200
+    with running_app(backend, monkeypatch, **KEYED, **{OPERATORS_ENV: alice_only}) as after:
+        removed = AdminClient(after.base_url)
+        removed.cookie, removed.csrf = bob.cookie, bob.csrf
+        before_entries = backend.entries()
+        refused = [
+            removed.get(SESSION_PATH),
+            removed.get(INVENTORY),
+            removed.post(secret_url(PATH, "/reveal"), json={"reason": REASON}),
+        ]
+        for response in refused:
+            assert response.status_code == 401, response.text
+            assert response.json()["error"] == "unauthenticated"
+            no_plaintext(response.text, VALUE_V1, VALUE_V2)
+        assert backend.entries() == before_entries
+        # Control: alice's session from the same key still works after the same restart.
+        kept = AdminClient(after.base_url)
+        kept.cookie, kept.csrf = alice.cookie, alice.csrf
+        assert kept.get(SESSION_PATH).status_code == 200
+        assert kept.get(INVENTORY).status_code == 200
 
 
 def test_sign_in_issues_a_session_cookie_scoped_to_this_app(
@@ -298,6 +333,43 @@ def test_failed_sign_ins_are_limited_per_account_and_across_accounts(
         assert client.login(OTHER_OPERATOR, "wrong-3").status_code == 401
         assert client.login(OTHER_OPERATOR, OTHER_OPERATOR_PASSWORD).status_code == 429
         assert client.login("mallory", "anything").status_code == 429
+
+
+def test_a_sign_in_that_is_not_json_is_refused_before_it_counts(
+    backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # text/plain is a CORS simple request any page in the operator's browser could send;
+    # if it were counted, that page could lock an account out (review 1R condition 2).
+    limits = {
+        LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "2",
+        LOGIN_MAX_FAILURES_GLOBAL_ENV: "3",
+        LOGIN_WINDOW_SECONDS_ENV: "600",
+    }
+    wrong = json.dumps({"user": OPERATOR, "password": "wrong"}).encode()
+    right = json.dumps({"user": OPERATOR, "password": OPERATOR_PASSWORD}).encode()
+    with running_app(backend, monkeypatch, **limits) as client:
+        for content_type in (
+            "text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded",
+            "multipart/form-data; boundary=x", None,
+        ):
+            headers = {} if content_type is None else {"content-type": content_type}
+            response = client.request(
+                "POST", LOGIN_PATH, content=wrong, headers=headers, with_session=False
+            )
+            assert response.status_code == 415, content_type
+            assert response.json()["error"] == "unsupported_media_type"
+            assert "set-cookie" not in response.headers
+        # Five refusals against limits of 2 and 3: none was counted, so the right password
+        # still signs in — media-type parameters and case are accepted.
+        accepted = client.request(
+            "POST", LOGIN_PATH, content=right,
+            headers={"content-type": "Application/JSON; charset=utf-8"}, with_session=False,
+        )
+        assert accepted.status_code == 200, accepted.text
+        # Control: the same wrong body sent as JSON IS counted.
+        assert client.login(OPERATOR, "wrong-1").status_code == 401
+        assert client.login(OPERATOR, "wrong-2").status_code == 401
+        assert client.login(OPERATOR, OPERATOR_PASSWORD).status_code == 429
 
 
 def test_a_successful_sign_in_clears_that_accounts_failures(
@@ -660,6 +732,13 @@ def test_a_nul_in_any_text_that_reaches_the_audit_trail_is_refused_before_redis(
                 "invalid_path",
             ),
             (client.get(AUDIT, params={"actor": "alice\x00"}), "invalid_filter"),
+            (
+                client.get(
+                    AUDIT,
+                    params={"cursor": AuditCursor(datetime.now(timezone.utc), "1-\x000").encode()},
+                ),
+                "invalid_cursor",
+            ),
         ]
         for response, code in refusals:
             assert response.status_code == 400, (code, response.text)
@@ -770,6 +849,24 @@ def test_an_unmapped_failure_is_a_bare_500_logged_without_its_message(
 
 
 # --- backends that are down, and the static UI (Redis behaviour does not matter here) ----------
+
+
+def test_a_redis_account_that_cannot_confirm_the_master_role_is_refused(
+    backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The CLI lets a lone candidate through when its ROLE probe fails; a long-lived app
+    # cannot tell "role unknown" from "replica", so it refuses (review 1R condition 3).
+    with running_app(backend, monkeypatch, redis_user="norole") as client:
+        client.signed_in()
+        before = backend.entries()
+        response = client.get(INVENTORY)
+        assert response.status_code == 503, response.text
+        assert response.json()["error"] == "redis_unavailable"
+        assert backend.entries() == before
+    # Control: the same keys through an account that may run ROLE are served.
+    with running_app(backend, monkeypatch) as client:
+        client.signed_in()
+        assert client.get(INVENTORY).status_code == 200
 
 
 def test_an_unreachable_redis_is_a_503_that_names_no_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:

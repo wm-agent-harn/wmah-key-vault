@@ -495,8 +495,17 @@ Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the sessi
 - **Read-only PostgreSQL is bug prevention, not attack defence.** Every transaction is
   `BEGIN READ ONLY`, but the shared `wm_user` owns `vault_audit`: a compromised app could open
   a read-write transaction and delete audit rows.
-- **The global sign-in limit can lock everyone out** for one window. Reaching the port at all
-  already requires a shell on the host or an SSH tunnel to it.
+- **The global sign-in limit can lock everyone out** for one window. A sign-in is accepted
+  only as `Content-Type: application/json` and anything else is refused (415) before it is
+  counted, because `text/plain` is a CORS simple request that any page open in an operator's
+  browser could send to the tunnelled port without a preflight. Counting sign-ins therefore
+  still needs a client that can send JSON there: a shell on the host, the tunnel, or a page the
+  app would have to answer a CORS preflight for (it never does).
+- **Signing out does not revoke a session.** Sessions are signed tokens, not server state: sign
+  out clears the browser's cookie, but a copied token stays valid until it expires
+  (`WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS`). To end sessions early, remove the operator from
+  `WMAH_VAULT_ADMIN_OPERATORS` and restart (their sessions are refused from then on), or change
+  `WMAH_VAULT_ADMIN_SESSION_KEY` and restart (everyone's are).
 - **The app's own secrets are writable through it** (`*/wmah-vault-admin/*`). They reach the
   app as environment variables at start, so a change applies at the next restart — responses
   carry `restart_required: true`, and the overview lists those writes separately.

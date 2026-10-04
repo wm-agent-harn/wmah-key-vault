@@ -42,6 +42,9 @@ AUTH_PREFIX = f"{BASE_PATH}/auth"
 LOGIN_PATH = f"{AUTH_PREFIX}/login"
 SESSION_PATH = f"{AUTH_PREFIX}/session"
 LOGOUT_PATH = f"{AUTH_PREFIX}/logout"
+# The only Content-Type a sign-in is accepted with — not a CORS-safelisted type, so a
+# cross-site page cannot send it without a preflight this app never answers.
+LOGIN_MEDIA_TYPE = "application/json"
 
 # Unprefixed and unique. NOT `__Host-` and NOT `Secure`: Chrome rejects the prefix and
 # Safari rejects Secure on http://localhost (httpwg/http-extensions#2605); the SSH tunnel

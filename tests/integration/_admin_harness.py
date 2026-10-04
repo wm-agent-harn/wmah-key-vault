@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 import pytest
 import redis.asyncio as redis
+from redis.exceptions import NoPermissionError
 import uvicorn
 
 from tests.integration._docker_lane import REQUIRE_REDIS_ENV, lane_unavailable, require_docker
@@ -90,6 +91,7 @@ REDIS_PASSWORDS = {
     "root": "rv_root_local_pw",  # harness only: flush, read the stream, snapshot
     "admin": "rv_admin_local_pw",  # the app's shape: vault keys and the audit stream
     "nostream": "rv_nostream_local_pw",  # vault keys only: every XADD is refused
+    "norole": "rv_norole_local_pw",  # the app's keys, but ROLE is refused: master unconfirmable
 }
 REDIS_ACL_LINES = [
     "user default off",
@@ -99,6 +101,10 @@ REDIS_ACL_LINES = [
         f"~{KEY_PREFIX}:runtime_vault:* ~{STREAM_KEY} +@all"
     ),
     f"user rv_nostream on >{REDIS_PASSWORDS['nostream']} ~{KEY_PREFIX}:runtime_vault:* +@all",
+    (
+        f"user rv_norole on >{REDIS_PASSWORDS['norole']} "
+        f"~{KEY_PREFIX}:runtime_vault:* ~{STREAM_KEY} +@all -role"
+    ),
 ]
 
 
@@ -256,6 +262,13 @@ class StreamFakeRedis(FakeRedis):
         return f"{len(self.stream)}-0"
 
 
+class NoRoleFakeRedis(StreamFakeRedis):
+    """The fake form of an ACL user without ROLE: every role probe is refused."""
+
+    async def role(self) -> list[Any]:
+        raise NoPermissionError("this user has no permissions to run the 'role' command")
+
+
 class FakeBackend:
     name = "fake"
 
@@ -269,10 +282,15 @@ class FakeBackend:
 
     def factory(self, user: str = "admin") -> RedisClientFactory | None:
         def make(_url: str) -> FakeRedis:
-            # "nostream" has no xadd at all, the client-side form of a refused XADD.
-            client: FakeRedis = (
-                StreamFakeRedis(self.state, self.stream) if user == "admin" else FakeRedis(self.state)
-            )
+            # "nostream" has no xadd at all, the client-side form of a refused XADD;
+            # "norole" refuses ROLE, so no client of it can confirm the master role.
+            client: FakeRedis
+            if user == "admin":
+                client = StreamFakeRedis(self.state, self.stream)
+            elif user == "norole":
+                client = NoRoleFakeRedis(self.state, self.stream)
+            else:
+                client = FakeRedis(self.state)
             self.clients.append(client)
             return client
 
