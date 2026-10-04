@@ -1,0 +1,332 @@
+"""Audit search and overview against a real PostgreSQL (kv#69).
+
+The schema is not restated here: a disposable postgres:17 is migrated by flyway/flyway:11
+with the sibling wmah-data checkout's own `migration/` directory, so these queries run
+against whatever wmah-data actually ships. The directory comes from WMAH_DATA_MIGRATION_DIR
+(empty = unset) and defaults to `../wmah-data/migration` relative to THIS checkout, not to
+the working directory. WMAH_REQUIRE_PG=1 turns a missing docker or migration directory into
+a failure; so does a schema without the `reason` column (wmah-data V042), which the app
+selects.
+
+As in production, the app connects as a role that OWNS vault_audit — so the INSERT refusal
+proven below comes from the read-only transaction alone, not from a missing privilege.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import time
+from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("fastapi")
+psycopg = pytest.importorskip("psycopg")
+
+from tests.integration._admin_harness import (  # noqa: E402,F401
+    OPERATOR,
+    AdminClient,
+    RealBackend,
+    admin_config,
+    docker,
+    container_ip,
+    real_redis_urls,
+    serve,
+)
+from tests.integration._docker_lane import (  # noqa: E402
+    REQUIRE_PG_ENV,
+    lane_unavailable,
+    require_docker,
+)
+from wm_runtime_vault.admin.app import create_app  # noqa: E402
+from wm_runtime_vault.admin.audit_pg import AuditReader  # noqa: E402
+from wm_runtime_vault.admin.config import API_PREFIX, DATABASE_URL_ENV  # noqa: E402
+
+POSTGRES_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_POSTGRES_IMAGE", "postgres:17")
+FLYWAY_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_FLYWAY_IMAGE", "flyway/flyway:11")
+MIGRATION_DIR_ENV = "WMAH_DATA_MIGRATION_DIR"
+DEFAULT_MIGRATION_DIR = Path(__file__).resolve().parents[2].parent / "wmah-data" / "migration"
+DATABASE = "wm_db"
+SUPERUSER_PASSWORD = "pg_root_local_pw"  # throwaway container only
+APP_ROLE = "wm_user"
+APP_PASSWORD = "wm_user_local_pw"  # throwaway container only
+READY_TIMEOUT_SECONDS = 120.0
+FLYWAY_TIMEOUT_SECONDS = 600
+
+NOW = datetime.now(timezone.utc)
+TIE = NOW - timedelta(hours=2)
+DEMO = "dev/wmah-demo/API_TOKEN"
+OWN = "dev/wmah-vault-admin/WMAH_VAULT_ADMIN_OPERATORS"
+DATA = "prod/wmah-data/DATABASE_URL"
+COLUMNS = (
+    "stream_entry_id", "event_type", "occurred_at", "secret_path", "version", "provenance",
+    "operation", "prefix", "actor", "outcome", "is_lifecycle", "can_decrypt", "reason",
+)
+# Newest first is the order the API returns. 1-0 and 2-0 share an occurred_at, so the
+# stream id alone orders them — and a page boundary will be made to fall between them.
+ROWS = [
+    ("8-0", "secret_write", NOW - timedelta(minutes=40), OWN, "rv2", "admin_ui", None, None, "bob", "ok", True, True, None),
+    ("7-0", "permission_denied", NOW - timedelta(minutes=50), "prod/wm-lag/X", "", "gateway_bootstrap", "read", "", None, "denied", False, None, None),
+    ("6-0", "read_access", NOW - timedelta(minutes=60), DATA, "rv1", "batch_bootstrap", "read", None, None, "ok", False, True, None),
+    # Keyless, by this app: excluded from the keyless figure, counted on its own line.
+    ("5-0", "read_access", NOW - timedelta(minutes=70), None, None, "admin_ui", "list", None, "alice", "ok", False, False, None),
+    # Keyless, by the CLI — whose events carry NO provenance. The keyless figure exists for this row.
+    ("4-0", "read_access", NOW - timedelta(minutes=80), None, None, None, "list", "prod/wmah-data", None, "ok", False, False, None),
+    ("3-0", "read_access", NOW - timedelta(minutes=90), DEMO, "v1", "admin_ui", "reveal", None, "alice", "authorized", False, True, "INC-1 checked the rotated token"),
+    ("2-0", "secret_activate", TIE, DEMO, "v1", "admin_ui", None, None, "alice", "ok", True, True, None),
+    ("1-0", "secret_write", TIE, DEMO, "v1", "admin_ui", None, None, "alice", "ok", True, True, None),
+    ("9-0", "read_access", NOW - timedelta(hours=30), DATA, "rv1", "batch_bootstrap", "read", None, None, "ok", False, False, None),
+]
+NEWEST_FIRST = [row[0] for row in ROWS]
+
+
+def _migration_dir() -> Path:
+    raw = os.environ.get(MIGRATION_DIR_ENV, "").strip()
+    return Path(raw) if raw else DEFAULT_MIGRATION_DIR
+
+
+def _psql(container_id: str, sql: str, *, user: str = "postgres") -> str:
+    result = docker(
+        "exec", container_id, "psql", "-U", user, "-d", DATABASE, "-v", "ON_ERROR_STOP=1",
+        "-tAc", sql,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+@pytest.fixture(scope="module")
+def audit_db() -> Iterator[dict[str, Any]]:
+    require_docker(require_env=REQUIRE_PG_ENV, purpose="admin audit tests against real PostgreSQL")
+    migrations = _migration_dir()
+    if not migrations.is_dir() or not any(migrations.glob("V*__*.sql")):
+        lane_unavailable(
+            f"no wmah-data migrations at {migrations} (set {MIGRATION_DIR_ENV})",
+            require_env=REQUIRE_PG_ENV,
+        )
+    started = docker(
+        "run", "--rm", "-d", "-e", f"POSTGRES_PASSWORD={SUPERUSER_PASSWORD}",
+        "-e", f"POSTGRES_DB={DATABASE}", "-p", "127.0.0.1::5432", POSTGRES_IMAGE,
+    )
+    if started.returncode != 0:
+        lane_unavailable(
+            f"failed to start a PostgreSQL container: {started.stderr.strip()}",
+            require_env=REQUIRE_PG_ENV,
+        )
+    container_id = started.stdout.strip()
+    try:
+        deadline = time.monotonic() + READY_TIMEOUT_SECONDS
+        while docker("exec", container_id, "psql", "-U", "postgres", "-d", DATABASE, "-tAc", "select 1").returncode != 0:
+            assert time.monotonic() < deadline, "PostgreSQL never became ready"
+            time.sleep(1)
+        flyway = subprocess.run(
+            [
+                "docker", "run", "--rm", "-v", f"{migrations}:/flyway/sql:ro", FLYWAY_IMAGE,
+                "-locations=filesystem:/flyway/sql",
+                f"-url=jdbc:postgresql://{container_ip(container_id)}:5432/{DATABASE}",
+                "-user=postgres", f"-password={SUPERUSER_PASSWORD}", "migrate",
+            ],
+            capture_output=True, text=True, check=False, timeout=FLYWAY_TIMEOUT_SECONDS,
+        )
+        assert flyway.returncode == 0, flyway.stdout[-4000:] + flyway.stderr[-4000:]
+        has_reason = _psql(
+            container_id,
+            "select count(*) from information_schema.columns where table_schema = 'vault_audit' "
+            "and table_name = 'audit_events' and column_name = 'reason'",
+        )
+        if has_reason != "1":
+            lane_unavailable(
+                f"the migrations at {migrations} predate the reason column (wmah-data V042)",
+                require_env=REQUIRE_PG_ENV,
+            )
+        _psql(
+            container_id,
+            f"create role {APP_ROLE} login password '{APP_PASSWORD}'; "
+            f"alter schema vault_audit owner to {APP_ROLE}; "
+            f"alter table vault_audit.audit_events owner to {APP_ROLE}; "
+            f"alter table vault_audit.sink_checkpoint owner to {APP_ROLE};",
+        )
+        port = docker("port", container_id, "5432/tcp", check=True).stdout.strip().rsplit(":", 1)[1]
+        dsn = f"postgresql://{APP_ROLE}:{APP_PASSWORD}@127.0.0.1:{port}/{DATABASE}"
+        # Seeded over an ordinary read-write connection by the owning role — which is also
+        # the control for the INSERT refusal: this account CAN write, outside read-only.
+        with psycopg.connect(dsn, autocommit=True) as connection:
+            placeholders = ", ".join(["%s"] * len(COLUMNS))
+            for row in ROWS:
+                connection.execute(
+                    f"insert into vault_audit.audit_events ({', '.join(COLUMNS)}) values ({placeholders})",
+                    row,
+                )
+        yield {"dsn": dsn, "container_id": container_id, "migrations": migrations}
+    finally:
+        docker("rm", "-f", container_id)
+
+
+def _app_client(audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch):
+    config = admin_config(
+        monkeypatch, redis_url=real_redis_urls["admin"], **{DATABASE_URL_ENV: audit_db["dsn"]}
+    )
+    return serve(create_app(config))
+
+
+def test_the_apps_own_connection_cannot_write(audit_db: dict[str, Any]) -> None:
+    reader = AuditReader(audit_db["dsn"])
+
+    async def read_only_setting() -> str:
+        async with reader.read_only_connection() as connection:
+            row = await (await connection.execute("show transaction_read_only")).fetchone()
+            return row["transaction_read_only"]
+
+    async def attempt_insert() -> None:
+        async with reader.read_only_connection() as connection:
+            await connection.execute(
+                "insert into vault_audit.audit_events (stream_entry_id, event_type, occurred_at, is_lifecycle) "
+                "values ('intruder-0', 'secret_write', now(), true)"
+            )
+
+    assert asyncio.run(read_only_setting()) == "on"
+    with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+        asyncio.run(attempt_insert())
+    # Control: the same role, on an ordinary connection, may write — the refusal above is
+    # the read-only transaction and nothing else.
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        connection.execute(
+            "insert into vault_audit.audit_events (stream_entry_id, event_type, occurred_at, is_lifecycle) "
+            "values ('control-0', 'secret_write', now() - interval '400 days', true)"
+        )
+        connection.execute("delete from vault_audit.audit_events where stream_entry_id = 'control-0'")
+        assert connection.execute(
+            "select count(*) from vault_audit.audit_events where stream_entry_id = 'intruder-0'"
+        ).fetchone()[0] == 0
+
+
+def _walk(client: AdminClient, **params: Any) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    cursor = None
+    while True:
+        response = client.get(f"{API_PREFIX}/audit", params={**params, **({"cursor": cursor} if cursor else {})})
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        page = response.json()
+        items.extend(page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return items
+
+
+def test_audit_search_pages_by_time_then_stream_id_without_repeats_or_gaps(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        # limit=7 puts a page boundary between 2-0 and 1-0, which share an occurred_at.
+        for limit in (2, 7, 200):
+            assert [item["stream_entry_id"] for item in _walk(client, limit=limit)] == NEWEST_FIRST, limit
+        first_page = client.get(f"{API_PREFIX}/audit", params={"limit": 7}).json()
+        assert first_page["items"][-1]["stream_entry_id"] == "2-0" and first_page["next_cursor"]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({"env": "dev"}, ["8-0", "3-0", "2-0", "1-0"]),
+        ({"service": "wmah-data"}, ["6-0", "4-0", "9-0"]),  # 4-0 by its list prefix
+        ({"path": DEMO}, ["3-0", "2-0", "1-0"]),
+        ({"actor": "alice"}, ["5-0", "3-0", "2-0", "1-0"]),
+        ({"action": "read_access"}, ["6-0", "5-0", "4-0", "3-0", "9-0"]),
+        ({"operation": "reveal"}, ["3-0"]),
+        ({"result": "denied"}, ["7-0"]),
+        ({"action": "read_access", "actor": "alice"}, ["5-0", "3-0"]),
+        ({"since": (NOW - timedelta(minutes=65)).isoformat()}, ["8-0", "7-0", "6-0"]),
+        ({"until": (NOW - timedelta(minutes=65)).isoformat()}, ["5-0", "4-0", "3-0", "2-0", "1-0", "9-0"]),
+    ],
+)
+def test_audit_search_filters(
+    audit_db: dict[str, Any],
+    real_redis_urls: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    params: dict[str, str],
+    expected: list[str],
+) -> None:
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        assert [item["stream_entry_id"] for item in _walk(client, limit=2, **params)] == expected
+
+
+def test_audit_items_carry_reason_provenance_and_the_own_secret_mark(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        by_id = {item["stream_entry_id"]: item for item in _walk(client)}
+        bad_cursor = client.get(f"{API_PREFIX}/audit", params={"cursor": "not-a-cursor"})
+        naive = client.get(f"{API_PREFIX}/audit", params={"since": "2026-10-01T00:00:00"})
+        zero = client.get(f"{API_PREFIX}/audit", params={"limit": 0})
+    reveal = by_id["3-0"]
+    assert reveal["reason"] == "INC-1 checked the rotated token"
+    assert (reveal["provenance"], reveal["operation"], reveal["outcome"]) == ("admin_ui", "reveal", "authorized")
+    assert by_id["4-0"]["provenance"] is None and by_id["4-0"]["can_decrypt"] is False
+    assert by_id["7-0"]["can_decrypt"] is None
+    assert [i for i, item in by_id.items() if item["own_secret"]] == ["8-0"]
+    assert bad_cursor.status_code == 400 and bad_cursor.json()["error"] == "invalid_cursor"
+    assert naive.status_code == 400 and naive.json()["error"] == "invalid_time"
+    assert zero.status_code == 422
+
+
+def test_overview_counts_secrets_from_redis_and_ports_the_audit_kpis(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    redis_backend = RealBackend(real_redis_urls)
+    redis_backend.reset()
+    seed_key = b"0123456789abcdef0123456789abcdef"
+    redis_backend.seed(seed_key, DEMO, "CANARY-overview-v1", "v1", activate=True)
+    redis_backend.seed(seed_key, DEMO, "CANARY-overview-v2", "v2", activate=False)
+    redis_backend.seed(seed_key, "dev/wmah-batch/DSN", "CANARY-overview-batch", "b1", activate=False)
+    redis_backend.seed(seed_key, OWN, "CANARY-overview-own", "w1", activate=True)
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        before = len(redis_backend.entries())
+        response = client.get(f"{API_PREFIX}/overview")
+    assert response.status_code == 200, response.text
+    assert "CANARY-overview" not in response.text
+    body = response.json()
+    assert body["master_key_source"] == "disabled"
+    assert body["inventory"] == {
+        "secrets": 3,
+        "services": 3,
+        "versions": 4,
+        "without_active_version": 1,
+        "own_secrets": 1,
+    }
+    assert body["audit"] == {
+        "total": 9,
+        "lifecycle": 3,
+        "access": 6,
+        "read_access_24h": 4,
+        "keyed_24h": 5,
+        # 4-0 only: the CLI's keyless list has provenance NULL, which `<> 'admin_ui'` would
+        # have dropped along with this app's own 5-0.
+        "keyless_24h": 1,
+        "keyless_admin_ui_24h": 1,
+        "unobserved_24h": 1,
+        "denied": 1,
+        "decrypt_failures": 0,
+    }
+    assert body["read_access_by_provenance"] == [
+        {"provenance": "admin_ui", "events": 2},
+        {"provenance": "batch_bootstrap", "events": 2},
+        {"provenance": None, "events": 1},
+    ]
+    own = body["own_secret_writes"]
+    assert own["total"] == 1
+    assert [(w["secret_path"], w["actor"], w["event_type"]) for w in own["recent"]] == [
+        (OWN, "bob", "secret_write")
+    ]
+    # The Redis half is an inventory read like any other: one list, one inspect per path.
+    new = redis_backend.entries()[before:]
+    assert [e["operation"] for e in new] == ["list", "inspect", "inspect", "inspect"]
+    assert all(e["actor"] == OPERATOR and e["provenance"] == "admin_ui" for e in new)

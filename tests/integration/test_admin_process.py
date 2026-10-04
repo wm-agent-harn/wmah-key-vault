@@ -1,0 +1,140 @@
+"""`python -m wm_runtime_vault.admin` as a real process: where it listens, and when it won't start.
+
+The start-up path is the one thing the in-thread server in the other admin tests does not
+exercise: __main__ picks the bind address, and a refusal there is an exit code and a line
+on stderr. Neither Redis nor PostgreSQL is contacted at start, so no docker is needed.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("psycopg")
+
+import httpx  # noqa: E402
+
+from tests.integration._admin_harness import (  # noqa: E402
+    ADMIN_ENV_NAMES,
+    KEY_PREFIX,
+    SESSION_KEY,
+    UNUSED_DSN,
+    operators_line,
+)
+from wm_runtime_vault.admin.config import (  # noqa: E402
+    DATABASE_URL_ENV,
+    KEY_PREFIX_ENV,
+    OPERATORS_ENV,
+    PORT_ENV,
+    SESSION_KEY_ENV,
+    SESSION_PATH,
+)
+from wm_runtime_vault.redis_client import REDIS_URL_ENV  # noqa: E402
+
+START_TIMEOUT_SECONDS = 20.0
+CANARY = "CANARY-startup-value"
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _env(**overrides: str | None) -> dict[str, str]:
+    env = {name: value for name, value in os.environ.items() if name not in ADMIN_ENV_NAMES}
+    values: dict[str, str | None] = {
+        PORT_ENV: str(_free_port()),
+        KEY_PREFIX_ENV: KEY_PREFIX,
+        OPERATORS_ENV: operators_line(),
+        SESSION_KEY_ENV: SESSION_KEY,
+        DATABASE_URL_ENV: UNUSED_DSN,
+        REDIS_URL_ENV: "redis://127.0.0.1:1/0",
+    }
+    values.update(overrides)
+    env.update({name: value for name, value in values.items() if value is not None})
+    return env
+
+
+@contextmanager
+def _running(env: dict[str, str]) -> Iterator[subprocess.Popen[str]]:
+    process = subprocess.Popen(
+        [sys.executable, "-m", "wm_runtime_vault.admin"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        yield process
+    finally:
+        process.terminate()
+        try:
+            process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+
+
+def _non_loopback_address() -> str | None:
+    # UDP connect sends nothing; it only asks the kernel which local address would route out.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+        except OSError:
+            return None
+        address = probe.getsockname()[0]
+    return None if address.startswith("127.") else address
+
+
+def test_the_server_listens_on_loopback_only() -> None:
+    address = _non_loopback_address()
+    assert address is not None, "this host has no non-loopback IPv4 address to probe from"
+    env = _env()
+    port = int(env[PORT_ENV])
+    with _running(env) as process:
+        deadline = time.monotonic() + START_TIMEOUT_SECONDS
+        while True:
+            assert process.poll() is None, process.stderr.read() if process.stderr else ""
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                    break
+            except OSError:
+                assert time.monotonic() < deadline, "the admin app never listened on 127.0.0.1"
+                time.sleep(0.1)
+        response = httpx.get(f"http://127.0.0.1:{port}{SESSION_PATH}", timeout=10.0)
+        assert response.status_code == 401  # serving, and gated
+        with pytest.raises(ConnectionRefusedError):
+            with socket.create_connection((address, port), timeout=2.0):
+                pass
+
+
+@pytest.mark.parametrize(
+    ("overrides", "named"),
+    [
+        ({PORT_ENV: None}, PORT_ENV),
+        ({KEY_PREFIX_ENV: None}, KEY_PREFIX_ENV),
+        ({OPERATORS_ENV: None}, OPERATORS_ENV),
+        ({SESSION_KEY_ENV: None}, SESSION_KEY_ENV),
+        ({DATABASE_URL_ENV: None}, DATABASE_URL_ENV),
+        ({REDIS_URL_ENV: None}, REDIS_URL_ENV),
+        ({OPERATORS_ENV: f"alice:{CANARY}"}, OPERATORS_ENV),
+        ({SESSION_KEY_ENV: f"short-{CANARY}"}, SESSION_KEY_ENV),
+        ({DATABASE_URL_ENV: f"host=db password={CANARY} 'unterminated"}, DATABASE_URL_ENV),
+    ],
+)
+def test_a_missing_or_unusable_required_value_stops_the_process(
+    overrides: dict[str, str | None], named: str
+) -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "wm_runtime_vault.admin"],
+        env=_env(**overrides), capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "refusing to start" in result.stderr and named in result.stderr
+    assert CANARY not in result.stderr + result.stdout

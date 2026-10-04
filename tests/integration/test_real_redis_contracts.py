@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
 import socket
 import subprocess
 import threading
@@ -14,6 +13,7 @@ from pathlib import Path
 import pytest
 import redis.asyncio as redis
 
+from tests.integration._docker_lane import REQUIRE_REDIS_ENV, lane_unavailable, require_docker
 from tests.integration._fake_redis import runner_env
 from wm_runtime_vault.bootstrap import RuntimeVaultRunnerError, prepare_runtime_vault_command
 from wm_runtime_vault.models import RuntimeVaultNotFoundError
@@ -44,16 +44,7 @@ HELLO_REPLY = (
 
 @pytest.fixture
 def real_redis_urls(tmp_path: Path) -> Iterator[dict[str, str]]:
-    if shutil.which("docker") is None:
-        pytest.skip("docker is required for real Redis runtime-vault smoke tests")
-    docker_info = subprocess.run(
-        ["docker", "info"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if docker_info.returncode != 0:
-        pytest.skip("docker daemon is unavailable for real Redis runtime-vault smoke tests")
+    require_docker(require_env=REQUIRE_REDIS_ENV, purpose="real Redis runtime-vault smoke tests")
 
     config_dir = tmp_path / "redis"
     config_dir.mkdir(parents=True)
@@ -100,7 +91,10 @@ def real_redis_urls(tmp_path: Path) -> Iterator[dict[str, str]]:
         check=False,
     )
     if run_result.returncode != 0:
-        pytest.skip(f"failed to start Redis docker smoke container: {run_result.stderr.strip()}")
+        lane_unavailable(
+            f"failed to start Redis docker smoke container: {run_result.stderr.strip()}",
+            require_env=REQUIRE_REDIS_ENV,
+        )
     container_id = run_result.stdout.strip()
     try:
         port_result = subprocess.run(

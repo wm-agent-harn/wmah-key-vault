@@ -1,0 +1,162 @@
+"""The admin app's environment contract: what it requires, and how it refuses (kv#69).
+
+Every refusal must name the variable and must not repeat the value: several of these hold
+credentials, and a start-up error is printed to a journal that more people read.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("psycopg")
+
+from wm_runtime_vault.admin import auth  # noqa: E402
+from wm_runtime_vault.admin.config import (  # noqa: E402
+    DATABASE_URL_ENV,
+    DEFAULT_LOGIN_MAX_FAILURES_GLOBAL,
+    DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT,
+    DEFAULT_LOGIN_WINDOW_SECONDS,
+    DEFAULT_SESSION_TTL_SECONDS,
+    DEV_KEY_ENV,
+    KEY_PREFIX_ENV,
+    LOGIN_MAX_FAILURES_GLOBAL_ENV,
+    LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
+    LOGIN_WINDOW_SECONDS_ENV,
+    MASTER_KEY_FILE_ENV,
+    OPERATORS_ENV,
+    PORT_ENV,
+    SESSION_KEY_ENV,
+    SESSION_TTL_ENV,
+    UI_DIST_ENV,
+    AdminConfigError,
+    load_config,
+)
+from wm_runtime_vault.redis_client import REDIS_URL_ENV  # noqa: E402
+
+CANARY = "CANARY-config-value"
+SESSION_KEY = f"{CANARY}-0123456789abcdef-session"
+OPERATOR_LINE = auth.format_operator("alice", "config test password")
+REQUIRED = {
+    PORT_ENV: "8443",
+    KEY_PREFIX_ENV: "wmah",
+    OPERATORS_ENV: OPERATOR_LINE,
+    SESSION_KEY_ENV: SESSION_KEY,
+    DATABASE_URL_ENV: f"postgresql://wm_user:{CANARY}@db.example:5432/wm_db",
+    REDIS_URL_ENV: f"redis://etluser:{CANARY}@redis-a:6379/13  redis://etluser:{CANARY}@redis-b:6379/13",
+}
+OPTIONAL = (
+    SESSION_TTL_ENV,
+    MASTER_KEY_FILE_ENV,
+    DEV_KEY_ENV,
+    UI_DIST_ENV,
+    LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
+    LOGIN_MAX_FAILURES_GLOBAL_ENV,
+    LOGIN_WINDOW_SECONDS_ENV,
+)
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    for name in (*REQUIRED, *OPTIONAL):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in REQUIRED.items():
+        monkeypatch.setenv(name, value)
+    return monkeypatch
+
+
+def _refusal(name: str) -> str:
+    with pytest.raises(AdminConfigError) as excinfo:
+        load_config()
+    message = str(excinfo.value)
+    assert name in message, message
+    assert CANARY not in message, message
+    # No chained original either: a parser's own error can quote the text it choked on.
+    refusal = excinfo.value
+    assert refusal.__cause__ is None
+    assert refusal.__context__ is None or refusal.__suppress_context__
+    return message
+
+
+def test_a_complete_environment_loads_with_the_documented_defaults(env) -> None:  # type: ignore[no-untyped-def]
+    config = load_config()
+    assert config.port == 8443 and config.key_prefix == "wmah"
+    assert config.redis_urls == (
+        f"redis://etluser:{CANARY}@redis-a:6379/13",
+        f"redis://etluser:{CANARY}@redis-b:6379/13",
+    )
+    assert [operator.user for operator in config.operators] == ["alice"]
+    assert config.session_ttl_seconds == DEFAULT_SESSION_TTL_SECONDS < 12 * 60 * 60
+    assert config.login_max_failures_per_account == DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT
+    assert config.login_max_failures_global == DEFAULT_LOGIN_MAX_FAILURES_GLOBAL
+    assert config.login_window_seconds == DEFAULT_LOGIN_WINDOW_SECONDS
+    assert config.master_key_source == "disabled" and config.ui_dist is None
+    # The config's repr carries no credential: session key, DSN, Redis URLs, hashes.
+    assert CANARY not in repr(config)
+    assert OPERATOR_LINE.rsplit("$", 1)[1] not in repr(config)
+
+
+@pytest.mark.parametrize("name", list(REQUIRED))
+def test_each_required_variable_missing_or_blank_refuses_to_start(env, name: str) -> None:  # type: ignore[no-untyped-def]
+    env.delenv(name)
+    _refusal(name)
+    env.setenv(name, "   ")
+    _refusal(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        (PORT_ENV, f"{CANARY}"),
+        (PORT_ENV, "0"),
+        (PORT_ENV, "65536"),
+        (KEY_PREFIX_ENV, f" {CANARY}"),
+        (REDIS_URL_ENV, f"http://user:{CANARY}@redis:6379/0"),
+        (REDIS_URL_ENV, f"redis://ok:6379/0 {CANARY}"),
+        (OPERATORS_ENV, f"alice:{CANARY}"),
+        (OPERATORS_ENV, f"{CANARY}|x:scrypt$16384$8$1$AAAA$BBBB"),
+        (OPERATORS_ENV, f"alice:scrypt$3$8$1${auth.b64url_encode(b'salt')}${auth.b64url_encode(b'hash')}"),
+        (SESSION_KEY_ENV, f"{CANARY[:20]}"),
+        (DATABASE_URL_ENV, f"host=db password={CANARY} 'unterminated"),
+        (SESSION_TTL_ENV, "0"),
+        (SESSION_TTL_ENV, CANARY),
+        (DEV_KEY_ENV, "true"),
+        (UI_DIST_ENV, f"/nonexistent/{CANARY}"),
+        (LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, "0"),
+        (LOGIN_MAX_FAILURES_GLOBAL_ENV, "-3"),
+        (LOGIN_WINDOW_SECONDS_ENV, "1.5"),
+    ],
+)
+def test_an_unusable_value_refuses_to_start_without_repeating_it(env, name: str, value: str) -> None:  # type: ignore[no-untyped-def]
+    env.setenv(name, value)
+    _refusal(name)
+
+
+def test_the_master_key_opt_in_is_explicit(env, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    assert load_config().master_key_source == "disabled"
+    env.setenv(DEV_KEY_ENV, "0")
+    assert load_config().master_key_source == "disabled"
+    env.setenv(DEV_KEY_ENV, "1")
+    assert load_config().master_key_source == "dev"
+    env.setenv(MASTER_KEY_FILE_ENV, "/run/credentials/wmah-vault-admin.service/master.key")
+    config = load_config()
+    assert config.master_key_source == "file" and config.dev_key is True
+    env.delenv(DEV_KEY_ENV)
+    env.setenv(MASTER_KEY_FILE_ENV, "  ")  # set-but-blank is unset
+    assert load_config().master_key_source == "disabled"
+
+
+def test_optional_values_are_read_when_set(env, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    env.setenv(SESSION_TTL_ENV, "900")
+    env.setenv(UI_DIST_ENV, str(tmp_path))
+    env.setenv(LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, "3")
+    env.setenv(LOGIN_MAX_FAILURES_GLOBAL_ENV, "9")
+    env.setenv(LOGIN_WINDOW_SECONDS_ENV, "120")
+    config = load_config()
+    assert config.session_ttl_seconds == 900 and config.ui_dist == tmp_path
+    assert (
+        config.login_max_failures_per_account,
+        config.login_max_failures_global,
+        config.login_window_seconds,
+    ) == (3, 9, 120)

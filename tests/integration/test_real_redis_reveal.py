@@ -16,7 +16,6 @@ so every best-effort emit in that file is silently refused. That is exactly the 
 from __future__ import annotations
 
 import asyncio
-import shutil
 import subprocess
 import time
 from collections.abc import Iterator
@@ -28,6 +27,7 @@ import redis.asyncio as redis
 from redis.exceptions import NoPermissionError, ReadOnlyError
 
 import wm_runtime_vault.store as store_module
+from tests.integration._docker_lane import REQUIRE_REDIS_ENV, lane_unavailable, require_docker
 from tests.integration.test_real_redis_contracts import REDIS_IMAGE, _wait_for_redis_ready
 from wm_runtime_vault.models import (
     RuntimeVaultAuditError,
@@ -103,7 +103,10 @@ def _start_redis(config_dir: Path, extra_conf: list[str]) -> str:
         REDIS_IMAGE, "redis-server", "/usr/local/etc/redis/redis.conf",
     )
     if result.returncode != 0:
-        pytest.skip(f"failed to start Redis docker container: {result.stderr.strip()}")
+        lane_unavailable(
+            f"failed to start Redis docker container: {result.stderr.strip()}",
+            require_env=REQUIRE_REDIS_ENV,
+        )
     return result.stdout.strip()
 
 
@@ -114,10 +117,7 @@ def _urls(container_id: str) -> dict[str, str]:
 
 @pytest.fixture(scope="module")
 def reveal_redis(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, Any]]:
-    if shutil.which("docker") is None:
-        pytest.skip("docker is required for real Redis reveal tests")
-    if _docker("info").returncode != 0:
-        pytest.skip("docker daemon is unavailable for real Redis reveal tests")
+    require_docker(require_env=REQUIRE_REDIS_ENV, purpose="real Redis reveal tests")
     container_id = _start_redis(tmp_path_factory.mktemp("reveal-redis") / "master", [])
     try:
         urls = _urls(container_id)

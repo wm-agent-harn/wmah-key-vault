@@ -1,0 +1,275 @@
+"""Every environment variable, default and limit of the vault admin app, in one place.
+
+load_config() reads the process environment once at start-up and refuses to return a
+config with any required value missing or unusable. A refusal names the variable and the
+problem, never the value: several of these hold credentials (session key, operator
+hashes, a DSN or Redis URL with a password in it).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import psycopg
+
+from wm_runtime_vault.admin.auth import (
+    Operator,
+    OperatorFormatError,
+    parse_operators,
+    probe_operator,
+)
+from wm_runtime_vault.redis_client import REDIS_URL_ENV, redis_urls_from_env
+
+# --- fixed by design, deliberately not configurable -------------------------------------
+
+# Loopback only. The app is reached through `ssh -L`; there is no setting that binds it to
+# another address, because the one deployment shape it supports never needs one.
+BIND_HOST = "127.0.0.1"
+
+# DNS-rebinding defence: the Host header's HOSTNAME must be loopback. The port is
+# intentionally not compared — see ALLOWED_HOSTNAMES' use in app.py.
+ALLOWED_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "[::1]"})
+
+# Every route lives under one path, which is also the session cookie's Path. Cookies are
+# not isolated by port (RFC 6265 §8.5), so other http://localhost apps on the operator's
+# PC would receive a cookie scoped to "/"; a narrow Path keeps it to this app's URLs.
+BASE_PATH = "/vault-admin"
+API_PREFIX = f"{BASE_PATH}/api"
+AUTH_PREFIX = f"{BASE_PATH}/auth"
+LOGIN_PATH = f"{AUTH_PREFIX}/login"
+SESSION_PATH = f"{AUTH_PREFIX}/session"
+LOGOUT_PATH = f"{AUTH_PREFIX}/logout"
+# The only Content-Type a sign-in is accepted with — not a CORS-safelisted type, so a
+# cross-site page cannot send it without a preflight this app never answers.
+LOGIN_MEDIA_TYPE = "application/json"
+
+# Unprefixed and unique. NOT `__Host-` and NOT `Secure`: Chrome rejects the prefix and
+# Safari rejects Secure on http://localhost (httpwg/http-extensions#2605); the SSH tunnel
+# provides transport confidentiality instead.
+SESSION_COOKIE_NAME = "wmah_vault_admin_session"
+CSRF_HEADER_NAME = "x-csrf-token"
+
+# Recorded on every audit event the app causes; the actor is the signed-in operator.
+ADMIN_PROVENANCE = "admin_ui"
+# The service segment of the app's own secrets (`<env>/wmah-vault-admin/<NAME>`). They
+# reach the app as environment variables at start, so a write takes effect on restart.
+ADMIN_SERVICE_SEGMENT = "wmah-vault-admin"
+
+# --- environment variables ----------------------------------------------------------------
+
+PORT_ENV = "WMAH_VAULT_ADMIN_PORT"
+KEY_PREFIX_ENV = "WMAH_VAULT_ADMIN_REDIS_KEY_PREFIX"
+OPERATORS_ENV = "WMAH_VAULT_ADMIN_OPERATORS"
+SESSION_KEY_ENV = "WMAH_VAULT_ADMIN_SESSION_KEY"
+SESSION_TTL_ENV = "WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS"
+DATABASE_URL_ENV = "WMAH_VAULT_ADMIN_DATABASE_URL"
+MASTER_KEY_FILE_ENV = "WMAH_VAULT_ADMIN_MASTER_KEY_FILE"
+DEV_KEY_ENV = "WMAH_VAULT_ADMIN_DEV_KEY"
+UI_DIST_ENV = "WMAH_VAULT_ADMIN_UI_DIST"
+LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT"
+LOGIN_MAX_FAILURES_GLOBAL_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL"
+LOGIN_WINDOW_SECONDS_ENV = "WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS"
+# Redis candidates reuse the CLIs' contract: REDIS_URL_ENV (WM_RUNTIME_VAULT_REDIS_URL),
+# whitespace-separated.
+
+# --- defaults and limits --------------------------------------------------------------------
+
+# One hour — a quarter of ops-console's 12h. This session can reveal plaintext.
+DEFAULT_SESSION_TTL_SECONDS = 60 * 60
+MIN_SESSION_KEY_LENGTH = 32
+DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT = 5
+DEFAULT_LOGIN_MAX_FAILURES_GLOBAL = 20
+DEFAULT_LOGIN_WINDOW_SECONDS = 15 * 60
+# Matches the default libuv/OpenSSL worker budget ops-console sized its cap on.
+MAX_INFLIGHT_VERIFY = 4
+VERIFY_BUSY_RETRY_AFTER_SECONDS = 1
+MIN_OPERATOR_PASSWORD_LENGTH = 12
+
+LOGIN_BODY_MAX_BYTES = 8 * 1024
+SECRET_VALUE_MAX_BYTES = 64 * 1024
+# JSON can spend six bytes on one escaped byte (\u00XX), so a body has to be able to carry
+# a maximal value fully escaped plus the rest of the request.
+REQUEST_BODY_MAX_BYTES = 6 * SECRET_VALUE_MAX_BYTES + LOGIN_BODY_MAX_BYTES
+
+# Login names come from unauthenticated bodies; logs keep this many characters of one.
+LOG_NAME_MAX_CHARS = 64
+
+AUDIT_PAGE_DEFAULT_LIMIT = 50
+AUDIT_PAGE_MAX_LIMIT = 200
+OWN_SECRET_RECENT_LIMIT = 20
+PROVENANCE_TOP_LIMIT = 4
+# The window behind every "(24h)" figure, as ops-console's vault read-model counts it.
+OVERVIEW_WINDOW_HOURS = 24
+PG_CONNECT_TIMEOUT_SECONDS = 5
+
+_REDIS_URL_SCHEMES = frozenset({"redis", "rediss", "unix"})
+
+
+class AdminConfigError(ValueError):
+    """A refusal to start. The message names a variable; it never contains its value."""
+
+
+@dataclass(frozen=True)
+class AdminConfig:
+    port: int
+    key_prefix: str
+    redis_urls: tuple[str, ...] = field(repr=False)
+    operators: tuple[Operator, ...] = field(repr=False)
+    session_key: str = field(repr=False)
+    session_ttl_seconds: int
+    database_url: str = field(repr=False)
+    master_key_file: str | None
+    dev_key: bool
+    ui_dist: Path | None
+    login_max_failures_per_account: int
+    login_max_failures_global: int
+    login_window_seconds: int
+
+    @property
+    def master_key_source(self) -> str:
+        """Which opt-in is set: "file", "dev", or "disabled" (keyless operation only)."""
+        if self.master_key_file is not None:
+            return "file"
+        if self.dev_key:
+            return "dev"
+        return "disabled"
+
+
+def load_config() -> AdminConfig:
+    return AdminConfig(
+        port=_port(),
+        key_prefix=_key_prefix(),
+        redis_urls=_redis_urls(),
+        operators=_operators(),
+        session_key=_session_key(),
+        session_ttl_seconds=_positive_int(SESSION_TTL_ENV, DEFAULT_SESSION_TTL_SECONDS),
+        database_url=_database_url(),
+        master_key_file=_optional(MASTER_KEY_FILE_ENV),
+        dev_key=_flag(DEV_KEY_ENV),
+        ui_dist=_ui_dist(),
+        login_max_failures_per_account=_positive_int(
+            LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT
+        ),
+        login_max_failures_global=_positive_int(
+            LOGIN_MAX_FAILURES_GLOBAL_ENV, DEFAULT_LOGIN_MAX_FAILURES_GLOBAL
+        ),
+        login_window_seconds=_positive_int(LOGIN_WINDOW_SECONDS_ENV, DEFAULT_LOGIN_WINDOW_SECONDS),
+    )
+
+
+def _optional(name: str) -> str | None:
+    # Set-but-blank reads as unset, the same rule redis_urls_from_env applies.
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return None
+    return raw
+
+
+def _required(name: str) -> str:
+    raw = _optional(name)
+    if raw is None:
+        raise AdminConfigError(f"{name} is required")
+    return raw
+
+
+def _port() -> int:
+    raw = _required(PORT_ENV).strip()
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 65535:
+        raise AdminConfigError(f"{PORT_ENV} must be a TCP port number (1-65535)")
+    return int(raw)
+
+
+def _key_prefix() -> str:
+    raw = _required(KEY_PREFIX_ENV)
+    # A different prefix is not an error to Redis — it is a different, empty namespace.
+    # Surrounding whitespace is therefore refused rather than trimmed or used as typed.
+    if raw != raw.strip():
+        raise AdminConfigError(f"{KEY_PREFIX_ENV} must not have surrounding whitespace")
+    return raw
+
+
+def _redis_urls() -> tuple[str, ...]:
+    urls = redis_urls_from_env()
+    if not urls:
+        raise AdminConfigError(f"{REDIS_URL_ENV} is required")
+    for position, url in enumerate(urls, start=1):
+        try:
+            scheme = urlsplit(url).scheme
+        except ValueError:
+            scheme = ""
+        if scheme not in _REDIS_URL_SCHEMES:
+            raise AdminConfigError(
+                f"{REDIS_URL_ENV} candidate #{position} is not a redis://, rediss:// or "
+                "unix:// URL"
+            )
+    return tuple(urls)
+
+
+def _operators() -> tuple[Operator, ...]:
+    raw = _required(OPERATORS_ENV)
+    try:
+        operators = parse_operators(raw)
+    except OperatorFormatError as exc:
+        raise AdminConfigError(f"{OPERATORS_ENV}: {exc}") from None
+    if not operators:
+        raise AdminConfigError(f"{OPERATORS_ENV} holds no operator entries")
+    for position, operator in enumerate(operators, start=1):
+        try:
+            probe_operator(operator, position=position)
+        except OperatorFormatError as exc:
+            raise AdminConfigError(f"{OPERATORS_ENV}: {exc}") from None
+    return operators
+
+
+def _session_key() -> str:
+    key = (_optional(SESSION_KEY_ENV) or "").strip()
+    if len(key) < MIN_SESSION_KEY_LENGTH:
+        raise AdminConfigError(
+            f"{SESSION_KEY_ENV} is required and must be at least {MIN_SESSION_KEY_LENGTH} "
+            "characters — a short key makes the session signature forgeable"
+        )
+    return key
+
+
+def _database_url() -> str:
+    raw = _required(DATABASE_URL_ENV)
+    try:
+        psycopg.conninfo.conninfo_to_dict(raw)
+    except psycopg.ProgrammingError:
+        # `from None`: libpq's parse error quotes the text around the fault, which can be
+        # the password.
+        raise AdminConfigError(f"{DATABASE_URL_ENV} is not a valid PostgreSQL DSN") from None
+    return raw
+
+
+def _flag(name: str) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() in ("", "0"):
+        return False
+    if raw.strip() == "1":
+        return True
+    # A typo must not silently mean "off" (or "on").
+    raise AdminConfigError(f"{name} must be '1', '0' or unset")
+
+
+def _positive_int(name: str, default: int) -> int:
+    raw = _optional(name)
+    if raw is None:
+        return default
+    stripped = raw.strip()
+    if not stripped.isascii() or not stripped.isdigit() or int(stripped) < 1:
+        raise AdminConfigError(f"{name} must be a positive integer")
+    return int(stripped)
+
+
+def _ui_dist() -> Path | None:
+    raw = _optional(UI_DIST_ENV)
+    if raw is None:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_dir():
+        raise AdminConfigError(f"{UI_DIST_ENV} is set but is not a directory")
+    return path

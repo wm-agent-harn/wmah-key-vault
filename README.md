@@ -408,3 +408,116 @@ be tuned via `WM_RUNTIME_VAULT_REDIS_PROBE_TIMEOUT_SECONDS`; non-numeric,
 non-positive, or non-finite overrides are rejected with a warning (and fall back
 to the default), and an absurd value is clamped to a 60-second ceiling so the
 probe can never become an unbounded wait.
+
+## Admin app
+
+`python -m wm_runtime_vault.admin` is an HTTP API for vault operators (kv#69; its UI is a
+separate issue). After signing in, an operator can list every path and version without the
+master key, write a new secret or a new version, switch or roll back the active version,
+reveal a value after giving a reason, and search the PostgreSQL audit projection. There is
+no delete. Every vault audit event it causes carries `provenance=admin_ui` and the signed-in
+operator as `actor`; the runner and the CLIs are unchanged.
+
+### Install into its own environment
+
+```bash
+# Never into the runner's environment (wmah-kv): that one must not carry web dependencies.
+UV_PROJECT_ENVIRONMENT=/path/to/wmah-kv-admin uv sync --extra admin --no-dev --frozen
+/path/to/wmah-kv-admin/bin/python -m wm_runtime_vault.admin
+```
+
+There is deliberately no console script for it: the runner environment installs this
+package without the `admin` extra, where such a command could not run.
+
+Operator entries use the ops-console credential format (`user:scrypt$N$r$p$salt$hash`) and
+are issued the same way — the password on stdin, at least 12 characters:
+
+```bash
+python -m wm_runtime_vault.admin.credential alice      # prints one entry
+```
+
+### Environment
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `WMAH_VAULT_ADMIN_PORT` | yes | — | TCP port. The bind address is always `127.0.0.1` and cannot be changed. |
+| `WMAH_VAULT_ADMIN_REDIS_KEY_PREFIX` | yes | — | Vault key prefix (canonical `wmah`, see *Redis key prefix*); returned by `GET /vault-admin/auth/session` |
+| `WM_RUNTIME_VAULT_REDIS_URL` | yes | — | Redis candidates, whitespace-separated — the CLIs' contract. The account must be allowed `ROLE`. |
+| `WMAH_VAULT_ADMIN_OPERATORS` | yes | — | Operator entries, `;`- or newline-separated |
+| `WMAH_VAULT_ADMIN_SESSION_KEY` | yes | — | HMAC key for sessions and CSRF tokens, at least 32 characters. Changing it signs everyone out. |
+| `WMAH_VAULT_ADMIN_DATABASE_URL` | yes | — | PostgreSQL DSN for audit search (wmah-data `vault_audit`, V042 or later) |
+| `WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS` | no | `3600` | Session lifetime — a quarter of ops-console's 12 h, since this session can reveal plaintext |
+| `WMAH_VAULT_ADMIN_MASTER_KEY_FILE` | no | unset | Opt-in: the master key file, from a platform credential path (`/run/credentials/…`) |
+| `WMAH_VAULT_ADMIN_DEV_KEY` | no | unset | Opt-in with `1`: the dev key at `~/.wmah-key-vault/master.key` (dev only) |
+| `WMAH_VAULT_ADMIN_UI_DIST` | no | unset | Built UI directory, served at `/vault-admin/`; unset serves the API only |
+| `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT` | no | `5` | Failed sign-ins per account within the window |
+| `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL` | no | `20` | Failed sign-ins across all accounts within the window |
+| `WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS` | no | `900` | Sliding window for both limits |
+
+A required value that is missing or unusable stops the process with exit code 2 and a
+message naming the variable — never its value. With neither master-key opt-in set, write,
+activate and reveal answer `503 master_key_disabled`, and a set opt-in whose key cannot be
+loaded answers `503 master_key_unavailable`; metadata reads work either way. The key is read
+from its file for each of those requests and not kept between them.
+
+### Reaching it
+
+Only through an SSH tunnel; there is no nginx route and no public bind.
+
+```bash
+ssh -L 18443:127.0.0.1:<WMAH_VAULT_ADMIN_PORT> <dev-server>
+# http://localhost:18443/vault-admin/  (API under /vault-admin/api/, sign-in under /vault-admin/auth/)
+```
+
+A request whose `Host` does not name loopback (`localhost`, `127.0.0.1`, `[::1]`) is refused
+— the DNS-rebinding defence. Only the hostname is compared: the browser's `Host` carries the
+tunnel's local port, which the operator picks, so the port is not checked.
+
+Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the session cookie
+(sign-in excepted), and every state-changing one the CSRF token from
+`GET /vault-admin/auth/session` in `X-CSRF-Token`. A reveal is recorded in the audit stream
+*before* the value is decrypted; if that record cannot be written, the answer is
+`503 audit_unavailable` and no value is returned.
+
+### Risks accepted, not solved
+
+- **Same-uid key access.** The process reads the master key file on demand, so anything
+  running as the same user can read it too. Loopback-only binding, sign-in and CSRF narrow
+  who can make the process use it; they do not protect the file.
+- **Memory wipe is not guaranteed.** The key and revealed values are dropped after each
+  request, but Python cannot overwrite them in memory
+  ([cryptography.io, limitations](https://cryptography.io/en/latest/limitations/)).
+- **The cookie is not port-isolated** (RFC 6265 §8.5). `HttpOnly`, `SameSite=Strict` and
+  `Path=/vault-admin` keep it from scripts, cross-site requests and other paths, but another
+  app on the operator's `localhost` that serves `/vault-admin/` would receive it. `Secure` and
+  the `__Host-` prefix are not used: browsers refuse them on `http://localhost`, and the tunnel
+  provides transport confidentiality.
+- **Read-only PostgreSQL is bug prevention, not attack defence.** Every transaction is
+  `BEGIN READ ONLY`, but the shared `wm_user` owns `vault_audit`: a compromised app could open
+  a read-write transaction and delete audit rows.
+- **The global sign-in limit can lock everyone out** for one window. A sign-in is accepted
+  only as `Content-Type: application/json` and anything else is refused (415) before it is
+  counted, because `text/plain` is a CORS simple request that any page open in an operator's
+  browser could send to the tunnelled port without a preflight. Counting sign-ins therefore
+  still needs a client that can send JSON there: a shell on the host, the tunnel, or a page the
+  app would have to answer a CORS preflight for (it never does).
+- **Signing out does not revoke a session.** Sessions are signed tokens, not server state: sign
+  out clears the browser's cookie, but a copied token stays valid until it expires
+  (`WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS`). To end sessions early, remove the operator from
+  `WMAH_VAULT_ADMIN_OPERATORS` and restart (their sessions are refused from then on), or change
+  `WMAH_VAULT_ADMIN_SESSION_KEY` and restart (everyone's are).
+- **The app's own secrets are writable through it** (`*/wmah-vault-admin/*`). They reach the
+  app as environment variables at start, so a change applies at the next restart — responses
+  carry `restart_required: true`, and the overview lists those writes separately.
+
+### Test lanes
+
+```bash
+WMAH_REQUIRE_REDIS=1 WMAH_REQUIRE_PG=1 uv run --extra admin pytest -q -rs
+uv run --exact pytest -q        # runner environment: admin tests skip on the missing import
+```
+
+With `WMAH_REQUIRE_REDIS=1` / `WMAH_REQUIRE_PG=1` a missing docker (or migration directory)
+fails the run instead of skipping. The PostgreSQL tests migrate a disposable `postgres:17`
+with flyway, using the sibling checkout's `../wmah-data/migration` — or the directory in
+`WMAH_DATA_MIGRATION_DIR` (empty counts as unset).
