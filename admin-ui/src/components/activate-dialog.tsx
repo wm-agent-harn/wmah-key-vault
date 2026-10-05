@@ -1,0 +1,127 @@
+import * as React from "react"
+import { useQueryClient } from "@tanstack/react-query"
+import { ArrowRightIcon, TriangleAlertIcon } from "lucide-react"
+
+import { ErrorAlert } from "@/components/error-alert"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { Button } from "@/components/ui/button"
+import { Spinner } from "@/components/ui/spinner"
+import { toast } from "@/components/ui/toast"
+import { queryKeys } from "@/lib/query"
+import type { SecretRef } from "@/lib/route"
+import { useApi } from "@/session"
+
+export type ActivateTarget = {
+  secret: SecretRef
+  path: string
+  current: string | null
+  target: string
+  rollback: boolean
+  ownSecret: boolean
+}
+
+/** Switching the active version always goes through this confirmation: current → target. */
+export function ActivateDialog({
+  target,
+  onClose,
+}: {
+  target: ActivateTarget | null
+  onClose: () => void
+}) {
+  const api = useApi()
+  const queryClient = useQueryClient()
+  const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState<unknown>(null)
+
+  function handleOpenChange(open: boolean) {
+    if (open || pending) return
+    setError(null)
+    onClose()
+  }
+
+  async function confirm() {
+    if (target === null) return
+    setPending(true)
+    setError(null)
+    try {
+      const result = await api.activate(
+        target.secret.env,
+        target.secret.service,
+        target.secret.secretName,
+        target.target
+      )
+      toast.add({
+        title: `${result.version} 활성화됨`,
+        description: result.restart_required
+          ? "관리 앱 자신의 시크릿 — 재시작 후 적용됩니다."
+          : undefined,
+        type: "success",
+      })
+      setPending(false)
+      onClose()
+      // The activation changed what these screens show; they re-read on the operator's
+      // own action, which this was.
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.secret(target.path),
+        }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.inventory }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.overview }),
+      ])
+    } catch (caught) {
+      setError(caught)
+      setPending(false)
+    }
+  }
+
+  const verb = target?.rollback ? "롤백" : "활성화"
+  return (
+    <AlertDialog open={target !== null} onOpenChange={handleOpenChange}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>버전 {verb}</AlertDialogTitle>
+          <AlertDialogDescription render={<div />}>
+            <span className="font-mono">{target?.path}</span> 의 활성 버전을
+            바꿉니다.
+            <span
+              className="mt-2 flex items-center justify-center gap-2 font-mono text-base text-foreground"
+              data-testid="activate-transition"
+            >
+              <span data-testid="activate-current">
+                {target?.current ?? "(없음)"}
+              </span>
+              <ArrowRightIcon aria-hidden="true" />
+              <span className="sr-only">에서</span>
+              <span data-testid="activate-target">{target?.target}</span>
+            </span>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {target?.ownSecret && (
+          <Alert variant="destructive">
+            <TriangleAlertIcon />
+            <AlertDescription>
+              관리 앱 자신의 시크릿입니다. 앱을 재시작해야 적용됩니다.
+            </AlertDescription>
+          </Alert>
+        )}
+        {error !== null && <ErrorAlert error={error} />}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={pending}>취소</AlertDialogCancel>
+          <Button onClick={confirm} disabled={pending}>
+            {pending && <Spinner data-icon="inline-start" />}
+            {verb} 확인
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}

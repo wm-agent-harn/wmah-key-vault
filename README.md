@@ -411,8 +411,8 @@ probe can never become an unbounded wait.
 
 ## Admin app
 
-`python -m wm_runtime_vault.admin` is an HTTP API for vault operators (kv#69; its UI is a
-separate issue). After signing in, an operator can list every path and version without the
+`python -m wm_runtime_vault.admin` is an HTTP API for vault operators (kv#69; its UI is
+`admin-ui/`, kv#71 — see *Admin UI* below). After signing in, an operator can list every path and version without the
 master key, write a new secret or a new version, switch or roll back the active version,
 reveal a value after giving a reason, and search the PostgreSQL audit projection. There is
 no delete. Every vault audit event it causes carries `provenance=admin_ui` and the signed-in
@@ -521,3 +521,38 @@ With `WMAH_REQUIRE_REDIS=1` / `WMAH_REQUIRE_PG=1` a missing docker (or migration
 fails the run instead of skipping. The PostgreSQL tests migrate a disposable `postgres:17`
 with flyway, using the sibling checkout's `../wmah-data/migration` — or the directory in
 `WMAH_DATA_MIGRATION_DIR` (empty counts as unset).
+
+### Admin UI
+
+`admin-ui/` is the operator UI (Vite + React + shadcn/ui), served by the app from the same
+origin. Build it and point `WMAH_VAULT_ADMIN_UI_DIST` at the output:
+
+```bash
+cd admin-ui && npm ci && npm run build          # -> admin-ui/dist, built for /vault-admin/
+WMAH_VAULT_ADMIN_UI_DIST=/path/to/admin-ui/dist python -m wm_runtime_vault.admin
+# http://localhost:18443/vault-admin/  (through the tunnel, as above)
+```
+
+For UI work, `WMAH_VAULT_ADMIN_DEV_BACKEND=http://127.0.0.1:<WMAH_VAULT_ADMIN_PORT> npm run dev`
+proxies `/vault-admin/api` and `/vault-admin/auth` to a running app; open
+`http://localhost:5173/vault-admin/`. Without the variable the dev server has no backend.
+
+Every inventory or detail read is an audit event, so the UI reads only when a screen is
+opened or *새로고침* is pressed — no focus refetch, polling or retry. A revealed value needs a
+reason, is held in component state only and is dropped after `REVEAL_AUTO_HIDE_SECONDS`
+(`admin-ui/src/lib/constants.ts`, with every other path, timing and limit). There is no
+delete anywhere.
+
+```bash
+cd admin-ui
+npm run typecheck && npm test                   # unit tests on pure functions
+npx playwright install chromium                 # once
+WMAH_REQUIRE_E2E=1 npm run e2e
+```
+
+The E2E lane builds the UI and runs it against the real app (`uv run --extra admin`, once
+with the dev-key opt-in and a throwaway key, once keyless) over a disposable docker Redis and
+a `postgres:17` migrated by flyway from the same migration directory as the PostgreSQL tests
+above, and judges each action by the Redis audit stream. Without
+`WMAH_REQUIRE_E2E=1`, a missing docker, browser, uv or migration directory reports the lane
+as SKIPPED and exits 0; with it, the run fails.

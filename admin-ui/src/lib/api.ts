@@ -1,0 +1,479 @@
+// The one way the UI talks to the backend.
+//
+// Two methods exist and no others: GET for reads, POST for every state change. The backend
+// has no DELETE route and this client cannot send one — `Method` is the whole vocabulary.
+
+import type {
+  ActivateResult,
+  AuditPage,
+  Inventory,
+  Overview,
+  RevealResult,
+  SecretView,
+  Session,
+  WriteResult,
+} from "@/lib/api-types"
+import {
+  AUDIT_PATH,
+  CSRF_HEADER_NAME,
+  INVENTORY_PATH,
+  JSON_MEDIA_TYPE,
+  LOGIN_PATH,
+  LOGOUT_PATH,
+  OVERVIEW_PATH,
+  SECRETS_PATH,
+  SESSION_PATH,
+} from "@/lib/constants"
+
+export type Method = "GET" | "POST"
+
+// --- errors ---------------------------------------------------------------------------
+
+// Codes the backend emits that the UI treats specially; anything else is described by
+// its HTTP status.
+export const MASTER_KEY_CODES = [
+  "master_key_disabled",
+  "master_key_unavailable",
+] as const
+export const NETWORK_ERROR_CODE = "network_error"
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly serverMessage: string
+  readonly retryAfterSeconds: number | null
+
+  constructor(
+    status: number,
+    code: string,
+    serverMessage: string,
+    retryAfterSeconds: number | null
+  ) {
+    super(`${status} ${code}`)
+    this.name = "ApiError"
+    this.status = status
+    this.code = code
+    this.serverMessage = serverMessage
+    this.retryAfterSeconds = retryAfterSeconds
+  }
+}
+
+export type ErrorKind =
+  | "unauthenticated"
+  | "invalid_credentials"
+  | "csrf"
+  | "permission"
+  | "not_found"
+  | "conflict"
+  | "too_large"
+  | "media_type"
+  | "invalid"
+  | "rate_limited"
+  | "busy"
+  | "master_key"
+  | "unavailable"
+  | "network"
+  | "server"
+
+export type ErrorDescription = {
+  kind: ErrorKind
+  title: string
+  detail: string
+  retryAfterSeconds: number | null
+}
+
+/** Retry-After as delta-seconds or an HTTP-date; null when absent or unreadable. */
+export function parseRetryAfter(
+  header: string | null,
+  now: number
+): number | null {
+  if (header === null) return null
+  const trimmed = header.trim()
+  if (/^\d+$/.test(trimmed)) return Number(trimmed)
+  const at = Date.parse(trimmed)
+  if (Number.isNaN(at)) return null
+  return Math.max(0, Math.ceil((at - now) / 1000))
+}
+
+function retryHint(seconds: number | null): string {
+  return seconds === null
+    ? "잠시 후 다시 시도하세요."
+    : `${seconds}초 후 다시 시도하세요.`
+}
+
+/** What to tell the operator about a refused request. Pure: status and code in, text out. */
+export function describeApiError(error: ApiError): ErrorDescription {
+  const { status, code, retryAfterSeconds } = error
+  const make = (
+    kind: ErrorKind,
+    title: string,
+    detail: string
+  ): ErrorDescription => ({
+    kind,
+    title,
+    detail,
+    retryAfterSeconds,
+  })
+  if (code === NETWORK_ERROR_CODE) {
+    return make(
+      "network",
+      "서버에 연결할 수 없습니다",
+      "SSH 터널과 관리 앱 프로세스를 확인하세요."
+    )
+  }
+  switch (code) {
+    case "unauthenticated":
+      return make(
+        "unauthenticated",
+        "로그인이 필요합니다",
+        "세션이 없거나 만료되었습니다."
+      )
+    case "invalid_credentials":
+      return make(
+        "invalid_credentials",
+        "로그인 실패",
+        "운영자 이름 또는 비밀번호가 틀렸습니다."
+      )
+    case "csrf_token_invalid":
+      return make(
+        "csrf",
+        "보안 토큰이 맞지 않아 요청이 거부되었습니다",
+        "세션을 다시 읽어 토큰을 갱신했습니다. 같은 작업을 다시 시도하세요."
+      )
+    case "redis_permission_denied":
+      return make(
+        "permission",
+        "Redis 권한 거부",
+        "Redis 계정이 이 작업을 허용하지 않습니다."
+      )
+    case "not_found":
+      return make(
+        "not_found",
+        "찾을 수 없습니다",
+        "그런 시크릿이나 버전이 없습니다."
+      )
+    case "version_conflict":
+      return make(
+        "conflict",
+        "버전 충돌",
+        "같은 버전이 이미 있습니다. 다시 시도하세요."
+      )
+    case "unsupported_media_type":
+      return make(
+        "media_type",
+        "지원하지 않는 요청 형식 (415)",
+        `요청은 ${JSON_MEDIA_TYPE} 로 보내야 합니다. UI 버그이니 보고하세요.`
+      )
+    case "too_many_attempts":
+      return make(
+        "rate_limited",
+        "로그인 시도가 너무 많습니다",
+        retryHint(retryAfterSeconds)
+      )
+    case "busy":
+      return make(
+        "busy",
+        "로그인 확인이 몰려 있습니다",
+        retryHint(retryAfterSeconds)
+      )
+    case "master_key_disabled":
+      return make(
+        "master_key",
+        "마스터 키 없이 운영 중입니다",
+        "이 배포는 마스터 키 opt-in 이 없어 쓰기·활성 전환·평문 보기가 꺼져 있습니다. 조회는 계속 됩니다."
+      )
+    case "master_key_unavailable":
+      return make(
+        "master_key",
+        "마스터 키를 읽을 수 없습니다",
+        "설정된 마스터 키를 불러오지 못해 쓰기·활성 전환·평문 보기가 거부되었습니다. 조회는 계속 됩니다."
+      )
+    case "redis_unavailable":
+      return make(
+        "unavailable",
+        "Redis 에 연결할 수 없습니다",
+        "확인된 Redis master 가 없습니다. " + retryHint(retryAfterSeconds)
+      )
+    case "audit_database_unavailable":
+      return make(
+        "unavailable",
+        "감사 DB 에 연결할 수 없습니다",
+        "PostgreSQL 감사 투영에 닿지 못했습니다."
+      )
+    case "audit_unavailable":
+      return make(
+        "unavailable",
+        "감사 기록 실패 — 값을 보여주지 않았습니다",
+        "평문 보기를 감사 스트림에 기록하지 못해 아무것도 공개하지 않았습니다."
+      )
+    case "reason_invalid":
+      return make(
+        "invalid",
+        "사유가 필요합니다",
+        "평문 보기 사유를 입력하세요."
+      )
+    case "value_too_large":
+    case "body_too_large":
+      return make("too_large", "값이 너무 큽니다", error.serverMessage)
+  }
+  if (status === 413)
+    return make("too_large", "요청이 너무 큽니다", error.serverMessage)
+  if (status === 429)
+    return make(
+      "rate_limited",
+      "요청이 너무 많습니다",
+      retryHint(retryAfterSeconds)
+    )
+  if (status === 503)
+    return make(
+      "unavailable",
+      "일시적으로 사용할 수 없습니다",
+      retryHint(retryAfterSeconds)
+    )
+  if (status === 400 || status === 422) {
+    return make("invalid", "입력이 거부되었습니다", error.serverMessage)
+  }
+  return make("server", `서버 오류 (${status})`, "서버 로그를 확인하세요.")
+}
+
+// --- requests -------------------------------------------------------------------------
+
+/** The fetch options for one request. Every non-GET carries the CSRF token. */
+export function buildRequestInit(
+  method: Method,
+  options: { body?: unknown; csrf: string | null }
+): RequestInit {
+  const headers: Record<string, string> = { accept: JSON_MEDIA_TYPE }
+  if (method !== "GET" && options.csrf !== null) {
+    headers[CSRF_HEADER_NAME] = options.csrf
+  }
+  const init: RequestInit = {
+    method,
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+  }
+  if (options.body !== undefined) {
+    headers["content-type"] = JSON_MEDIA_TYPE
+    init.body = JSON.stringify(options.body)
+  }
+  return init
+}
+
+export function secretApiPath(
+  env: string,
+  service: string,
+  secretName: string,
+  suffix = ""
+): string {
+  const segments = [env, service, secretName].map(encodeURIComponent).join("/")
+  return `${SECRETS_PATH}/${segments}${suffix}`
+}
+
+export type AuditFilters = {
+  env: string
+  service: string
+  path: string
+  actor: string
+  action: string
+  operation: string
+  result: string
+  // `<input type="datetime-local">` values: local wall-clock time, no offset.
+  since: string
+  until: string
+}
+
+export const EMPTY_AUDIT_FILTERS: AuditFilters = {
+  env: "",
+  service: "",
+  path: "",
+  actor: "",
+  action: "",
+  operation: "",
+  result: "",
+  since: "",
+  until: "",
+}
+
+/** A datetime-local value as an instant with an explicit offset — the backend refuses
+ * a time without one. */
+export function localInputToIso(value: string): string {
+  const instant = new Date(value)
+  if (Number.isNaN(instant.getTime())) {
+    throw new RangeError("not a date and time")
+  }
+  return instant.toISOString()
+}
+
+export function auditSearchParams(
+  filters: AuditFilters,
+  page: { limit: number; cursor: string | null }
+): URLSearchParams {
+  const params = new URLSearchParams()
+  for (const name of [
+    "env",
+    "service",
+    "path",
+    "actor",
+    "action",
+    "operation",
+    "result",
+  ] as const) {
+    const value = filters[name].trim()
+    if (value) params.set(name, value)
+  }
+  if (filters.since) params.set("since", localInputToIso(filters.since))
+  if (filters.until) params.set("until", localInputToIso(filters.until))
+  params.set("limit", String(page.limit))
+  if (page.cursor !== null) params.set("cursor", page.cursor)
+  return params
+}
+
+export type ApiHooks = {
+  csrf: () => string | null
+  // A request came back 401 unauthenticated: the session is gone.
+  onUnauthenticated: () => void
+  // A state change came back 403 csrf_token_invalid: re-read the session for a fresh token.
+  onCsrfRejected: () => Promise<void>
+  // A keyed operation came back 503 because the master key is off or unreadable.
+  onMasterKeyUnavailable: (error: ApiError) => void
+}
+
+async function errorFromResponse(response: Response): Promise<ApiError> {
+  let code = `http_${response.status}`
+  let message = response.statusText
+  const text = await response.text()
+  try {
+    const body: unknown = JSON.parse(text)
+    if (body && typeof body === "object") {
+      const record = body as Record<string, unknown>
+      if (typeof record.error === "string") code = record.error
+      if (typeof record.message === "string") message = record.message
+      else if (typeof record.detail === "string") message = record.detail
+    }
+  } catch (parseError) {
+    // Not JSON (a proxy page, an empty body): the status alone describes it.
+    if (!(parseError instanceof SyntaxError)) throw parseError
+  }
+  return new ApiError(
+    response.status,
+    code,
+    message,
+    parseRetryAfter(response.headers.get("retry-after"), Date.now())
+  )
+}
+
+export class ApiClient {
+  private readonly hooks: ApiHooks
+
+  constructor(hooks: ApiHooks) {
+    this.hooks = hooks
+  }
+
+  private async send<T>(
+    method: Method,
+    url: string,
+    body?: unknown
+  ): Promise<T> {
+    let response: Response
+    try {
+      response = await fetch(
+        url,
+        buildRequestInit(method, { body, csrf: this.hooks.csrf() })
+      )
+    } catch (networkError) {
+      if (!(networkError instanceof TypeError)) throw networkError
+      throw new ApiError(0, NETWORK_ERROR_CODE, networkError.message, null)
+    }
+    if (!response.ok) {
+      const error = await errorFromResponse(response)
+      if (error.code === "unauthenticated") this.hooks.onUnauthenticated()
+      if (error.code === "csrf_token_invalid") await this.hooks.onCsrfRejected()
+      if ((MASTER_KEY_CODES as readonly string[]).includes(error.code)) {
+        this.hooks.onMasterKeyUnavailable(error)
+      }
+      throw error
+    }
+    if (response.status === 204) return undefined as T
+    return (await response.json()) as T
+  }
+
+  // --- auth ---
+
+  signIn(user: string, password: string): Promise<Session> {
+    return this.send("POST", LOGIN_PATH, { user, password })
+  }
+
+  readSession(): Promise<Session> {
+    return this.send("GET", SESSION_PATH)
+  }
+
+  signOut(): Promise<void> {
+    return this.send("POST", LOGOUT_PATH)
+  }
+
+  // --- reads (each one is recorded in the vault audit stream, except audit search) ---
+
+  overview(): Promise<Overview> {
+    return this.send("GET", OVERVIEW_PATH)
+  }
+
+  inventory(): Promise<Inventory> {
+    return this.send("GET", INVENTORY_PATH)
+  }
+
+  secret(
+    env: string,
+    service: string,
+    secretName: string
+  ): Promise<SecretView> {
+    return this.send("GET", secretApiPath(env, service, secretName))
+  }
+
+  audit(
+    filters: AuditFilters,
+    page: { limit: number; cursor: string | null }
+  ): Promise<AuditPage> {
+    return this.send("GET", `${AUDIT_PATH}?${auditSearchParams(filters, page)}`)
+  }
+
+  // --- state changes ---
+
+  writeSecret(
+    path: string,
+    value: string,
+    activate: boolean
+  ): Promise<WriteResult> {
+    return this.send("POST", SECRETS_PATH, { path, value, activate })
+  }
+
+  activate(
+    env: string,
+    service: string,
+    secretName: string,
+    version: string
+  ): Promise<ActivateResult> {
+    return this.send(
+      "POST",
+      secretApiPath(env, service, secretName, "/activate"),
+      { version }
+    )
+  }
+
+  reveal(
+    env: string,
+    service: string,
+    secretName: string,
+    version: string,
+    reason: string
+  ): Promise<RevealResult> {
+    return this.send(
+      "POST",
+      secretApiPath(env, service, secretName, "/reveal"),
+      {
+        reason,
+        version,
+      }
+    )
+  }
+}

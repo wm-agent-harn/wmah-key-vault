@@ -1,0 +1,46 @@
+// Every path, header name, timing and limit the UI depends on, in one place.
+//
+// The first group restates the backend's contract (src/wm_runtime_vault/admin/config.py);
+// the E2E lane runs against that backend, so a drift between the two goes red there.
+
+// --- the backend's contract ---------------------------------------------------------------
+
+export const BASE_PATH = "/vault-admin"
+export const API_PREFIX = `${BASE_PATH}/api`
+export const AUTH_PREFIX = `${BASE_PATH}/auth`
+export const LOGIN_PATH = `${AUTH_PREFIX}/login`
+export const SESSION_PATH = `${AUTH_PREFIX}/session`
+export const LOGOUT_PATH = `${AUTH_PREFIX}/logout`
+export const INVENTORY_PATH = `${API_PREFIX}/inventory`
+export const OVERVIEW_PATH = `${API_PREFIX}/overview`
+export const AUDIT_PATH = `${API_PREFIX}/audit`
+export const SECRETS_PATH = `${API_PREFIX}/secrets`
+
+// The one Content-Type a sign-in is accepted with (anything else is a 415).
+export const JSON_MEDIA_TYPE = "application/json"
+// Sent on every state-changing request; the token comes from the session body.
+export const CSRF_HEADER_NAME = "x-csrf-token"
+
+// Recorded on every audit event the app causes.
+export const ADMIN_PROVENANCE = "admin_ui"
+// The service segment of the app's own secrets (`<env>/wmah-vault-admin/<NAME>`): a write
+// there takes effect when the app restarts.
+export const OWN_SERVICE_SEGMENT = "wmah-vault-admin"
+
+export const REVEAL_REASON_MAX_LENGTH = 500
+export const AUDIT_PAGE_MAX_LIMIT = 200
+
+// --- UI choices -------------------------------------------------------------------------
+
+// How long a revealed value stays on screen before it is dropped from the DOM.
+export const REVEAL_AUTO_HIDE_SECONDS = 30
+export const REVEAL_COUNTDOWN_TICK_MS = 1000
+
+export const AUDIT_PAGE_SIZE = 50
+// The "recent audit" list on a secret's page.
+export const SECRET_RECENT_AUDIT_LIMIT = 20
+
+// The window behind the overview's "(24h)" figures, as the backend counts it.
+export const OVERVIEW_WINDOW_HOURS = 24
+
+export const TOAST_TIMEOUT_MS = 5000
