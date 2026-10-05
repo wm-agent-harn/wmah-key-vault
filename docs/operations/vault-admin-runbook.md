@@ -25,6 +25,7 @@ dev-key, wmah-data `vault_audit_sink` 실행)에서 이 문서의 명령을 돌�
 | systemd user unit | `wmah-vault-admin.service` | wmah-infra#342 (`systemd/user/`) |
 | manifest | `manifests/vault-admin.manifest.yaml` (wmah-infra) | wmah-infra#342 |
 | 자기 시크릿 서비스 세그먼트 | `wmah-vault-admin` — 경로 `*/wmah-vault-admin/*` | `admin/config.py` `ADMIN_SERVICE_SEGMENT` |
+| 자기 시크릿 env 세그먼트 | `prod` — 자기 시크릿은 `prod/wmah-vault-admin/<NAME>` 에 있다 | wmah-infra#342 |
 | 감사 provenance | `admin_ui` | `admin/config.py` `ADMIN_PROVENANCE` |
 | URL 경로 | `/vault-admin/` (API `/vault-admin/api/`, 로그인 `/vault-admin/auth/`) | `admin/config.py` `BASE_PATH` |
 | 루프백 포트 (`WMAH_VAULT_ADMIN_PORT`) | `18443` | wmah-infra#342 |
@@ -510,7 +511,7 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 | 항목 | 소유 |
 |---|---|
 | 앱 전용 conda env 이름과 설치 절차, 서비스 계정, 시크릿 seed 순서, 마스터 키 opt-in 방식(`WMAH_VAULT_ADMIN_MASTER_KEY_FILE` 또는 `WMAH_VAULT_ADMIN_DEV_KEY`), 유닛의 재시작 정책과 로그 위치 | wmah-infra `docs/operations/` 배포 문서 (#342) |
-| 실제 배포 계정의 `ROLE` 허용, 실브라우저 동작(비밀번호 관리자 포함), PG 에 `provenance='admin_ui'`·`reason` 실적재, 앱 연결의 INSERT 거부 실측 | E′ (dev 서버 기동, 별도 승인) |
+| **선행 조건:** 서버의 `/app/wmah-key-vault` 체크아웃이 `5982cf5`(2026-08-24)에 있다(#342 작업 중 확인). 이 커밋에는 `src/wm_runtime_vault/admin/` 도 `admin-ui/` 도 없다(git 으로 확인). 그래서 기동 전에 승인된 SHA 로 먼저 올려야 한다. 그다음: 실제 배포 계정의 `ROLE` 허용, 실브라우저 동작(비밀번호 관리자 포함), PG 에 `provenance='admin_ui'`·`reason` 실적재, 앱 연결의 INSERT 거부 실측 | E′ (dev 서버 기동, 별도 승인) |
 | ops-console 키 없는 접근 타일이 `admin_ui` 를 함께 센다 | F (ops-console) |
 | sink 독성 항목 하나가 감사 복제 전체를 멈춤 | wmah-data#509 |
 | 마스터 키 교체·재암호화 절차 없음 | 소유 이슈 없음 — 리드 판단 |
