@@ -1,21 +1,95 @@
 from __future__ import annotations
 
+import ast
+import re
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
+from wm_runtime_vault.admin import auth as admin_auth
 from wm_runtime_vault.cli_admin import build_parser as build_admin_parser
 from wm_runtime_vault.cli_run import build_parser as build_run_parser
 from wm_runtime_vault.cli_vault import build_parser as build_vault_parser
 from wm_runtime_vault.manifest import load_runtime_vault_manifest
+from wm_runtime_vault.store import _AUDIT_STREAM_ALLOWED_FIELDS, REVEAL_REASON_MAX_LENGTH
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 EXAMPLE_MANIFEST = ROOT / "examples" / "minimal.manifest.yaml"
+ADMIN_SRC = ROOT / "src" / "wm_runtime_vault" / "admin"
+STORE_SRC = ROOT / "src" / "wm_runtime_vault" / "store.py"
+RUNBOOK = ROOT / "docs" / "operations" / "vault-admin-runbook.md"
 
 
 def _flattened_help(parser: object) -> str:
     """argparse rewraps help at render width, so collapse whitespace before matching."""
     return " ".join(parser.format_help().split())  # type: ignore[attr-defined]
+
+
+def _tree(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def _config_assignments() -> dict[str, ast.expr]:
+    """admin/config.py's module-level `NAME = <expression>` assignments, read from source.
+
+    config.py imports psycopg, which only the `admin` extra installs, and these pins have to
+    run in the runner lane as well — so the module is parsed, never imported.
+    """
+    return {
+        node.targets[0].id: node.value
+        for node in _tree(ADMIN_SRC / "config.py").body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+    }
+
+
+def _config_value(name: str, assignments: dict[str, ast.expr]) -> object:
+    """Evaluate one constant (and the constants it refers to) — only the names asked for, so a
+    non-literal assignment added to config.py later is never evaluated here."""
+    expression = assignments[name]
+    scope = {
+        ref.id: _config_value(ref.id, assignments)
+        for ref in ast.walk(expression)
+        if isinstance(ref, ast.Name) and ref.id in assignments
+    }
+    return eval(  # the repo's own literal constants, with no builtins in reach
+        compile(ast.Expression(expression), str(ADMIN_SRC / "config.py"), "eval"),
+        {"__builtins__": {}, "frozenset": frozenset},
+        scope,
+    )
+
+
+def _string_constants(*paths: Path) -> set[str]:
+    return {
+        node.value
+        for path in paths
+        for node in ast.walk(_tree(path))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+
+
+def _admin_error_codes() -> set[tuple[int, str]]:
+    """(status, code) of every fixed refusal admin/app.py can answer with."""
+    pairs = set()
+    for node in ast.walk(_tree(ADMIN_SRC / "app.py")):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"ApiError", "_fixed", "_error_response"}
+            and len(node.args) >= 2
+            and all(isinstance(arg, ast.Constant) for arg in node.args[:2])
+        ):
+            pairs.add((node.args[0].value, node.args[1].value))  # type: ignore[attr-defined]
+    return pairs
+
+
+def _function(path: Path, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    for node in ast.walk(_tree(path)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            return node
+    raise AssertionError(f"{name} not found in {path}")
 
 
 
@@ -105,3 +179,186 @@ def test_redis_key_prefix_and_manifest_format_are_documented_here() -> None:
     # otherwise ship a manifest teaching a keyword the loader no longer accepts.
     assert bindings["DEMO_INHERITED_TOKEN"].remove is True
     assert bindings["DEMO_INHERITED_TOKEN"].path is None
+
+
+def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
+    """The runbook quotes the env names and numbers an operator acts on. A rename or a new
+    default in admin/config.py must not leave it describing an app that no longer exists
+    (kv#74). Values come from the code, so the doc is pinned to it, not to itself."""
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    config = _config_assignments()
+
+    def value(name: str) -> object:
+        return _config_value(name, config)
+
+    env_names = {value(name) for name in config if name.endswith("_ENV")}
+    quoted = set(re.findall(r"WMAH_VAULT_ADMIN_[A-Z_]+", runbook))
+    # Every admin env name the runbook mentions exists; a renamed variable leaves a stale one.
+    assert quoted, "the runbook names no admin env variable"
+    assert quoted <= env_names, sorted(quoted - env_names)
+    for procedure_env in ("OPERATORS_ENV", "SESSION_KEY_ENV", "SESSION_TTL_ENV", "PORT_ENV"):
+        assert f"`{value(procedure_env)}`" in runbook
+
+    for row in (
+        f"| 세션 수명 기본값 (`{value('SESSION_TTL_ENV')}`) | "
+        f"{value('DEFAULT_SESSION_TTL_SECONDS')}초 |",
+        f"| 세션 키 최소 길이 (`{value('SESSION_KEY_ENV')}`) | {value('MIN_SESSION_KEY_LENGTH')}자 |",
+        f"| 운영자 비밀번호 최소 길이 | {value('MIN_OPERATOR_PASSWORD_LENGTH')}자 |",
+        f"| 계정별 로그인 실패 한도 (`{value('LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV')}`) | "
+        f"{value('DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT')}회 |",
+        f"| 전체 로그인 실패 한도 (`{value('LOGIN_MAX_FAILURES_GLOBAL_ENV')}`) | "
+        f"{value('DEFAULT_LOGIN_MAX_FAILURES_GLOBAL')}회 |",
+        f"| 두 한도의 창 (`{value('LOGIN_WINDOW_SECONDS_ENV')}`) | "
+        f"{value('DEFAULT_LOGIN_WINDOW_SECONDS')}초 |",
+        f"| 평문 보기 사유 최대 길이 | {REVEAL_REASON_MAX_LENGTH}자 |",
+        f"| 시크릿 값 최대 크기 | {value('SECRET_VALUE_MAX_BYTES')}바이트 |",
+        f"| 감사 검색 한 페이지 최대 | {value('AUDIT_PAGE_MAX_LIMIT')}행 |",
+        f"| 개요 「(24h)」 창 | {value('OVERVIEW_WINDOW_HOURS')}시간 |",
+    ):
+        assert row in runbook, row
+
+    segment = value("ADMIN_SERVICE_SEGMENT")
+    assert f"| 자기 시크릿 서비스 세그먼트 | `{segment}` — 경로 `*/{segment}/*` |" in runbook
+    assert f"| 감사 provenance | `{value('ADMIN_PROVENANCE')}` |" in runbook
+    assert f"| URL 경로 | `{value('BASE_PATH')}/` " in runbook
+    assert f"앱은 `{value('BIND_HOST')}` 에만 바인드한다" in runbook
+    for hostname in sorted(value("ALLOWED_HOSTNAMES")):  # type: ignore[call-overload]
+        assert f"`{hostname}`" in runbook, hostname
+
+
+def test_vault_admin_runbook_commands_match_the_code() -> None:
+    """Each command the runbook gives an operator runs against a name in this repo (or the
+    deployment names agreed with wmah-infra#342); none may drift from it (kv#74)."""
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+
+    # The credential tool, under the name its own parser reports.
+    prog = next(
+        keyword.value.value
+        for node in ast.walk(_tree(ADMIN_SRC / "credential.py"))
+        if isinstance(node, ast.Call)
+        for keyword in node.keywords
+        if keyword.arg == "prog" and isinstance(keyword.value, ast.Constant)
+    )
+    assert prog == "python -m wm_runtime_vault.admin.credential"
+    assert f'printf \'%s\' "$PW" | <admin-env>/bin/{prog} <operator>' in runbook
+    # "Run it with the admin env's python": true only while credential.py reaches psycopg
+    # through admin/config.py. If that import goes away, so must the warning.
+    credential_imports = {
+        node.module for node in ast.walk(_tree(ADMIN_SRC / "credential.py"))
+        if isinstance(node, ast.ImportFrom)
+    }
+    assert "wm_runtime_vault.admin.config" in credential_imports
+    assert any(
+        isinstance(node, ast.Import) and any(alias.name == "psycopg" for alias in node.names)
+        for node in _tree(ADMIN_SRC / "config.py").body
+    )
+    assert "`ModuleNotFoundError: No module named 'psycopg'`" in runbook
+
+    # The pre-restart roster check calls the two functions start-up calls.
+    assert "from wm_runtime_vault.admin.auth import parse_operators, probe_operator" in runbook
+    assert callable(admin_auth.parse_operators) and callable(admin_auth.probe_operator)
+    start_up_calls = {
+        node.func.id for node in ast.walk(_function(ADMIN_SRC / "config.py", "_operators"))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert {"parse_operators", "probe_operator"} <= start_up_calls
+
+    # The refusal an operator greps the journal for.
+    refusal = "wmah-vault-admin: refusing to start: "
+    assert refusal in _string_constants(ADMIN_SRC / "__main__.py")
+    assert refusal in runbook
+
+    # Audit URLs use only the filters the audit route accepts.
+    route = _function(ADMIN_SRC / "app.py", "audit_search")
+    accepted = {arg.arg for arg in route.args.args + route.args.kwonlyargs} - {"_user"}
+    urls = re.findall(r"http://localhost:\d+/vault-admin/api/audit\?\S+", runbook)
+    assert urls, "the runbook gives no audit URL"
+    for url in urls:
+        names = {name for name, _ in parse_qsl(urlsplit(url).query)}
+        assert names and names <= accepted, (url, sorted(names - accepted))
+
+    # Deployment names shared with wmah-infra#342.
+    assert "| systemd user unit | `wmah-vault-admin.service` |" in runbook
+    assert "| manifest | `manifests/vault-admin.manifest.yaml` (wmah-infra) |" in runbook
+    assert "systemctl --user restart wmah-vault-admin.service" in runbook
+    assert "journalctl --user -u wmah-vault-admin.service" in runbook
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    link = "docs/operations/vault-admin-runbook.md"
+    assert f"[`{link}`]({link})" in readme
+
+
+def test_vault_admin_runbook_audit_vocabulary_matches_the_code() -> None:
+    """The interpretation rules name status codes, audit field values and log events; each
+    must be one the code can actually produce, or the rule describes nothing (kv#74)."""
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+
+    quoted_codes = {
+        (int(status), code) for status, code in re.findall(r"`(\d{3}) ([a-z_]+)`", runbook)
+    }
+    assert quoted_codes <= _admin_error_codes(), sorted(quoted_codes - _admin_error_codes())
+    assert {
+        (503, "audit_unavailable"),
+        (503, "master_key_disabled"),
+        (503, "redis_unavailable"),
+        (400, "host_not_allowed"),
+        (401, "unauthenticated"),
+        (429, "too_many_attempts"),
+        (500, "vault_record_unreadable"),
+    } <= quoted_codes
+
+    store_strings = _string_constants(STORE_SRC)
+    quoted_values = set(re.findall(r"`(?:action|operation|outcome)=([a-z_]+)`", runbook))
+    assert quoted_values <= store_strings, sorted(quoted_values - store_strings)
+    assert {
+        "reveal", "authorized", "decrypt_failed", "read_access", "secret_activate"
+    } <= quoted_values
+    for field in ("prior_active_version", "reason", "can_decrypt"):
+        assert field in _AUDIT_STREAM_ALLOWED_FIELDS
+        assert f"`{field}`" in runbook, field
+
+    log_strings = _string_constants(ADMIN_SRC / "app.py", ADMIN_SRC / "redis_access.py", STORE_SRC)
+    quoted_events = set(re.findall(r"`((?:vault_admin|runtime_vault)_[a-z_]+)`", runbook))
+    assert quoted_events <= log_strings, sorted(quoted_events - log_strings)
+    assert {
+        "vault_admin_login_failure",
+        "vault_admin_session_operator_removed",
+        "vault_admin_reveal_withheld",
+        "runtime_vault_audit_emit_failure",
+    } <= quoted_events
+
+
+def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_risk() -> None:
+    """kv#74's acceptance criteria: the sections exist, and each accepted risk names the
+    decision it came from — an interview item (`i21`…) or a PR (`kv#70`…)."""
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    for heading in (
+        "## 1. 접속",
+        "## 2. 운영자 자격",
+        "## 3. 회전",
+        "## 4. 롤백",
+        "## 5. 접근 리뷰",
+        "## 6. 사고 대응 기초",
+        "## 7. 감사 해석 규칙",
+        "## 8. 수용 위험 기록",
+        "## 9. 미결 항목",
+    ):
+        assert heading in runbook, heading
+
+    section = runbook.split("## 8. 수용 위험 기록", 1)[1].split("\n## ", 1)[0]
+    rows = [line for line in section.splitlines() if line.startswith("| **")]
+    risks = {
+        "같은 uid 의 키 접근": "i21",
+        "메모리 와이프 불가": "i21",
+        "`wm_user` 가 `vault_audit` 소유자": "i38",
+        "자기 시크릿 UI 쓰기 허용": "i40",
+        "쿠키 포트 비격리": "N4",
+        "Redis 계정에 `ROLE` 필요": "kv#70",
+    }
+    for risk, source in risks.items():
+        row = next((line for line in rows if risk in line), None)
+        assert row is not None, risk
+        assert source in row.rsplit("|", 2)[-2], (risk, source)
+    for row in rows:
+        decision = row.rsplit("|", 2)[-2]
+        assert re.search(r"\bi\d+\b|kv#\d+", decision), row
