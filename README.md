@@ -418,6 +418,10 @@ reveal a value after giving a reason, and search the PostgreSQL audit projection
 no delete. Every vault audit event it causes carries `provenance=admin_ui` and the signed-in
 operator as `actor`; the runner and the CLIs are unchanged.
 
+Operating it — rotation, rollback, access review, incident response, how to read its audit
+rows, and the accepted risks with their decision sources — is in
+[`docs/operations/vault-admin-runbook.md`](docs/operations/vault-admin-runbook.md).
+
 ### Install into its own environment
 
 ```bash
