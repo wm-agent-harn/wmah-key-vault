@@ -1,0 +1,183 @@
+import { describe, expect, it } from "vitest"
+
+import {
+  ApiError,
+  auditSearchParams,
+  buildRequestInit,
+  describeApiError,
+  EMPTY_AUDIT_FILTERS,
+  localInputToIso,
+  NETWORK_ERROR_CODE,
+  parseRetryAfter,
+  secretApiPath,
+  type ErrorKind,
+} from "@/lib/api"
+import {
+  CSRF_HEADER_NAME,
+  JSON_MEDIA_TYPE,
+  SECRETS_PATH,
+} from "@/lib/constants"
+
+function described(
+  status: number,
+  code: string,
+  retryAfter: number | null = null
+) {
+  return describeApiError(new ApiError(status, code, "server text", retryAfter))
+}
+
+describe("describeApiError", () => {
+  // Every {status, error} pair the backend emits (src/wm_runtime_vault/admin/app.py).
+  const emitted: [number, string, ErrorKind][] = [
+    [400, "host_not_allowed", "invalid"],
+    [400, "invalid_request", "invalid"],
+    [400, "reason_invalid", "invalid"],
+    [400, "invalid_time", "invalid"],
+    [400, "invalid_filter", "invalid"],
+    [400, "invalid_cursor", "invalid"],
+    [400, "invalid_input", "invalid"],
+    [400, "invalid_path", "invalid"],
+    [400, "invalid_version", "invalid"],
+    [400, "value_required", "invalid"],
+    [400, "value_not_text", "invalid"],
+    [401, "unauthenticated", "unauthenticated"],
+    [401, "invalid_credentials", "invalid_credentials"],
+    [403, "csrf_token_invalid", "csrf"],
+    [403, "redis_permission_denied", "permission"],
+    [404, "not_found", "not_found"],
+    [409, "version_conflict", "conflict"],
+    [413, "body_too_large", "too_large"],
+    [413, "value_too_large", "too_large"],
+    [413, "http_413", "too_large"],
+    [415, "unsupported_media_type", "media_type"],
+    [422, "invalid_request", "invalid"],
+    [429, "too_many_attempts", "rate_limited"],
+    [500, "internal_error", "server"],
+    [500, "vault_record_unreadable", "server"],
+    [503, "busy", "busy"],
+    [503, "master_key_disabled", "master_key"],
+    [503, "master_key_unavailable", "master_key"],
+    [503, "redis_unavailable", "unavailable"],
+    [503, "audit_database_unavailable", "unavailable"],
+    [503, "audit_unavailable", "unavailable"],
+  ]
+
+  it.each(emitted)("%i %s is described as %s", (status, code, kind) => {
+    const description = described(status, code)
+    expect(description.kind).toBe(kind)
+    expect(description.title).not.toBe("")
+    expect(description.detail).not.toBe("")
+  })
+
+  it("tells the operator to retry after a CSRF refusal", () => {
+    expect(described(403, "csrf_token_invalid").detail).toContain("다시 시도")
+  })
+
+  it("carries Retry-After into the 429 and busy messages", () => {
+    expect(described(429, "too_many_attempts", 37).detail).toContain("37초")
+    expect(described(503, "busy", 1).detail).toContain("1초")
+    expect(described(429, "too_many_attempts", 37).retryAfterSeconds).toBe(37)
+  })
+
+  it("says reads keep working when the master key is off or unreadable", () => {
+    expect(described(503, "master_key_disabled").detail).toContain(
+      "조회는 계속"
+    )
+    expect(described(503, "master_key_unavailable").detail).toContain(
+      "조회는 계속"
+    )
+  })
+
+  it("names the media type a 415 wants", () => {
+    expect(described(415, "unsupported_media_type").detail).toContain(
+      JSON_MEDIA_TYPE
+    )
+  })
+
+  it("describes a network failure apart from any status", () => {
+    expect(described(0, NETWORK_ERROR_CODE).kind).toBe("network")
+  })
+
+  it("falls back to the status for a code it does not know", () => {
+    expect(described(503, "something_new").kind).toBe("unavailable")
+    expect(described(429, "something_new").kind).toBe("rate_limited")
+    expect(described(418, "something_new").kind).toBe("server")
+  })
+})
+
+describe("parseRetryAfter", () => {
+  const now = Date.parse("2026-10-05T00:00:00Z")
+
+  it("reads delta-seconds", () => {
+    expect(parseRetryAfter("120", now)).toBe(120)
+    expect(parseRetryAfter(" 3 ", now)).toBe(3)
+  })
+
+  it("reads an HTTP-date relative to now", () => {
+    expect(parseRetryAfter("Mon, 05 Oct 2026 00:00:30 GMT", now)).toBe(30)
+  })
+
+  it("is null when absent or unreadable", () => {
+    expect(parseRetryAfter(null, now)).toBeNull()
+    expect(parseRetryAfter("soon", now)).toBeNull()
+  })
+})
+
+describe("buildRequestInit", () => {
+  it("sends the CSRF token on POST", () => {
+    const init = buildRequestInit("POST", {
+      body: { version: "v1" },
+      csrf: "token-1",
+    })
+    const headers = init.headers as Record<string, string>
+    expect(headers[CSRF_HEADER_NAME]).toBe("token-1")
+    expect(headers["content-type"]).toBe(JSON_MEDIA_TYPE)
+    expect(init.body).toBe(JSON.stringify({ version: "v1" }))
+  })
+
+  it("sends no CSRF token on GET", () => {
+    const headers = buildRequestInit("GET", { csrf: "token-1" })
+      .headers as Record<string, string>
+    expect(headers[CSRF_HEADER_NAME]).toBeUndefined()
+  })
+
+  it("never asks the browser to cache", () => {
+    expect(buildRequestInit("GET", { csrf: null }).cache).toBe("no-store")
+  })
+})
+
+describe("secretApiPath", () => {
+  it("encodes each segment", () => {
+    expect(secretApiPath("dev", "svc a", "N#1", "/reveal")).toBe(
+      `${SECRETS_PATH}/dev/svc%20a/N%231/reveal`
+    )
+  })
+})
+
+describe("auditSearchParams", () => {
+  it("drops empty filters and keeps the page", () => {
+    const params = auditSearchParams(
+      { ...EMPTY_AUDIT_FILTERS, actor: " alice ", operation: "reveal" },
+      { limit: 50, cursor: "abc" }
+    )
+    expect(Object.fromEntries(params)).toEqual({
+      actor: "alice",
+      operation: "reveal",
+      limit: "50",
+      cursor: "abc",
+    })
+  })
+
+  it("sends times with an explicit offset", () => {
+    const params = auditSearchParams(
+      { ...EMPTY_AUDIT_FILTERS, since: "2026-10-05T09:30" },
+      { limit: 10, cursor: null }
+    )
+    expect(params.get("since")).toBe(new Date("2026-10-05T09:30").toISOString())
+    expect(params.get("since")).toMatch(/Z$/)
+  })
+
+  it("refuses a time it cannot read rather than dropping the filter", () => {
+    expect(() => localInputToIso("not a time")).toThrow(RangeError)
+  })
+})

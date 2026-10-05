@@ -1,0 +1,89 @@
+import {
+  apiSignIn,
+  apiWrite,
+  expect,
+  settle,
+  signIn,
+  test,
+  uniquePath,
+  uniqueValue,
+  type Written,
+} from "./fixtures.ts"
+
+// The keyless backend runs with neither master-key opt-in: metadata reads work, and
+// write / activate / reveal answer 503 master_key_disabled.
+
+const path = uniquePath("wmah-keyless")
+let written: Written
+
+test.describe("without the master key", () => {
+  test.beforeAll(async ({ lane }) => {
+    // Seeded through the keyed backend; both share Redis.
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    written = await apiWrite(bob, path, uniqueValue("keyless"), true)
+    await bob.context.dispose()
+  })
+
+  test("a refused write shows the banner, writes nothing, and reads keep working", async ({
+    page,
+    lane,
+    stream,
+  }) => {
+    await signIn(page, lane.keylessUrl, "alice", "#/write")
+    const [env, service, name] = uniquePath("wmah-keyless", "REFUSED").split(
+      "/"
+    )
+    await page.getByLabel("env").fill(env)
+    await page.getByLabel("service").fill(service)
+    await page.getByLabel("secret name").fill(name)
+    await page.getByLabel("값").fill(uniqueValue("refused"))
+    const mark = await stream.mark()
+    await page.getByRole("button", { name: "저장" }).click()
+    const banner = page.getByTestId("key-banner")
+    await expect(banner).toContainText("조회는 계속")
+    await expect(
+      page.locator('[data-error-code="master_key_disabled"]')
+    ).toBeVisible()
+    await settle(page)
+    expect(await stream.since(mark)).toEqual([])
+
+    // Reads still work, and the banner stays up while they do.
+    await page.getByRole("link", { name: "인벤토리" }).click()
+    await expect(page.locator(`tr[data-path="${path}"]`)).toBeVisible()
+    await expect(banner).toBeVisible()
+  })
+
+  test("a refused reveal discloses nothing and records nothing", async ({
+    page,
+    lane,
+    stream,
+  }) => {
+    await signIn(page, lane.keylessUrl, "alice", `#/secrets/${path}`)
+    await page
+      .getByRole("button", { name: `${written.version} 평문 보기` })
+      .click()
+    const dialog = page.getByRole("dialog", { name: "평문 보기" })
+    await dialog.getByLabel("사유").fill("E2E keyless reveal")
+    await settle(page)
+    const mark = await stream.mark()
+    await dialog.getByRole("button", { name: "평문 보기" }).click()
+    await expect(
+      dialog.locator('[data-error-code="master_key_disabled"]')
+    ).toBeVisible()
+    await expect(dialog.getByTestId("revealed-value")).toHaveCount(0)
+    await expect(page.getByTestId("key-banner")).toBeVisible()
+    await settle(page)
+    expect(await stream.since(mark)).toEqual([])
+  })
+
+  test("the overview says the deployment is keyless", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keylessUrl, "alice", "#/overview")
+    await expect(page.locator('[data-kpi="master-key-source"]')).toHaveText(
+      "disabled"
+    )
+    await expect(page.getByText("마스터 키 opt-in 없음")).toBeVisible()
+  })
+})
