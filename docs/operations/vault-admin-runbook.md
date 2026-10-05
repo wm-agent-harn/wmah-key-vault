@@ -6,7 +6,7 @@ vault 관리 앱(`python -m wm_runtime_vault.admin` + `admin-ui/`)으로 시크�
 | 무엇을 | 어디서 |
 |---|---|
 | env 계약 전체(필수·기본값·의미) | `README.md` 「Admin app」 표 — 이 문서는 절차에 필요한 값만 옮긴다 |
-| 설치·기동·포트·서비스 계정·manifest 바인딩 | wmah-infra#342 가 만드는 `docs/operations/` 배포 문서 (유닛·manifest 와 함께) |
+| 설치(conda env 이름·설치 절차)·서비스 계정·시크릿 seed | wmah-infra#342 가 만드는 `docs/operations/` 배포 문서 (유닛·manifest 와 함께) |
 | 감사 sink 배포·진단 | `wmah-infra/docs/operations/data-deploy.md` §9 (vault-audit) |
 | 이 문서 | 접속·운영자 자격·회전·롤백·접근 리뷰·사고 대응·감사 해석·수용 위험 |
 
@@ -27,9 +27,19 @@ dev-key, wmah-data `vault_audit_sink` 실행)에서 이 문서의 명령을 돌�
 | 자기 시크릿 서비스 세그먼트 | `wmah-vault-admin` — 경로 `*/wmah-vault-admin/*` | `admin/config.py` `ADMIN_SERVICE_SEGMENT` |
 | 감사 provenance | `admin_ui` | `admin/config.py` `ADMIN_PROVENANCE` |
 | URL 경로 | `/vault-admin/` (API `/vault-admin/api/`, 로그인 `/vault-admin/auth/`) | `admin/config.py` `BASE_PATH` |
+| 루프백 포트 (`WMAH_VAULT_ADMIN_PORT`) | `18443` | wmah-infra#342 |
 
-포트(`WMAH_VAULT_ADMIN_PORT`), 앱 전용 env 경로, 서비스 계정, 마스터 키 opt-in 방식은 #342 배포 문서가
-정한다. 여기서는 `<WMAH_VAULT_ADMIN_PORT>`, `<admin-env>` 처럼 자리표시자로 쓴다.
+앱이 읽는 시크릿은 넷이다. 셋은 새로 만든 자기 시크릿이고, 하나는 기존 시크릿을 같이 쓴다(wmah-infra#342).
+
+| 앱이 읽는 env | vault 경로 | 비고 |
+|---|---|---|
+| `WM_RUNTIME_VAULT_REDIS_URL` | `prod/wmah-vault-admin/WM_RUNTIME_VAULT_REDIS_URL` | 신규. Redis 후보를 **공백**으로 잇는다. `prod/wmah-data/VAULT_SINK_REDIS_CANDIDATES` 는 쉼표로 이어서 재사용할 수 없다. `wm-secret-run` 이 자식 env 에서 이 변수를 지우므로(README 「What the child inherits」) manifest 가 다시 주입한다 |
+| `WMAH_VAULT_ADMIN_OPERATORS` | `prod/wmah-vault-admin/WMAH_VAULT_ADMIN_OPERATORS` | 신규. 운영자 목록(2절) |
+| `WMAH_VAULT_ADMIN_SESSION_KEY` | `prod/wmah-vault-admin/WMAH_VAULT_ADMIN_SESSION_KEY` | 신규. 세션·CSRF 서명 키(6절) |
+| `WMAH_VAULT_ADMIN_DATABASE_URL` | `prod/wmah-data/DATABASE_URL` | 재사용. ops-console 과 감사 sink 가 쓰는 그 시크릿이다. 자기 시크릿이 아니다(3절) |
+
+앱 전용 env(conda env 이름과 설치 절차), 서비스 계정, 마스터 키 opt-in 방식은 wmah-infra 의
+`docs/operations/` 배포 문서(#342)가 정한다. 여기서는 앱 env 의 경로를 `<admin-env>` 로 쓴다.
 
 재기동과 기동 확인은 서비스 계정으로 dev 서버에서 한다(user unit, #342):
 
@@ -67,12 +77,12 @@ journalctl --user -u wmah-vault-admin.service -n 50 --no-pager
 노출도 없으니 SSH 터널로만 들어간다.
 
 ```bash
-ssh -L 18443:127.0.0.1:<WMAH_VAULT_ADMIN_PORT> <dev-server>
+ssh -L 18443:127.0.0.1:18443 <dev-server>
 # 브라우저: http://localhost:18443/vault-admin/
 ```
 
-- 로컬 포트(`18443`)는 아무 값이나 써도 된다. 앱은 `Host` 의 hostname 만 보고 포트는 보지 않는다
-  (`admin/app.py` `_HostAllowlist`).
+- 앞의 `18443`(내 PC 쪽 포트)은 이미 쓰고 있으면 다른 값으로 바꿔도 된다. 앱은 `Host` 의 hostname 만 보고
+  포트는 보지 않는다(`admin/app.py` `_HostAllowlist`). 뒤의 `18443` 은 서버의 앱 포트다.
 - 주소창의 hostname 은 `localhost`, `127.0.0.1`, `[::1]` 중 하나여야 한다. hosts 파일 별칭 같은 다른 이름은
   `400 host_not_allowed` 로 거부된다(DNS rebinding 방어, `admin/config.py` `ALLOWED_HOSTNAMES`, 실측).
 - 개요 화면의 경고 「마스터 키 opt-in 없음」은 이 배포가 키 없이 떠 있다는 뜻이다. 조회는 되지만 쓰기·활성
@@ -108,9 +118,11 @@ ssh -L 18443:127.0.0.1:<WMAH_VAULT_ADMIN_PORT> <dev-server>
 
 관리 앱의 운영자 목록은 ops-console 과 따로 둔다(i24). 형식은 ops-console 과 같은
 `user:scrypt$N$r$p$salt$hash` 다(`admin/auth.py`). 목록은 vault 시크릿이고, 앱이 기동할 때
-`WMAH_VAULT_ADMIN_OPERATORS` 로 주입된다. 그래서 **목록 변경은 재시작 후에 적용된다.** 그 시크릿의 경로는
-`manifests/vault-admin.manifest.yaml` 의 `WMAH_VAULT_ADMIN_OPERATORS` 바인딩이 정한다(#342). 세그먼트는
-`wmah-vault-admin` 이다.
+`WMAH_VAULT_ADMIN_OPERATORS` 로 주입된다. 그래서 **목록 변경은 재시작 후에 적용된다.** 경로는
+`prod/wmah-vault-admin/WMAH_VAULT_ADMIN_OPERATORS` 다(0절 표).
+
+목록이나 세션 키를 바꾸는 절차는 하나다. **새 버전 쓰기 → 활성화 → 유닛 재시작.** 재시작하면 목록에서 뺀
+운영자가(목록 변경), 또는 전원이(세션 키 변경) 로그아웃된다.
 
 ### 발급
 
@@ -143,8 +155,11 @@ unset PW
 
 ### 재시작 전 확인
 
-자기 시크릿을 UI 로 바꿀 수 있게 한 것은 수용한 결정이다(i40). 그 대가로 잘못된 값이 재시작 한 번에 앱을
-막는다. 그러면 UI 가 사라지고 복구는 호스트의 CLI 로만 할 수 있다.
+자기 시크릿 세 개(0절 표)를 UI 로 바꿀 수 있게 한 것은 수용한 결정이다(i40). 그 대가로 잘못된 값 하나가
+재시작 한 번에 앱을 막거나 엉뚱한 곳에 붙인다. 앱이 막히면 UI 가 사라지고, 복구는 호스트의 CLI 로만 할 수 있다.
+**운영자 목록과 Redis URL 은 재시작 전에 반드시 확인한다.**
+
+운영자 목록 (`prod/wmah-vault-admin/WMAH_VAULT_ADMIN_OPERATORS`):
 
 - [ ] 목록에 **내가 다시 로그인할 항목**이 있다.
 - [ ] 목록이 읽힌다. 항목 하나라도 못 읽으면 앱은 기동을 거부한다. 일부만 건너뛰고 뜨지 않는다
@@ -164,20 +179,64 @@ unset PW
   # 깨진 항목 → "operator entry #3 has an unreadable credential";
   # 같은 이름 두 번 → "operator entry #3 repeats an earlier name …"
   ```
-- [ ] 세션 키를 바꿨다면 최소 길이(0절 표) 이상이다.
+Redis URL (`prod/wmah-vault-admin/WM_RUNTIME_VAULT_REDIS_URL`):
+
+- [ ] 후보는 **공백**으로 이었다. **쉼표로 이으면 기동도 master 확인도 통과한다. 그런데 앱은 첫 호스트 하나에
+  DB 번호 없이(곧 DB 0) 붙는다.** 실측: 인벤토리가 200 에 시크릿 0개로 보이고, 감사 이벤트는 DB 0 의 스트림에
+  쌓여 sink 에 영영 닿지 않는다. 그 상태에서 UI 로 쓴 값도 같은 연결로 DB 0 에 들어간다. 쉼표 형식인
+  `prod/wmah-data/VAULT_SINK_REDIS_CANDIDATES` 를 그대로 복사해 쓰면 안 되는 이유다.
+- [ ] 그 계정이 `ROLE` 을 쓸 수 있다. 못 쓰면 Redis 를 거치는 경로가 전부 503 이다(8절).
+- [ ] 아래 명령은 앱과 같은 파서(redis-py `from_url`)와 같은 master 확인(`admin/redis_access.py`
+  `VaultRedis`)을 쓴다. 후보마다 호스트·포트·DB 를 찍고, `ROLE` 로 master 를 확인한다. 감사 이벤트는 남기지
+  않는다. 후보 수나 DB 번호가 기대(README 「What the Redis ACLs do and do not constrain」 의 할당 DB)와 다르거나
+  rc 가 0 이 아니면 활성화하지 않는다.
+
+  ```bash
+  read -rs WM_RUNTIME_VAULT_REDIS_URL && export WM_RUNTIME_VAULT_REDIS_URL   # 새 값 — 비밀번호 포함, 화면·argv 에 안 남김
+  <admin-env>/bin/python -c '
+  import asyncio, redis
+  from wm_runtime_vault.redis_client import redis_urls_from_env
+  from wm_runtime_vault.admin.redis_access import VaultRedis
+  urls = redis_urls_from_env() or []
+  for n, url in enumerate(urls, 1):
+      kw = redis.from_url(url).connection_pool.connection_kwargs
+      print(n, kw.get("host") or kw.get("path"), kw.get("port"), "db", kw.get("db"))
+  async def confirm():
+      vault = VaultRedis(tuple(urls))
+      try:
+          await vault.master_client()
+      finally:
+          await vault.aclose()
+  asyncio.run(confirm())
+  print("master confirmed")
+  '
+  unset WM_RUNTIME_VAULT_REDIS_URL
+  # 실측: 공백으로 이은 두 후보 → "1 <host> <port> db 13", "2 … db 13", "master confirmed", rc 0
+  #       쉼표로 이은 값   → 후보 1개, "db None", "master confirmed", rc 0  ← 후보 수·DB 로만 드러난다
+  #       ROLE 없는 계정   → RuntimeVaultRedisMasterError, rc 1
+  ```
+
+세션 키 (`prod/wmah-vault-admin/WMAH_VAULT_ADMIN_SESSION_KEY`):
+
+- [ ] 최소 길이(0절 표) 이상이다. 짧으면 앱은 기동을 거부한다.
+
+공통:
+
 - [ ] 개요의 「자기 시크릿 쓰기」에 **내가 하지 않은** 쓰기·활성 전환이 없다. 재시작은 그때까지 활성화된
   자기 시크릿을 전부 적용한다. 거기에는 탈취된 세션이 넣어 둔 값도 포함된다(6절).
 
 ### 앱이 기동을 거부할 때 (UI 없이 복구)
 
-러너 env 의 `wmah-secret`(별칭 `wm-secret`)으로 직전 버전을 다시 활성화한 뒤 재시작한다. Redis 후보는
+러너 env 의 `wmah-secret`(별칭 `wm-secret`)으로 문제의 자기 시크릿을 직전 버전으로 다시 활성화한 뒤
+재시작한다. Redis URL 이 엉뚱한 곳을 가리켜도 같은 방법으로 되돌린다. Redis 후보는
 `WM_RUNTIME_VAULT_REDIS_URL` 로 넘긴다. 키 소스 플래그는 그 호스트의 관례를 따른다. 현재 wmah-infra 유닛
 템플릿은 `--dev-key` 다.
 
 ```bash
-wmah-secret --redis-key-prefix wmah inspect <operators-path>       # 키 없이 버전·활성 상태 확인
+# <own-secret-path> 예: prod/wmah-vault-admin/WMAH_VAULT_ADMIN_OPERATORS
+wmah-secret --redis-key-prefix wmah inspect <own-secret-path>      # 키 없이 버전·활성 상태 확인
 wmah-secret --dev-key --redis-key-prefix wmah --actor <operator> \
-  activate <operators-path> --version <적어 둔 이전 버전>
+  activate <own-secret-path> --version <적어 둔 이전 버전>
 systemctl --user restart wmah-vault-admin.service
 ```
 
@@ -213,6 +272,11 @@ systemctl --user restart wmah-vault-admin.service
 
 자기 시크릿(`*/wmah-vault-admin/*`)의 회전은 2절 절차를 따른다. 소비자가 관리 앱 자신이라서 「재기동」이
 2절의 재시작이다.
+
+`prod/wmah-data/DATABASE_URL` 은 관리 앱도 쓰지만 자기 시크릿이 아니다(0절 표). 이 시크릿을 회전하면
+ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DSN 을 기동할 때만 읽으므로(`admin/config.py`
+`load_config`) 유닛을 재시작해야 한다. UI 는 이 경로에 「재시작 후 적용」을 띄우지 않는다. `restart_required` 는
+서비스 세그먼트가 `wmah-vault-admin` 일 때만 참이기 때문이다(`admin/app.py` `write_secret`·`activate`).
 
 ## 4. 롤백
 
@@ -343,7 +407,8 @@ pg_dump -Fc -n vault_audit -f vault_audit-<UTC시각>.dump
    (2절 「재시작 전 확인」).
 2. 그 운영자를 목록에서 빼고 재시작한다(2절). 그 운영자의 세션은 그때부터 401 이다.
 3. 누구의 세션이 새었는지 모르면 세션 키를 바꾸고 재시작한다. 전원이 다시 로그인한다. 새 키는 최소
-   길이(0절 표) 이상이어야 한다. 예를 들어 아래 명령은 64자를 만든다(실측). 그 값을 세션 키 시크릿의 새 버전으로 쓴다.
+   길이(0절 표) 이상이어야 한다. 예를 들어 아래 명령은 64자를 만든다(실측). 그 값을 `prod/wmah-vault-admin/WMAH_VAULT_ADMIN_SESSION_KEY` 의 새 버전으로 쓰고,
+   활성화하고, 유닛을 재시작한다.
 
    ```bash
    python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
@@ -444,7 +509,7 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 
 | 항목 | 소유 |
 |---|---|
-| 포트, 앱 전용 env 경로·이름, 서비스 계정, 자기 시크릿의 실제 경로(env 세그먼트), 마스터 키 opt-in 방식(`WMAH_VAULT_ADMIN_MASTER_KEY_FILE` 또는 `WMAH_VAULT_ADMIN_DEV_KEY`), 유닛의 재시작 정책과 로그 위치 | wmah-infra#342 배포 문서 |
+| 앱 전용 conda env 이름과 설치 절차, 서비스 계정, 시크릿 seed 순서, 마스터 키 opt-in 방식(`WMAH_VAULT_ADMIN_MASTER_KEY_FILE` 또는 `WMAH_VAULT_ADMIN_DEV_KEY`), 유닛의 재시작 정책과 로그 위치 | wmah-infra `docs/operations/` 배포 문서 (#342) |
 | 실제 배포 계정의 `ROLE` 허용, 실브라우저 동작(비밀번호 관리자 포함), PG 에 `provenance='admin_ui'`·`reason` 실적재, 앱 연결의 INSERT 거부 실측 | E′ (dev 서버 기동, 별도 승인) |
 | ops-console 키 없는 접근 타일이 `admin_ui` 를 함께 센다 | F (ops-console) |
 | sink 독성 항목 하나가 감사 복제 전체를 멈춤 | wmah-data#509 |
