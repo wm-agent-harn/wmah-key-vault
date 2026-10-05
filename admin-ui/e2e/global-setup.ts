@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 import {
   installDevMasterKey,
@@ -35,7 +35,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   // The lane tests the build the backend serves, so it is rebuilt from the sources first.
   execFileSync("npm", ["run", "build"], { cwd: UI_ROOT, stdio: "inherit" })
 
-  const workDir = mkdtempSync(join(tmpdir(), "wmah-admin-ui-e2e-"))
+  // Absolute, whatever TMPDIR says: the throwaway HOME (and so the dev master key) lives
+  // here, and the backends run from another cwd — a relative TMPDIR made the key path
+  // resolve elsewhere, so every keyed request answered 503 master_key_unavailable.
+  const workDir = mkdtempSync(join(resolve(tmpdir()), "wmah-admin-ui-e2e-"))
   console.log(`admin-ui e2e: work dir (backend logs) ${workDir}`)
   const containers: string[] = []
   const backends: Backend[] = []
