@@ -48,6 +48,12 @@ export function RevealDialog({
   const [value, setValue] = React.useState<string | null>(null)
   const [hidden, setHidden] = React.useState(false)
   const [remaining, setRemaining] = React.useState(REVEAL_AUTO_HIDE_SECONDS)
+  // Bumped by reset(), i.e. whenever the dialog closes — the only way its target changes,
+  // since the dialog is modal. A reveal answer that comes back for an older generation is
+  // dropped, so a slow response for one version can never surface under another version's
+  // title. The dialog is mounted once and outlives each target, so its state alone cannot
+  // tell "my answer" from "an answer I stopped waiting for".
+  const generation = React.useRef(0)
 
   const hide = React.useCallback(() => {
     setValue(null)
@@ -69,6 +75,7 @@ export function RevealDialog({
   }, [value, hide])
 
   function reset() {
+    generation.current += 1
     setReason("")
     setPending(false)
     setError(null)
@@ -85,6 +92,7 @@ export function RevealDialog({
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (target === null || reason.trim() === "") return
+    const mine = generation.current
     setPending(true)
     setError(null)
     try {
@@ -95,14 +103,18 @@ export function RevealDialog({
         target.version,
         reason
       )
+      // Closed or retargeted while waiting: the server has recorded the authorization,
+      // but this dialog no longer shows that secret, so the value is not shown at all.
+      if (generation.current !== mine) return
       setReason("")
       setHidden(false)
       setRemaining(REVEAL_AUTO_HIDE_SECONDS)
       setValue(result.value)
     } catch (caught) {
+      if (generation.current !== mine) return
       setError(caught)
     } finally {
-      setPending(false)
+      if (generation.current === mine) setPending(false)
     }
   }
 

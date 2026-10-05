@@ -18,7 +18,9 @@ import {
 
 const path = uniquePath("wmah-reveal")
 const value = uniqueValue("reveal")
+const otherValue = uniqueValue("reveal-other")
 let written: Written
+let other: Written
 
 /** Everywhere a browser could keep the value after it is hidden. */
 async function traces(page: Page): Promise<string> {
@@ -46,6 +48,7 @@ test.describe("reveal", () => {
   test.beforeAll(async ({ lane }) => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
     written = await apiWrite(bob, path, value, true)
+    other = await apiWrite(bob, path, otherValue, false)
     await bob.context.dispose()
   })
 
@@ -123,5 +126,72 @@ test.describe("reveal", () => {
     expect(await traces(page)).not.toContain(value)
     await settle(page)
     expect(await stream.since(mark)).toHaveLength(1)
+
+    // Reopening — here for the other version — starts from the reason form: the closed
+    // dialog kept nothing (review 1R: no test pinned that Escape drops the value).
+    await page
+      .getByRole("button", { name: `${other.version} 평문 보기` })
+      .click()
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText(other.version)
+    await expect(dialog.getByTestId("revealed-value")).toHaveCount(0)
+    await expect(dialog.getByLabel("사유")).toBeVisible()
+    expect(await traces(page)).not.toContain(value)
+  })
+
+  test("an answer that arrives after the dialog closed is dropped, not shown under the next version", async ({
+    page,
+    lane,
+    stream,
+  }) => {
+    const dialog = await openReveal(page, lane)
+    await dialog.getByLabel("사유").fill("E2E slow reveal")
+    // The real backend answers (and records the authorization); the browser only gets
+    // the answer once the dialog has been closed and reopened on another version.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let delivered!: () => void
+    const answered = new Promise<void>((resolve) => {
+      delivered = resolve
+    })
+    const revealRoute = `**/secrets/${path}/reveal`
+    await page.route(revealRoute, async (route) => {
+      const response = await route.fetch()
+      await held
+      await route.fulfill({ response })
+      delivered()
+    })
+    const mark = await stream.mark()
+    await dialog.getByRole("button", { name: "평문 보기" }).click()
+    await expect.poll(async () => (await stream.since(mark)).length).toBe(1)
+
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    await page
+      .getByRole("button", { name: `${other.version} 평문 보기` })
+      .click()
+    await expect(dialog).toContainText(other.version)
+    release()
+    await answered
+    await settle(page)
+
+    await expect(dialog.getByTestId("revealed-value")).toHaveCount(0)
+    await expect(dialog.getByLabel("사유")).toBeVisible()
+    expect(await traces(page)).not.toContain(value)
+    // The server did authorize and record the first reveal — the drop is client-side.
+    const events = await stream.since(mark)
+    expect(events).toHaveLength(1)
+    expect(events[0].fields).toMatchObject({
+      operation: "reveal",
+      version: written.version,
+    })
+    await page.unroute(revealRoute)
+
+    // Control: the other version's own reveal, unheld, shows its own value.
+    await dialog.getByLabel("사유").fill("E2E control reveal")
+    await dialog.getByRole("button", { name: "평문 보기" }).click()
+    await expect(dialog.getByTestId("revealed-value")).toHaveText(otherValue)
   })
 })
