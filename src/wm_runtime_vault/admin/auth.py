@@ -32,6 +32,12 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_KEY_LEN = 32
 SCRYPT_SALT_LEN = 16
+# The shortest hash and salt a parsed line may carry: what both helpers issue (ops-console's
+# formatOperator also writes a 16-byte salt and a 32-byte hash). Verification derives dklen
+# from the stored hash, so a truncated hash is not unreadable — it verifies, against a
+# shorter digest that is cheaper to brute-force.
+MIN_HASH_LEN = SCRYPT_KEY_LEN
+MIN_SALT_LEN = SCRYPT_SALT_LEN
 
 # fullmatch, so `|` can never appear: the session payload is `user|exp`, and a name
 # carrying the separator would let a signed session re-read its own expiry (ops-console
@@ -142,8 +148,14 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
             raise OperatorFormatError(
                 f"operator entry #{position} has an unreadable credential"
             ) from None
-        if not digest:
-            raise OperatorFormatError(f"operator entry #{position} has an empty hash")
+        if len(digest) < MIN_HASH_LEN:
+            raise OperatorFormatError(
+                f"operator entry #{position} has a hash shorter than {MIN_HASH_LEN} bytes"
+            )
+        if len(salt) < MIN_SALT_LEN:
+            raise OperatorFormatError(
+                f"operator entry #{position} has a salt shorter than {MIN_SALT_LEN} bytes"
+            )
         operators.append(
             Operator(
                 user=user,

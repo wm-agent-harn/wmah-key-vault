@@ -86,6 +86,33 @@ def test_an_unusable_operator_entry_stops_parsing_and_is_never_quoted() -> None:
     assert auth.parse_operators(" ;\n ") == ()
 
 
+def test_a_truncated_hash_or_short_salt_is_refused_by_position_and_never_quoted() -> None:
+    user, _, credential = OPS_CONSOLE_OPERATOR_LINE.partition(":")
+    prefix, salt, digest = credential.rsplit("$", 2)
+    short_hash = f"{user}:{prefix}${salt}${digest[:-11]}"  # 43 -> 32 chars: 24 bytes
+    short_salt = f"{user}:{prefix}${salt[:-6]}${digest}"  # 22 -> 16 chars: 12 bytes
+    # Why a bound at parse time: verification takes dklen from the stored hash, so the
+    # truncated line verifies the right password — nothing later would notice it.
+    truncated = auth.Operator(
+        user=user, n=16384, r=8, p=1, salt=auth.b64url_decode(salt),
+        hash=auth.b64url_decode(digest[:-11]),
+    )
+    assert _verify((truncated,), user, OPS_CONSOLE_PASSWORD) is True
+    good = auth.format_operator("alice", "x" * 12)
+    for raw, message, quoted in (
+        (f"{good}\n{short_hash}", f"entry #2 has a hash shorter than {auth.MIN_HASH_LEN} bytes", digest[:-11]),
+        (f"{good}\n{short_salt}", f"entry #2 has a salt shorter than {auth.MIN_SALT_LEN} bytes", salt[:-6]),
+    ):
+        with pytest.raises(auth.OperatorFormatError, match=message) as excinfo:
+            auth.parse_operators(raw)
+        assert quoted not in str(excinfo.value)
+    # Both issuers write exactly the minimum, so the bound refuses nothing they produce.
+    assert (auth.MIN_HASH_LEN, auth.MIN_SALT_LEN) == (32, 16)
+    for line in (OPS_CONSOLE_OPERATOR_LINE, good):
+        (operator,) = auth.parse_operators(line)
+        assert (len(operator.hash), len(operator.salt)) == (auth.MIN_HASH_LEN, auth.MIN_SALT_LEN)
+
+
 def test_a_name_that_could_carry_the_session_separator_is_refused_everywhere() -> None:
     for bad in ("a|b", "a b", "a/b", "", "bob|9999999999"):
         with pytest.raises(auth.OperatorFormatError):

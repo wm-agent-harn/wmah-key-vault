@@ -21,7 +21,11 @@ from wm_runtime_vault.admin.auth import (
     parse_operators,
     probe_operator,
 )
-from wm_runtime_vault.redis_client import REDIS_URL_ENV, redis_urls_from_env
+from wm_runtime_vault.redis_client import (
+    REDIS_URL_ENV,
+    RuntimeVaultRedisUrlError,
+    redis_urls_from_env,
+)
 
 # --- fixed by design, deliberately not configurable -------------------------------------
 
@@ -192,7 +196,12 @@ def _key_prefix() -> str:
 
 
 def _redis_urls() -> tuple[str, ...]:
-    urls = redis_urls_from_env()
+    try:
+        urls = redis_urls_from_env()
+    except RuntimeVaultRedisUrlError as exc:
+        # Refused here, not on the first request: redis-py takes such a candidate as its
+        # first host on DB 0, or fails per request with a 500 when the port is unreadable.
+        raise AdminConfigError(str(exc)) from None
     if not urls:
         raise AdminConfigError(f"{REDIS_URL_ENV} is required")
     for position, url in enumerate(urls, start=1):

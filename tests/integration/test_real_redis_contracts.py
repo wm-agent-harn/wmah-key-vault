@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -17,6 +19,7 @@ from tests.integration._docker_lane import REQUIRE_REDIS_ENV, lane_unavailable, 
 from tests.integration._fake_redis import runner_env
 from wm_runtime_vault.bootstrap import RuntimeVaultRunnerError, prepare_runtime_vault_command
 from wm_runtime_vault.models import RuntimeVaultNotFoundError
+from wm_runtime_vault.redis_client import REDIS_URL_ENV
 from wm_runtime_vault.store import RuntimeVaultStore
 
 RAW_MASTER_KEY = b"0123456789abcdef0123456789abcdef"
@@ -262,6 +265,49 @@ def test_real_redis_delete_cleans_stale_path_index_entries(
             await admin_client.aclose()
 
     asyncio.run(scenario())
+
+
+def test_real_redis_a_comma_joined_url_env_is_refused_before_connecting(
+    real_redis_urls: dict[str, str],
+) -> None:
+    # The installed console script, run the way an operator runs it: URL in the environment.
+    wmah_secret = Path(sys.executable).with_name("wmah-secret")
+    base = real_redis_urls["admin"].rsplit("/", 1)[0]
+
+    def run(value: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(wmah_secret), "--redis-key-prefix", "lag", "list", "prod/wm-lag"],
+            env={**os.environ, REDIS_URL_ENV: value},
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    async def scenario() -> tuple[subprocess.CompletedProcess[str], ...]:
+        observer = redis.from_url(real_redis_urls["admin"], decode_responses=True)
+
+        async def connections_received() -> int:
+            return int((await observer.info("stats"))["total_connections_received"])
+
+        try:
+            before = await connections_received()
+            refused = run(f"{base}/13,{base}/13")
+            assert await connections_received() == before
+            # Control: the same candidate, well formed. The counter does see the CLI arrive.
+            accepted = run(f"{base}/13")
+            assert await connections_received() > before
+        finally:
+            await observer.aclose()
+        return refused, accepted
+
+    refused, accepted = asyncio.run(scenario())
+    assert refused.returncode == 1, refused.stderr
+    assert f"{REDIS_URL_ENV} candidate #1 is not a well-formed" in refused.stderr
+    assert "Traceback" not in refused.stderr
+    assert ADMIN_PASSWORD not in refused.stderr + refused.stdout
+    assert accepted.returncode == 0, accepted.stderr
+    assert json.loads(accepted.stdout) == {"prefix": "prod/wm-lag", "paths": []}
 
 
 @contextmanager
