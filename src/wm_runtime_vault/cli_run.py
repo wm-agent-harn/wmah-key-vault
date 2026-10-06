@@ -6,7 +6,11 @@ from wm_runtime_vault.bootstrap import run_runtime_vault_command
 from wm_runtime_vault.manifest import RuntimeVaultRunnerError
 from wm_runtime_vault.master_key import resolve_master_key_file
 from wm_runtime_vault.models import RuntimeVaultError
-from wm_runtime_vault.redis_client import REDIS_URL_ENV, redis_urls_from_env
+from wm_runtime_vault.redis_client import (
+    REDIS_URL_ENV,
+    RuntimeVaultRedisUrlError,
+    redis_urls_from_env,
+)
 
 
 
@@ -61,7 +65,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.redis_url:
-        args.redis_url = redis_urls_from_env()
+        try:
+            args.redis_url = redis_urls_from_env()
+        except RuntimeVaultRedisUrlError as exc:
+            parser.error(str(exc))
     if not args.redis_url:
         parser.error("the following arguments are required: --redis-url")
     try:

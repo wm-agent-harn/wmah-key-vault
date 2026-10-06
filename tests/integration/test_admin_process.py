@@ -41,6 +41,8 @@ from wm_runtime_vault.redis_client import REDIS_URL_ENV  # noqa: E402
 
 START_TIMEOUT_SECONDS = 20.0
 CANARY = "CANARY-startup-value"
+FULL_SALT = "A" * 22  # 16 bytes
+FULL_HASH = "A" * 43  # 32 bytes
 
 
 def _free_port() -> int:
@@ -124,6 +126,13 @@ def test_the_server_listens_on_loopback_only() -> None:
         ({DATABASE_URL_ENV: None}, DATABASE_URL_ENV),
         ({REDIS_URL_ENV: None}, REDIS_URL_ENV),
         ({OPERATORS_ENV: f"alice:{CANARY}"}, OPERATORS_ENV),
+        # CANARY is valid base64url (15 bytes): a truncated hash, then a short salt.
+        ({OPERATORS_ENV: f"alice:scrypt$16384$8$1${FULL_SALT}${CANARY}"}, OPERATORS_ENV),
+        ({OPERATORS_ENV: f"alice:scrypt$16384$8$1${CANARY}${FULL_HASH}"}, OPERATORS_ENV),
+        # Comma-joined candidates. Without a db the app used to start and answer every
+        # Redis-backed request with a 500; with one it used to run on DB 0.
+        ({REDIS_URL_ENV: f"redis://u:{CANARY}@127.0.0.1:1/0,redis://u:{CANARY}@127.0.0.1:2/0"}, REDIS_URL_ENV),
+        ({REDIS_URL_ENV: f"redis://u:{CANARY}@127.0.0.1:1,redis://u:{CANARY}@127.0.0.1:2"}, REDIS_URL_ENV),
         ({SESSION_KEY_ENV: f"short-{CANARY}"}, SESSION_KEY_ENV),
         ({DATABASE_URL_ENV: f"host=db password={CANARY} 'unterminated"}, DATABASE_URL_ENV),
     ],

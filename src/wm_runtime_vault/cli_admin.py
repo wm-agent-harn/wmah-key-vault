@@ -137,6 +137,10 @@ def build_parser() -> argparse.ArgumentParser:
 async def run_command(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "env" and args.env_command == "validate":
         return _run_env_validate(args)
+    # Read here, past `env validate`, so a malformed variable only stops the commands
+    # that would connect with it — and is reported like every other refusal below.
+    if not args.redis_url:
+        args.redis_url = redis_urls_from_env()
     if not args.redis_url or not args.redis_key_prefix:
         raise ValueError("--redis-url and --redis-key-prefix are required for this command")
     # Three-way split on how many master-key sources were supplied:
@@ -371,8 +375,6 @@ def _resolve_secret_value(args: argparse.Namespace) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if not args.redis_url:
-        args.redis_url = redis_urls_from_env()
     try:
         payload = asyncio.run(run_command(args))
     except (RuntimeVaultError, RuntimeVaultMasterKeySourceError, RuntimeVaultRunnerError, ValueError) as exc:

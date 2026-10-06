@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import os
+import re
 from inspect import isawaitable
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
@@ -31,9 +32,21 @@ MAX_REDIS_PROBE_TIMEOUT_SECONDS = 60.0
 REDIS_PROBE_TIMEOUT_ENV = "WM_RUNTIME_VAULT_REDIS_PROBE_TIMEOUT_SECONDS"
 REDIS_URL_ENV = "WM_RUNTIME_VAULT_REDIS_URL"
 
+# The path of a redis:// or rediss:// candidate is its DB number and nothing else: '',
+# '/' or '/<digits>'. redis-py reads any other path as "no db" and connects to DB 0
+# without a word — which is what a comma-joined pair becomes, since
+# "redis://a:6379/13,redis://b:6379/13" parses as host a with the path
+# "/13,redis://b:6379/13". A unix:// path is the socket file, so it is not checked.
+_REDIS_DB_PATH_RE = re.compile(r"(/[0-9]*)?")
+_TCP_REDIS_SCHEMES = frozenset({"redis", "rediss"})
+
 
 class RuntimeVaultRedisMasterError(RuntimeVaultError):
     """Raised when a Redis master cannot be unambiguously selected among candidates."""
+
+
+class RuntimeVaultRedisUrlError(RuntimeVaultError):
+    """A Redis URL candidate redis-py would misread or fail on. The message never quotes it."""
 
 
 def default_redis_client_factory(url: str) -> Any:
@@ -69,11 +82,36 @@ def redis_urls_from_env() -> list[str] | None:
     whitespace, so the split is unambiguous (a comma may legally appear in
     userinfo). Unset or blank reads as "not configured"; an explicit
     --redis-url flag always takes precedence at the call sites.
+
+    A redis:// or rediss:// candidate whose path is not empty, '/' or '/<db>', or
+    whose port does not parse, raises RuntimeVaultRedisUrlError naming the
+    variable and the candidate's position — never the value, which carries the
+    password. Whether a db is given at all is left to the deployment checks.
     """
     raw = os.environ.get(REDIS_URL_ENV)
     if raw is None:
         return None
-    return raw.split() or None
+    urls = raw.split()
+    for position, url in enumerate(urls, start=1):
+        if _malformed_redis_candidate(url):
+            raise RuntimeVaultRedisUrlError(
+                f"{REDIS_URL_ENV} candidate #{position} is not a well-formed redis:// URL "
+                "(the path must be empty or /<db number>, and the port a number); "
+                "candidates are separated by whitespace, not commas"
+            )
+    return urls or None
+
+
+def _malformed_redis_candidate(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in _TCP_REDIS_SCHEMES:
+            return False
+        # Parsed on access: ValueError unless it is a number in 0-65535.
+        _ = parts.port
+    except ValueError:
+        return True
+    return _REDIS_DB_PATH_RE.fullmatch(parts.path) is None
 
 
 async def open_vault_redis_client(

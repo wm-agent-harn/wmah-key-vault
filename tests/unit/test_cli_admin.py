@@ -940,6 +940,50 @@ def test_redis_url_flag_takes_precedence_over_env(monkeypatch: pytest.MonkeyPatc
     assert captured_urls == ["redis://flag-host:6379/13"]
 
 
+COMMA_PAIR_PASSWORD = "CANARY-cli-redis-pw"
+COMMA_PAIR = (
+    f"redis://etl:{COMMA_PAIR_PASSWORD}@a:6379/13,redis://etl:{COMMA_PAIR_PASSWORD}@b:6379/13"
+)
+
+
+def test_a_comma_joined_redis_url_env_is_refused_before_any_redis_call(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    opened: list[str] = []
+
+    def recording_from_url(url: str, *_args, **_kwargs) -> FakeRedis:
+        opened.append(url)
+        return FakeRedis()
+
+    monkeypatch.setattr(cli_admin.redis, "from_url", recording_from_url)
+    monkeypatch.setenv("WM_RUNTIME_VAULT_REDIS_URL", COMMA_PAIR)
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_admin.main(["--redis-key-prefix", "lag", "list", "prod/wm-lag"])
+
+    # A str code: the interpreter prints it to stderr and exits 1.
+    message = str(excinfo.value.code)
+    assert "WM_RUNTIME_VAULT_REDIS_URL candidate #1 is not a well-formed" in message
+    assert COMMA_PAIR_PASSWORD not in message + capsys.readouterr().out
+    assert opened == []
+
+    # Control: a comma inside the password is a well-formed candidate and is connected to.
+    well_formed = f"redis://etl:pa,ss{COMMA_PAIR_PASSWORD}@a:6379/13"
+    monkeypatch.setenv("WM_RUNTIME_VAULT_REDIS_URL", well_formed)
+    assert cli_admin.main(["--redis-key-prefix", "lag", "list", "prod/wm-lag"]) == 0
+    assert opened == [well_formed]
+
+
+def test_env_validate_does_not_read_the_redis_url_env(tmp_path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    # It never connects, so a malformed variable it does not use must not stop it.
+    manifest_path = tmp_path / "runtime-vault.yaml"
+    manifest_path.write_text("DATABASE_URL: prod/wm-lag/DATABASE_URL", encoding="utf-8")
+    monkeypatch.setenv("WM_RUNTIME_VAULT_REDIS_URL", COMMA_PAIR)
+
+    assert cli_admin.main(["env", "validate", str(manifest_path)]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
 def test_missing_redis_url_flag_and_env_keeps_existing_error(fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("WM_RUNTIME_VAULT_REDIS_URL", raising=False)
 

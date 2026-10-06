@@ -285,3 +285,42 @@ def test_cli_run_missing_redis_url_flag_and_env_errors(monkeypatch: pytest.Monke
 
     assert excinfo.value.code == 2
     assert "the following arguments are required: --redis-url" in capsys.readouterr().err
+
+
+def test_cli_run_refuses_a_comma_joined_redis_url_env_before_running(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    password = "CANARY-runner-redis-pw"
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        cli_run, "run_runtime_vault_command", lambda **kwargs: calls.append(kwargs)
+    )
+    monkeypatch.setenv(
+        "WM_RUNTIME_VAULT_REDIS_URL",
+        f"redis://etl:{password}@a:6379/13,redis://etl:{password}@b:6379/13",
+    )
+    argv = [
+        "--redis-key-prefix",
+        "lag",
+        "--manifest",
+        "runtime-vault.yaml",
+        "--master-key-fd",
+        "3",
+        "--",
+        "python3",
+        "-c",
+        "print('ok')",
+    ]
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli_run.main(argv)
+
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert "WM_RUNTIME_VAULT_REDIS_URL candidate #1 is not a well-formed" in captured.err
+    assert password not in captured.err + captured.out
+    assert calls == []
+
+    # Control: an explicit flag still takes precedence, so the variable is not read at all.
+    assert cli_run.main(["--redis-url", "redis://flag-host:6379/13", *argv]) == 0
+    assert [call["redis_url"] for call in calls] == [["redis://flag-host:6379/13"]]

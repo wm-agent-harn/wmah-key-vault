@@ -178,14 +178,16 @@ unset PW
   '
   # 고친 목록을 붙여 넣고 Ctrl-D. 실측: 정상 → "2 entries: alice bob";
   # 깨진 항목 → "operator entry #3 has an unreadable credential";
+  # 잘린 해시·짧은 솔트 → "operator entry #3 has a hash shorter than 32 bytes" (솔트는 16 bytes);
   # 같은 이름 두 번 → "operator entry #3 repeats an earlier name …"
   ```
 Redis URL (`prod/wmah-vault-admin/WM_RUNTIME_VAULT_REDIS_URL`):
 
-- [ ] 후보는 **공백**으로 이었다. **쉼표로 이으면 기동도 master 확인도 통과한다. 그런데 앱은 첫 호스트 하나에
-  DB 번호 없이(곧 DB 0) 붙는다.** 실측: 인벤토리가 200 에 시크릿 0개로 보이고, 감사 이벤트는 DB 0 의 스트림에
-  쌓여 sink 에 영영 닿지 않는다. 그 상태에서 UI 로 쓴 값도 같은 연결로 DB 0 에 들어간다. 쉼표 형식인
-  `prod/wmah-data/VAULT_SINK_REDIS_CANDIDATES` 를 그대로 복사해 쓰면 안 되는 이유다.
+- [ ] 후보는 **공백**으로 이었다. 쉼표로 이은 값은 앱이 기동을 거부한다(rc 2, kv#76). 메시지는
+  `refusing to start: WM_RUNTIME_VAULT_REDIS_URL candidate #1 is not a well-formed redis:// URL …` 이고 값은
+  찍지 않는다. kv#76 이전에는 기동도 master 확인도 통과한 뒤 첫 호스트의 DB 0 에 붙었다. 감사 이벤트는 sink 가
+  안 읽는 DB 0 스트림에 쌓였다. 쉼표 형식인 `prod/wmah-data/VAULT_SINK_REDIS_CANDIDATES` 를 그대로 복사해 쓰면
+  안 되는 이유다. 비밀번호 속 쉼표는 그대로 통과한다.
 - [ ] 그 계정이 `ROLE` 을 쓸 수 있다. 못 쓰면 Redis 를 거치는 경로가 전부 503 이다(8절).
 - [ ] 아래 명령은 앱과 같은 파서(redis-py `from_url`)와 같은 master 확인(`admin/redis_access.py`
   `VaultRedis`)을 쓴다. 후보마다 호스트·포트·DB 를 찍고, `ROLE` 로 master 를 확인한다. 감사 이벤트는 남기지
@@ -213,7 +215,9 @@ Redis URL (`prod/wmah-vault-admin/WM_RUNTIME_VAULT_REDIS_URL`):
   '
   unset WM_RUNTIME_VAULT_REDIS_URL
   # 실측: 공백으로 이은 두 후보 → "1 <host> <port> db 13", "2 … db 13", "master confirmed", rc 0
-  #       쉼표로 이은 값   → 후보 1개, "db None", "master confirmed", rc 0  ← 후보 수·DB 로만 드러난다
+  #       쉼표로 이은 값   → RuntimeVaultRedisUrlError "… candidate #1 is not a well-formed redis:// URL …", rc 1
+  #                          (kv#76 이전: 후보 1개, "db None", "master confirmed", rc 0)
+  #       DB 번호 없는 후보 → 거부되지 않고 "db None" 으로 찍힌다. 공용 파서는 db 를 요구하지 않으니 여기서 본다
   #       ROLE 없는 계정   → RuntimeVaultRedisMasterError, rc 1
   ```
 
