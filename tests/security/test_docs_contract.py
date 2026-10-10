@@ -208,13 +208,12 @@ def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
         f"{value('DEFAULT_SESSION_TTL_SECONDS')}초 |",
         f"| 세션 키 최소 길이 (`{value('SESSION_KEY_ENV')}`) | {value('MIN_SESSION_KEY_LENGTH')}자 |",
         f"| 운영자 비밀번호 최소 길이 | {value('MIN_OPERATOR_PASSWORD_LENGTH')}자 |",
-        f"| 계정별 로그인 실패 한도 (`{value('LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV')}`) | "
-        f"{value('DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT')}회 |",
-        f"| 실패 한도의 창 (`{value('LOGIN_WINDOW_SECONDS_ENV')}`) | "
-        f"{value('DEFAULT_LOGIN_WINDOW_SECONDS')}초 |",
-        # Removed in kv#80; the row says so and names the variable start-up still refuses.
-        f"| 전체 로그인 실패 한도 | 없음 — kv#80 에서 없앴다. "
-        f"`{value('RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV')}` 이 남아 있으면 기동을 거부한다(rc 2) |",
+        # No sign-in limit is left (kv#80, kv#86); the row says so and names every variable
+        # start-up still refuses.
+        "| 로그인 실패 한도 | 없음 — 전체 한도는 kv#80, 계정별 한도와 그 창은 kv#86 에서 없앴다. "
+        f"`{value('RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV')}` · "
+        f"`{value('RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV')}` · "
+        f"`{value('RETIRED_LOGIN_WINDOW_SECONDS_ENV')}` 중 하나라도 남아 있으면 기동을 거부한다(rc 2) |",
         f"| 평문 보기 사유 최대 길이 | {REVEAL_REASON_MAX_LENGTH}자 |",
         f"| 시크릿 값 최대 크기 | {value('SECRET_VALUE_MAX_BYTES')}바이트 |",
         f"| 감사 검색 한 페이지 최대 | {value('AUDIT_PAGE_MAX_LIMIT')}행 |",
@@ -293,7 +292,9 @@ def test_vault_admin_runbook_commands_match_the_code() -> None:
     assert "| systemd user unit | `wmah-vault-admin.service` |" in runbook
     assert "| manifest | `manifests/vault-admin.manifest.yaml` (wmah-infra) |" in runbook
     assert "systemctl --user restart wmah-vault-admin.service" in runbook
-    assert "journalctl --user -u wmah-vault-admin.service" in runbook
+    # Filtered by the unit field: the dev host has no user journal file, so a --user read
+    # returns nothing, without an error (kv#83).
+    assert "journalctl _SYSTEMD_USER_UNIT=wmah-vault-admin.service -n 50 --no-pager" in runbook
     # The port (18443) and the `prod/...` secret paths are not pinned: nothing in this repo
     # defines them — they are wmah-infra#342's manifest, so a pin here would only pin the
     # doc to itself.
@@ -318,7 +319,6 @@ def test_vault_admin_runbook_audit_vocabulary_matches_the_code() -> None:
         (503, "redis_unavailable"),
         (400, "host_not_allowed"),
         (401, "unauthenticated"),
-        (429, "too_many_attempts"),
         (500, "vault_record_unreadable"),
     } <= quoted_codes
 
@@ -370,7 +370,7 @@ def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_ri
         "쿠키 포트 비격리": "N4",
         "Redis 계정에 `ROLE` 필요": "kv#70",
         # The public-port decision (kv#80) and the three risks it adds.
-        "운영자 ID 를 아는 누구나 그 계정을 잠글 수 있다": "kv#80",
+        "운영자 ID 를 아는 누구나 그 비밀번호를 추측할 수 있다": "kv#86",
         "로그인 화면이 인터넷에 열린다": "kv#80",
         "클라이언트 주소는 이 호스트의 어느 로그에도 없다": "kv#80",
         "누구나 로그인을 바쁘게 만들 수 있다": "kv#80",
@@ -446,17 +446,18 @@ def test_vault_admin_docs_state_the_public_port_exposure_model() -> None:
 
     # README "Risks accepted, not solved" carries the three risks the decision added.
     for risk in (
-        "**Anyone who knows an operator's name can lock that account**",
+        "**Anyone who knows an operator's name can guess its password**",
         "**The sign-in page of a process that holds the master key is on the internet**",
         "**No log on this host names the client**",
     ):
         assert risk in readme, risk
 
 
-def test_vault_admin_docs_state_the_per_account_sign_in_limit_and_its_recovery() -> None:
-    """kv#80 made the sign-in limit per account only. The README's env table must list
-    exactly the admin variables config.py still configures — the removed global cap is not
-    one — and both documents must give the accepted risk its two mitigations."""
+def test_vault_admin_docs_state_that_sign_ins_are_not_limited() -> None:
+    """kv#86 removed the lock. The README's env table must list exactly the admin variables
+    config.py still configures — none of the retired limits is one — both documents must
+    name every retired variable as refused at start, and the accepted risk must name the
+    one defence left: the password."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     runbook = RUNBOOK.read_text(encoding="utf-8")
     config = _config_assignments()
@@ -464,13 +465,23 @@ def test_vault_admin_docs_state_the_per_account_sign_in_limit_and_its_recovery()
     def value(name: str) -> object:
         return _config_value(name, config)
 
-    retired = value("RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV")
-    configured = {value(name) for name in config if name.endswith("_ENV")} - {retired}
+    retired_names = sorted(name for name in config if name.startswith("RETIRED_"))
+    assert retired_names == [
+        "RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV",
+        "RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV",
+        "RETIRED_LOGIN_WINDOW_SECONDS_ENV",
+    ]
+    retired = {value(name) for name in retired_names}
+    configured = {value(name) for name in config if name.endswith("_ENV")} - retired
     table = set(re.findall(r"^\| `(WMAH_VAULT_ADMIN_[A-Z_]+)` \|", readme, flags=re.MULTILINE))
     assert table == configured, (sorted(table - configured), sorted(configured - table))
-    # The retired name is still documented — as removed, and refused at start.
-    assert f"`{retired}`, removed in kv#80" in readme
-    # start-up does refuse it: load_config calls the refusal with exactly that name.
+    # Each retired name is still documented — as removed, and refused at start.
+    assert f"`{value('RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV')}`, removed in kv#80" in readme
+    assert (
+        f"`{value('RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV')}` and "
+        f"`{value('RETIRED_LOGIN_WINDOW_SECONDS_ENV')}`,\nremoved in kv#86"
+    ) in readme
+    # Start-up does refuse them: load_config calls the refusal with exactly those names.
     refused = [
         node.args[0].id
         for node in ast.walk(_function(ADMIN_SRC / "config.py", "load_config"))
@@ -478,20 +489,28 @@ def test_vault_admin_docs_state_the_per_account_sign_in_limit_and_its_recovery()
         and isinstance(node.func, ast.Name)
         and node.func.id == "_refuse_retired"
     ]
-    assert refused == ["RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV"]
+    assert refused == retired_names
 
-    # The mitigations: names that are hard to guess, and a restart over SSH to unlock.
-    restart = "systemctl --user restart wmah-vault-admin.service"
-    assert restart in readme and restart in runbook
-    assert "hard to guess" in readme
-    assert "**운영자 이름은 추측하기 어렵게 짓는다**" in runbook
-    # The no-oracle claim, in both — and its 1R half: a success clears nothing, so the
-    # operator's own typos stay in the count (the one residue, stated in both).
-    assert "counted and answered exactly like" in readme
-    assert "a successful sign-in clears nothing" in readme
-    assert "a burst of typos can lock yourself out" in readme
-    assert "없는 ID 도 있는 ID 와 똑같이 세고" in runbook
-    assert "카운트는 지워지지 않는다" in runbook and "오타를 연달아 내면" in runbook
+    # The accepted risk and the one defence left, in both.
+    assert "no limit on failed sign-ins (kv#86)" in readme
+    # The ~80/s figure holds only at the issued scrypt parameters: nothing yet refuses a
+    # weaker roster (kv#85), so the qualifier is what keeps the sentence true.
+    assert "What bounds guessing is the scrypt\n  cost: at the issued parameters, with" in readme
+    assert "발급\n  매개변수와 동시 검증 4(`MAX_INFLIGHT_VERIFY`)에서" in runbook
+    assert "(발급 매개변수·동시 4, 조용한 4-CPU 호스트 기준 초당 약 80회)" in runbook
+    # Passwords set under the old 5-per-15-minutes cap face millions of guesses a day
+    # from this version: the upgrade step that re-issues them (PR #87 1R condition 1).
+    assert (
+        "**이 버전으로 올리기 전에, 무작위로 만들지 않은 기존 운영자 비밀번호는 다시 발급한다.**"
+        in runbook.split("## 2. 운영자 자격", 1)[1].split("\n## ", 1)[0]
+    )
+    assert "The password's own\n  strength — random and long — is the defence" in readme
+    assert "**로그인 실패를 잠그지 않는다**(kv#86" in runbook
+    assert "**비밀번호의 강도가 유일한 방어다**" in runbook
+    assert "**비밀번호는 무작위로, 최소 길이보다 길게 만든다.**" in runbook
+    # The no-oracle claim, in both.
+    assert "is answered exactly like one" in readme
+    assert "없는 ID 도 있는 ID 와 똑같이 답한다" in runbook
     for doc in (readme, runbook):
         assert "SNAT" in doc
     # The dummy the runbook names is the one verify_password uses; the roster rule it states

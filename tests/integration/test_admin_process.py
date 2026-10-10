@@ -26,8 +26,6 @@ import httpx  # noqa: E402
 from tests.integration._admin_harness import (  # noqa: E402
     ADMIN_ENV_NAMES,
     KEY_PREFIX,
-    OPERATOR,
-    OPERATOR_PASSWORD,
     SESSION_KEY,
     UNUSED_DSN,
     operators_line,
@@ -36,11 +34,11 @@ from wm_runtime_vault.admin.config import (  # noqa: E402
     BASE_PATH,
     DATABASE_URL_ENV,
     KEY_PREFIX_ENV,
-    LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
-    LOGIN_PATH,
     OPERATORS_ENV,
     PORT_ENV,
     RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV,
+    RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
+    RETIRED_LOGIN_WINDOW_SECONDS_ENV,
     SESSION_KEY_ENV,
     SESSION_PATH,
     UI_DIST_ENV,
@@ -157,24 +155,6 @@ def test_behind_the_ingress_proxy_no_forwarded_header_is_trusted(tmp_path: Path)
     assert FORWARDED_CLIENT not in log
 
 
-def test_a_restart_clears_a_sign_in_lockout() -> None:
-    """The documented out-of-band recovery (kv#80): anyone who knows an operator's name can
-    lock that account, and the counters live in process memory, so a restart over SSH
-    (`systemctl --user restart`) lets the operator back in."""
-    env = _env(**{LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "1"})
-    port = int(env[PORT_ENV])
-    url = f"http://127.0.0.1:{port}{LOGIN_PATH}"
-    wrong = {"user": OPERATOR, "password": "not the password"}
-    right = {"user": OPERATOR, "password": OPERATOR_PASSWORD}
-    with _running(env) as process:
-        _wait_until_listening(process, port)
-        assert httpx.post(url, json=wrong, timeout=10.0).status_code == 401
-        assert httpx.post(url, json=right, timeout=10.0).status_code == 429
-    with _running(env) as process:  # the same environment, a new process
-        _wait_until_listening(process, port)
-        assert httpx.post(url, json=right, timeout=10.0).status_code == 200
-
-
 @pytest.mark.parametrize(
     ("overrides", "named"),
     [
@@ -194,8 +174,10 @@ def test_a_restart_clears_a_sign_in_lockout() -> None:
         ({REDIS_URL_ENV: f"redis://u:{CANARY}@127.0.0.1:1,redis://u:{CANARY}@127.0.0.1:2"}, REDIS_URL_ENV),
         ({SESSION_KEY_ENV: f"short-{CANARY}"}, SESSION_KEY_ENV),
         ({DATABASE_URL_ENV: f"host=db password={CANARY} 'unterminated"}, DATABASE_URL_ENV),
-        # Removed in kv#80; a deployment still setting it is told, not ignored.
+        # Removed sign-in limits (kv#80, kv#86); a deployment still setting one is told.
         ({RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV: CANARY}, RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV),
+        ({RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: CANARY}, RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV),
+        ({RETIRED_LOGIN_WINDOW_SECONDS_ENV: CANARY}, RETIRED_LOGIN_WINDOW_SECONDS_ENV),
     ],
 )
 def test_a_missing_or_unusable_required_value_stops_the_process(

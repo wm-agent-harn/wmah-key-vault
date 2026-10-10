@@ -256,7 +256,9 @@ export async function startPostgres(migrations: string): Promise<PostgresLane> {
 // --- the backend ----------------------------------------------------------------------------
 
 // Every variable the admin app reads (config.py) plus the Redis URL: cleared from the
-// inherited environment so a developer's own settings cannot leak into the lane.
+// inherited environment so a developer's own settings cannot leak into the lane. That
+// includes the retired sign-in limits (kv#80, kv#86): the app reads them only to refuse to
+// start, so one left in a developer's shell would stop the lane.
 const BACKEND_ENV_NAMES = [
   "WMAH_VAULT_ADMIN_PORT",
   "WMAH_VAULT_ADMIN_REDIS_KEY_PREFIX",

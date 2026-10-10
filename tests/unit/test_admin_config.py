@@ -17,17 +17,15 @@ from wm_runtime_vault.admin.config import (  # noqa: E402
     COOKIE_SECURE_ENV,
     DATABASE_URL_ENV,
     DEFAULT_COOKIE_SECURE,
-    DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT,
-    DEFAULT_LOGIN_WINDOW_SECONDS,
     DEFAULT_SESSION_TTL_SECONDS,
     DEV_KEY_ENV,
     KEY_PREFIX_ENV,
-    LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
-    LOGIN_WINDOW_SECONDS_ENV,
     MASTER_KEY_FILE_ENV,
     OPERATORS_ENV,
     PORT_ENV,
     RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV,
+    RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
+    RETIRED_LOGIN_WINDOW_SECONDS_ENV,
     SESSION_KEY_ENV,
     SESSION_TTL_ENV,
     UI_DIST_ENV,
@@ -53,9 +51,9 @@ OPTIONAL = (
     DEV_KEY_ENV,
     UI_DIST_ENV,
     COOKIE_SECURE_ENV,
-    LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
-    LOGIN_WINDOW_SECONDS_ENV,
     RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV,
+    RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
+    RETIRED_LOGIN_WINDOW_SECONDS_ENV,
 )
 
 
@@ -90,8 +88,6 @@ def test_a_complete_environment_loads_with_the_documented_defaults(env) -> None:
     )
     assert [operator.user for operator in config.operators] == ["alice"]
     assert config.session_ttl_seconds == DEFAULT_SESSION_TTL_SECONDS < 12 * 60 * 60
-    assert config.login_max_failures_per_account == DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT
-    assert config.login_window_seconds == DEFAULT_LOGIN_WINDOW_SECONDS
     assert config.master_key_source == "disabled" and config.ui_dist is None
     assert config.cookie_secure is DEFAULT_COOKIE_SECURE
     # The config's repr carries no credential: session key, DSN, Redis URLs, hashes.
@@ -136,9 +132,6 @@ def test_each_required_variable_missing_or_blank_refuses_to_start(env, name: str
         (COOKIE_SECURE_ENV, "true"),
         (COOKIE_SECURE_ENV, CANARY),
         (UI_DIST_ENV, f"/nonexistent/{CANARY}"),
-        (LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, "0"),
-        (LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, "-3"),
-        (LOGIN_WINDOW_SECONDS_ENV, "1.5"),
     ],
 )
 def test_an_unusable_value_refuses_to_start_without_repeating_it(env, name: str, value: str) -> None:  # type: ignore[no-untyped-def]
@@ -182,18 +175,25 @@ def test_the_cookie_secure_setting_is_explicit_and_blank_is_the_default(env) -> 
 def test_optional_values_are_read_when_set(env, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     env.setenv(SESSION_TTL_ENV, "900")
     env.setenv(UI_DIST_ENV, str(tmp_path))
-    env.setenv(LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, "3")
-    env.setenv(LOGIN_WINDOW_SECONDS_ENV, "120")
     config = load_config()
     assert config.session_ttl_seconds == 900 and config.ui_dist == tmp_path
-    assert (config.login_max_failures_per_account, config.login_window_seconds) == (3, 120)
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV,  # kv#80
+        RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,  # kv#86
+        RETIRED_LOGIN_WINDOW_SECONDS_ENV,  # kv#86
+    ],
+)
 @pytest.mark.parametrize("value", ["20", "0", CANARY])
-def test_the_removed_global_sign_in_limit_refuses_to_start_while_it_is_set(env, value: str) -> None:  # type: ignore[no-untyped-def]
-    # kv#80 made the limit per account only. A deployment still setting the old variable
-    # believes in a cap that no longer exists; it is told so at start, not ignored.
-    env.setenv(RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV, value)
-    assert "per account only" in _refusal(RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV)
-    env.setenv(RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV, "  ")  # set-but-blank is unset
+def test_a_removed_sign_in_limit_refuses_to_start_while_it_is_set(env, name: str, value: str) -> None:  # type: ignore[no-untyped-def]
+    # kv#86 removed the lock. A deployment still setting one of the old variables believes
+    # in a limit that no longer exists; it is told so at start, not ignored.
+    env.setenv(name, value)
+    assert _refusal(name) == (
+        f"{name} was removed: failed sign-ins are no longer limited; unset it"
+    )
+    env.setenv(name, "  ")  # set-but-blank is unset
     load_config()

@@ -1,4 +1,4 @@
-"""Operator credentials, sessions, CSRF tokens and login throttling for the admin app.
+"""Operator credentials, sessions, CSRF tokens and the sign-in concurrency cap.
 
 The operator list uses the ops-console credential format so one provisioning habit covers
 both consoles: `user:scrypt$N$r$p$salt$hash`, entries separated by `;` or newlines, salt
@@ -16,12 +16,9 @@ import base64
 import binascii
 import hashlib
 import hmac
-import math
 import re
 import secrets
-import time
-from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 # The parameters new credentials are issued with — the same values ops-console issues, so
@@ -308,78 +305,3 @@ class VerifyGate:
 
     def release(self) -> None:
         self._inflight -= 1
-
-
-class LoginLimiter:
-    """Failed-login throttle per account, in a sliding window — and per account only.
-
-    Nothing is counted across accounts or per client address (kv#80). Every request reaches
-    the app from 127.0.0.1 (the ingress nginx and the SSH tunnel both connect on loopback,
-    no forwarded header is trusted, and the public port's front host SNATs every client to
-    one address anyway), so either count would be one bucket that anyone on the internet
-    could fill to lock every operator out. What remains is accepted: anyone who knows an
-    operator's name can lock that one account for a window.
-
-    A name that is no operator's is counted and answered exactly like one, so the limiter
-    does not say which names exist. That is also why a successful sign-in clears nothing:
-    an unknown name never succeeds, so if a success reset the count, anyone who had left
-    failures on a name could tell from the lock that its operator had signed in (kv#80 1R).
-    The operator's own failures therefore count toward their account's limit until they
-    leave the window.
-    While an account is at its limit, attempts for it are refused before any password is
-    checked — a correct password included — until its oldest counted failure leaves the
-    window.
-
-    Memory and time stay bounded without a global cap. A failure is recorded only after a
-    full scrypt check, at most MAX_INFLIGHT_VERIFY at once (about 80 a second on a 4-CPU
-    host), so a window holds at most that rate times its length. Accounts are keyed by a
-    SHA-256 of the name, which an unauthenticated body can make kilobytes long, and expiry
-    walks one time-ordered index instead of every account on each attempt. Measured for
-    kv#80 at 72,600 distinct 8 KB names: 18 MB, 3 µs per check.
-    """
-
-    def __init__(
-        self,
-        *,
-        max_failures_per_account: int,
-        window_seconds: int,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._per_account = max_failures_per_account
-        self._window = window_seconds
-        self._clock = clock
-        # Every counted failure in the order it happened, with its account: what expires them.
-        self._expiry: deque[tuple[float, bytes]] = deque()
-        self._account_failures: dict[bytes, list[float]] = {}
-
-    def retry_after(self, user: str) -> int | None:
-        """Seconds until an attempt for this account is admitted again, or None if now."""
-        now = self._clock()
-        self._prune(now)
-        account = self._account_failures.get(_account_key(user))
-        if account is None or len(account) < self._per_account:
-            return None
-        return max(1, math.ceil(account[0] + self._window - now))
-
-    def record_failure(self, user: str) -> None:
-        now = self._clock()
-        key = _account_key(user)
-        self._expiry.append((now, key))
-        self._account_failures.setdefault(key, []).append(now)
-
-    def _prune(self, now: float) -> None:
-        cutoff = now - self._window
-        while self._expiry and self._expiry[0][0] <= cutoff:
-            # Index items and an account's failures are added together and in time order,
-            # and only this loop removes either, so the item's failure is its account's
-            # oldest.
-            _, key = self._expiry.popleft()
-            account = self._account_failures[key]
-            account.pop(0)
-            if not account:
-                del self._account_failures[key]
-
-
-def _account_key(user: str) -> bytes:
-    # surrogatepass: a JSON body can carry a lone surrogate, which strict UTF-8 refuses.
-    return hashlib.sha256(user.encode("utf-8", "surrogatepass")).digest()

@@ -55,9 +55,6 @@ export const PG_SUPERUSER_PASSWORD = "pg_root_e2e_pw"
 export const PG_APP_ROLE = "wm_user"
 export const PG_APP_PASSWORD = "wm_user_e2e_pw"
 
-// The keyless backend locks an account out after this many failed sign-ins, so the 429
-// path is reachable in a few attempts.
-export const KEYLESS_LOGIN_MAX_FAILURES = 2
 // The keyless backend also runs with the session cookie's Secure on — the public-port
 // deployment's setting, which the same process applies to tunnelled requests — and the
 // keyed one with the default (off). The lane reaches both over plain http on loopback,

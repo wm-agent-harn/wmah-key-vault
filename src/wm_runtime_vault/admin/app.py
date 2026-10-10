@@ -398,10 +398,6 @@ def create_app(
 ) -> FastAPI:
     vault_redis = VaultRedis(config.redis_urls, client_factory=redis_client_factory)
     audit = AuditReader(config.database_url)
-    limiter = auth.LoginLimiter(
-        max_failures_per_account=config.login_max_failures_per_account,
-        window_seconds=config.login_window_seconds,
-    )
     verify_gate = auth.VerifyGate(MAX_INFLIGHT_VERIFY)
 
     @asynccontextmanager
@@ -485,10 +481,12 @@ def create_app(
 
     @app.post(LOGIN_PATH)
     async def login(request: Request) -> JSONResponse:
-        # Before anything is counted: a cross-site page can send text/plain (a CORS simple
-        # request) without a preflight, so a sign-in that does not declare JSON is refused
-        # here rather than parsed — otherwise it could drive the attempt limiter from an
-        # operator's browser and lock an account out.
+        # Before anything else: text/plain, urlencoded and multipart are what a page on
+        # another site can make an operator's browser send without a preflight, and this app
+        # answers no preflight — so requiring JSON keeps such a page from submitting sign-ins
+        # through that browser at all. It no longer guards a failure limit (kv#86 removed
+        # it); what it still stops is a cross-site page trying passwords, or taking the verify
+        # slots, from the operator's browser — over the SSH tunnel, a path the internet lacks.
         if _media_type(request.headers.get("content-type")) != LOGIN_MEDIA_TYPE:
             raise ApiError(
                 415, "unsupported_media_type", f"send the sign-in as {LOGIN_MEDIA_TYPE}"
@@ -503,17 +501,7 @@ def create_app(
             )
         try:
             user, password = _login_credentials(await request.body())
-            wait = limiter.retry_after(user)
-            if wait is not None:
-                _log_login_failure(user, "rate_limited")
-                raise ApiError(
-                    429,
-                    "too_many_attempts",
-                    "too many failed sign-ins; wait before retrying",
-                    headers={"retry-after": str(wait)},
-                )
             if not await auth.verify_password(config.operators, user, password):
-                limiter.record_failure(user)
                 _log_login_failure(user, "invalid_credentials")
                 raise ApiError(401, "invalid_credentials", "operator name or password is wrong")
         finally:
