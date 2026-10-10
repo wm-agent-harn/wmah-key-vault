@@ -373,6 +373,7 @@ def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_ri
         "운영자 ID 를 아는 누구나 그 계정을 잠글 수 있다": "kv#80",
         "로그인 화면이 인터넷에 열린다": "kv#80",
         "클라이언트 주소는 이 호스트의 어느 로그에도 없다": "kv#80",
+        "누구나 로그인을 바쁘게 만들 수 있다": "kv#80",
     }
     for risk, source in risks.items():
         row = next((line for line in rows if risk in line), None)
@@ -484,8 +485,37 @@ def test_vault_admin_docs_state_the_per_account_sign_in_limit_and_its_recovery()
     assert restart in readme and restart in runbook
     assert "hard to guess" in readme
     assert "**운영자 이름은 추측하기 어렵게 짓는다**" in runbook
-    # The no-oracle claim, in both.
+    # The no-oracle claim, in both — and its 1R half: a success clears nothing, so the
+    # operator's own typos stay in the count (the one residue, stated in both).
     assert "counted and answered exactly like" in readme
+    assert "a successful sign-in clears nothing" in readme
+    assert "a burst of typos can lock yourself out" in readme
     assert "없는 ID 도 있는 ID 와 똑같이 세고" in runbook
+    assert "카운트는 지워지지 않는다" in runbook and "오타를 연달아 내면" in runbook
     for doc in (readme, runbook):
         assert "SNAT" in doc
+    # The dummy the runbook names is the one verify_password uses; the roster rule it states
+    # is parse_operators' (exercised in tests/unit/test_admin_auth.py).
+    assert "`dummy_operator`" in runbook
+    verify_calls = {
+        node.func.id for node in ast.walk(_function(ADMIN_SRC / "auth.py", "verify_password"))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert "dummy_operator" in verify_calls
+    assert "a roster that mixes them refuses to start" in readme
+    assert "섞이면\n  앱이 기동을 거부한다" in runbook
+
+
+def test_vault_admin_docs_state_the_busy_verify_gate_with_the_codes_numbers() -> None:
+    """kv#80 1R info 2: anonymous attempts can fill the verify slots. The documents quote
+    the slot count and the busy answer; both come from config.py."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    config = _config_assignments()
+    slots = _config_value("MAX_INFLIGHT_VERIFY", config)
+    retry = _config_value("VERIFY_BUSY_RETRY_AFTER_SECONDS", config)
+    assert "**Anyone can keep sign-in busy while they keep trying**" in readme
+    assert f"At most {slots}\n  password checks run at once (`MAX_INFLIGHT_VERIFY`)" in readme
+    assert f"`503 busy` with `Retry-After: {retry}`" in readme
+    assert f"한 번에 {slots}개까지다(`admin/config.py` `MAX_INFLIGHT_VERIFY`)" in runbook
+    assert f"`503 busy` 와 `retry-after: {retry}`" in runbook

@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import secrets
+import statistics
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -67,6 +70,68 @@ def test_an_unknown_operator_is_refused_after_a_full_verification() -> None:
     operators = auth.parse_operators(OPS_CONSOLE_OPERATOR_LINE)
     assert _verify(operators, "nobody", OPS_CONSOLE_PASSWORD) is False
     assert _verify((), "vector.op", OPS_CONSOLE_PASSWORD) is False
+
+
+def _issued_line(user: str, password: str, *, n: int, r: int = 8, p: int = 1, dklen: int = 32) -> str:
+    """An operator line with chosen scrypt parameters, built the way the helper builds one."""
+    salt = secrets.token_bytes(auth.SCRYPT_SALT_LEN)
+    digest = hashlib.scrypt(
+        password.encode(), salt=salt, n=n, r=r, p=p, maxmem=auth.scrypt_maxmem(n, r, p),
+        dklen=dklen,
+    )
+    return f"{user}:scrypt${n}${r}${p}${auth.b64url_encode(salt)}${auth.b64url_encode(digest)}"
+
+
+@pytest.mark.parametrize(("n", "r", "p", "dklen"), [(8192, 8, 1, 32), (32768, 8, 1, 32), (16384, 4, 2, 48)])
+def test_an_unknown_name_is_checked_against_a_dummy_with_the_rosters_parameters(
+    n: int, r: int, p: int, dklen: int
+) -> None:
+    # kv#80 1R: with a fixed dummy, a roster issued with other parameters answered unknown
+    # names in a different time (0.26-1.64 of an operator's, measured by the review).
+    roster = auth.parse_operators(
+        ";".join(_issued_line(user, "dummy test password", n=n, r=r, p=p, dklen=dklen)
+                 for user in ("alice", "bob"))
+    )
+    dummy = auth.dummy_operator(roster)
+    assert (dummy.n, dummy.r, dummy.p, len(dummy.hash)) == (n, r, p, dklen)
+    assert len(dummy.salt) == len(roster[0].salt)
+    assert dummy.user == "" and not any(dummy.hash)
+
+
+def test_an_unknown_name_costs_the_rosters_scrypt_run_not_the_issued_one() -> None:
+    # The wiring behind the dummy: at N=65536 a fixed issued-parameter dummy (N=16384)
+    # answers an unknown name in about a quarter of an operator's time.
+    operators = auth.parse_operators(_issued_line("alice", "slow test password", n=2**16))
+
+    def seconds(user: str) -> float:
+        started = time.perf_counter()
+        assert _verify(operators, user, "wrong") is False
+        return time.perf_counter() - started
+
+    known, unknown = [], []
+    for _ in range(3):
+        known.append(seconds("alice"))
+        unknown.append(seconds("no-such-operator"))
+    ratio = statistics.median(unknown) / statistics.median(known)
+    assert 0.5 < ratio < 2.0, ratio
+
+
+def test_a_roster_with_mixed_scrypt_parameters_is_refused_by_position() -> None:
+    first = _issued_line("alice", "mixed test password", n=16384)
+    for second in (
+        _issued_line("bob", "mixed test password", n=8192),
+        _issued_line("bob", "mixed test password", n=16384, r=4),
+        _issued_line("bob", "mixed test password", n=16384, p=2),
+        _issued_line("bob", "mixed test password", n=16384, dklen=48),
+    ):
+        with pytest.raises(auth.OperatorFormatError) as excinfo:
+            auth.parse_operators(f"{first};{second}")
+        message = str(excinfo.value)
+        assert "entry #2" in message and "scrypt parameters" in message
+        assert second.split("$", 4)[-1] not in message and first.split("$", 4)[-1] not in message
+    # Control: the same parameters with another salt and hash are one roster.
+    same = _issued_line("bob", "another test password", n=16384)
+    assert [op.user for op in auth.parse_operators(f"{first};{same}")] == ["alice", "bob"]
 
 
 def test_an_unusable_operator_entry_stops_parsing_and_is_never_quoted() -> None:
@@ -193,34 +258,26 @@ def test_the_login_limiter_counts_per_account_only_in_a_window() -> None:
     assert limiter.retry_after("alice") is None and limiter.retry_after("name-7") is None
 
 
-def test_a_success_clears_only_that_accounts_failures() -> None:
-    clock = _Clock()
-    limiter = auth.LoginLimiter(max_failures_per_account=2, window_seconds=60, clock=clock)
-    limiter.record_failure("alice")
-    limiter.record_failure("bob")
-    limiter.record_success("alice")
-    limiter.record_failure("alice")
-    assert limiter.retry_after("alice") is None  # one failure since the success
-    limiter.record_failure("bob")
-    assert limiter.retry_after("bob") is not None  # bob's two were not cleared
+def test_the_limiter_has_no_way_to_clear_an_account_but_the_window() -> None:
+    # kv#80 1R: an unknown name never signs in, so a success that reset the count would
+    # let anyone who parked failures on a name see the operator sign in. Only the window
+    # removes failures.
+    public = {name for name in vars(auth.LoginLimiter) if not name.startswith("_")}
+    assert public == {"retry_after", "record_failure"}
 
 
-def test_failures_recorded_after_a_success_expire_on_their_own_time() -> None:
-    # The expiry index still holds the cleared failures; they must neither expire the newer
-    # ones early nor keep them alive.
+def test_interleaved_accounts_expire_in_their_own_order() -> None:
     clock = _Clock()
     limiter = auth.LoginLimiter(max_failures_per_account=2, window_seconds=60, clock=clock)
-    limiter.record_failure("alice")
-    limiter.record_failure("alice")
-    limiter.record_success("alice")
-    clock.now += 30
-    limiter.record_failure("alice")
-    clock.now += 10
-    limiter.record_failure("alice")
-    clock.now += 25  # the cleared pair is past the window; the new pair is not
-    assert limiter.retry_after("alice") == 25
-    clock.now += 25
-    assert limiter.retry_after("alice") is None  # the first of the new pair has left
+    start = clock.now
+    for name in ("alice", "bob", "alice", "bob"):  # at +0, +10, +20, +30
+        limiter.record_failure(name)
+        clock.now += 10
+    clock.now = start + 65  # alice's failure at +0 has left the window, bob's at +10 has not
+    assert limiter.retry_after("alice") is None
+    assert limiter.retry_after("bob") == 5
+    clock.now = start + 75
+    assert limiter.retry_after("bob") is None
 
 
 def test_any_name_is_counted_alike_whatever_its_length_or_text() -> None:
@@ -233,6 +290,17 @@ def test_any_name_is_counted_alike_whatever_its_length_or_text() -> None:
         limiter.record_failure(name)
         assert limiter.retry_after(name) == 60, name
     assert limiter.retry_after("bob") is None
+
+
+def test_an_account_is_stored_under_a_fixed_length_digest_not_the_name() -> None:
+    # The memory bound (kv#80): a window holds at most a scrypt-paced number of accounts,
+    # each the size of a digest — not of a name an unauthenticated body made 8 KB long.
+    limiter = auth.LoginLimiter(max_failures_per_account=5, window_seconds=60, clock=_Clock())
+    for name in ("x" * 8000, "alice", "\ud800"):
+        limiter.record_failure(name)
+    stored = list(limiter._account_failures)
+    assert len(stored) == 3
+    assert all(isinstance(key, bytes) and len(key) == hashlib.sha256().digest_size for key in stored)
 
 
 def test_the_verify_gate_admits_up_to_its_limit() -> None:

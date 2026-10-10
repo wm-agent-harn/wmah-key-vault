@@ -219,7 +219,9 @@ class _RelativeLocation:
     trusting a forwarded header (`proxy_headers=False`, __main__.py).
 
     Only a Location naming a loopback host is rewritten: _HostAllowlist admits no other
-    Host, so that is every Location the app builds for itself.
+    Host, so that is every Location the app builds for itself. And not when its path starts
+    `//` or `/\\`: alone, that path is what a browser reads as another host
+    (`//evil.example/x`), so it keeps the loopback URL it came with (kv#80 1R).
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -243,8 +245,11 @@ class _RelativeLocation:
 
 
 def _relative_location(value: bytes) -> bytes:
+    # urlsplit drops tabs and newlines as a browser does, so `/\t/host` is seen as `//host`.
     location = urlsplit(value.decode("latin-1"))
     if _hostname(location.netloc) not in ALLOWED_HOSTNAMES:
+        return value
+    if location.path.startswith(("//", "/\\")):
         return value
     return urlunsplit(("", "", location.path or "/", location.query, location.fragment)).encode(
         "latin-1"
@@ -511,7 +516,6 @@ def create_app(
                 limiter.record_failure(user)
                 _log_login_failure(user, "invalid_credentials")
                 raise ApiError(401, "invalid_credentials", "operator name or password is wrong")
-            limiter.record_success(user)
         finally:
             verify_gate.release()
         token = auth.sign_session(

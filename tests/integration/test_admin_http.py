@@ -364,7 +364,8 @@ def test_an_unknown_name_is_counted_and_answered_exactly_like_an_operator(
     backend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No name oracle (kv#80): an attacker who can lock any account by name must not learn
-    from the answers, the lock or the time taken which names are operators."""
+    from the answers, the lock or the time taken which names are operators. The operator's
+    own sign-in in between is the next test's case."""
     attempts = DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT + 1  # the default limit, then the lock
     with running_app(backend, monkeypatch, **{LOGIN_WINDOW_SECONDS_ENV: "600"}) as client:
         rounds: dict[str, list[tuple[httpx.Response, float]]] = {
@@ -428,16 +429,43 @@ def test_a_sign_in_that_is_not_json_is_refused_before_it_counts(
         assert client.login(OPERATOR, OPERATOR_PASSWORD).status_code == 429
 
 
-def test_a_successful_sign_in_clears_that_accounts_failures(
+def test_a_successful_sign_in_leaves_that_accounts_failures_counting(
     backend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # kv#80 1R: nothing but the window clears a count. The cost is the operator's own:
+    # their typos count toward their limit, success or not.
     limits = {LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "2"}
     with running_app(backend, monkeypatch, **limits) as client:
         assert client.login(OPERATOR, "wrong").status_code == 401
         assert client.login().status_code == 200
         assert client.login(OPERATOR, "wrong").status_code == 401
-        # Would be 429 had the first failure still counted.
-        assert client.login().status_code == 200
+        # Two failures in the window, a success between them: the account is at its limit.
+        assert client.login().status_code == 429
+
+
+def test_an_operators_sign_in_does_not_tell_its_name_from_an_unknown_one(
+    backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review's repro (kv#80 1R): failures parked on a known and an unknown name, the
+    operator signs in, then two more each. A success that cleared the count answered the
+    operator's name 401, 401 where the unknown one went 401, 429 — naming the operator."""
+    unknown = "no-such-operator"
+    with running_app(backend, monkeypatch, **{LOGIN_WINDOW_SECONDS_ENV: "600"}) as client:
+        for attempt in range(DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT - 1):
+            for user in (OPERATOR, unknown):
+                assert client.login(user, f"parked-{attempt}").status_code == 401, user
+        assert client.login().status_code == 200  # the operator's own sign-in
+        answers: dict[str, list[httpx.Response]] = {OPERATOR: [], unknown: []}
+        for attempt in range(2):
+            for user, responses in answers.items():
+                responses.append(client.login(user, f"probe-{attempt}"))
+    for user, responses in answers.items():
+        assert [response.status_code for response in responses] == [401, 429], user
+    known_wait, unknown_wait = (int(answers[u][1].headers["retry-after"]) for u in answers)
+    # Each counts down from that name's first failure, which the sender timed: equal but for
+    # the second boundary the two may straddle.
+    assert abs(known_wait - unknown_wait) <= 1, (known_wait, unknown_wait)
+    assert answers[OPERATOR][1].content == answers[unknown][1].content
 
 
 def test_concurrent_password_checks_are_capped(backend, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1007,3 +1035,15 @@ def test_a_redirect_is_a_path_whatever_host_the_request_arrived_with(
     # A Location naming any other host is not one the app built for itself; it passes as is.
     elsewhere = b"https://example.org/vault-admin/"
     assert _relative_location(elsewhere) == elsewhere
+    # A loopback Location whose path a browser would read as another host — `//host`, `/\host`,
+    # or either with a tab or newline the URL parser drops — keeps its loopback URL rather than
+    # becoming `//evil.example/x` (kv#80 1R). No route makes one; this pins the function.
+    for scheme_relative in (
+        b"http://127.0.0.1//evil.example/x",
+        b"http://127.0.0.1:18443/\\evil.example/x",
+        b"http://localhost:18443/\t/evil.example/x",
+        b"http://[::1]/\n/evil.example/x",
+    ):
+        assert _relative_location(scheme_relative) == scheme_relative, scheme_relative
+    # Control: one slash further in is an ordinary path, and is rewritten.
+    assert _relative_location(b"http://127.0.0.1:18443/vault-admin//x") == b"/vault-admin//x"

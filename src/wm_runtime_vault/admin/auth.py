@@ -63,9 +63,8 @@ class Operator:
     hash: bytes = field(repr=False)
 
 
-# Verified against when the user is unknown, so an unknown name costs the same scrypt run
-# as a wrong password and the response time does not say which names exist.
-_DUMMY = Operator(
+# The dummy for an empty roster, which the app refuses at start: the issued parameters.
+_ISSUED_DUMMY = Operator(
     user="",
     n=SCRYPT_N,
     r=SCRYPT_R,
@@ -122,6 +121,11 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
     Skipping a malformed line would lock exactly one operator out while everyone else
     still signs in, so nothing would look wrong. Errors name the entry by its 1-based
     position: the entry itself holds a password hash and is not repeated anywhere.
+
+    Every entry must carry the same scrypt parameters (N, r, p and hash length). An unknown
+    name is verified against a dummy with those parameters (dummy_operator), so an entry
+    with others would answer in a different time and the time would tell names apart
+    (kv#80).
     """
     entries = [entry.strip() for entry in _ENTRY_SEPARATOR_RE.split(raw)]
     operators: list[Operator] = []
@@ -156,6 +160,14 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
             raise OperatorFormatError(
                 f"operator entry #{position} has a salt shorter than {MIN_SALT_LEN} bytes"
             )
+        parameters = (int(match.group(1)), int(match.group(2)), int(match.group(3)), len(digest))
+        if operators and parameters != _parameters(operators[0]):
+            raise OperatorFormatError(
+                f"operator entry #{position} uses scrypt parameters (N, r, p or hash length) "
+                "other than entry #1's — an unknown name is checked with entry #1's, so the "
+                "time taken would tell the names apart; re-issue it with "
+                "python -m wm_runtime_vault.admin.credential"
+            )
         operators.append(
             Operator(
                 user=user,
@@ -167,6 +179,30 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
             )
         )
     return tuple(operators)
+
+
+def _parameters(operator: Operator) -> tuple[int, int, int, int]:
+    return operator.n, operator.r, operator.p, len(operator.hash)
+
+
+def dummy_operator(operators: Sequence[Operator]) -> Operator:
+    """What an unknown name is verified against: the roster's own scrypt parameters.
+
+    An unknown name then costs the same scrypt run as an operator's wrong password, so the
+    response time does not say which names exist. parse_operators refuses a roster whose
+    entries differ, so the first entry speaks for all.
+    """
+    if not operators:
+        return _ISSUED_DUMMY
+    model = operators[0]
+    return Operator(
+        user="",
+        n=model.n,
+        r=model.r,
+        p=model.p,
+        salt=bytes(len(model.salt)),
+        hash=bytes(len(model.hash)),
+    )
 
 
 def probe_operator(operator: Operator, *, position: int) -> None:
@@ -192,7 +228,7 @@ async def verify_password(operators: Sequence[Operator], user: str, password: st
     other request for the duration of the hash; the caller bounds how many run at once.
     """
     operator = next((candidate for candidate in operators if candidate.user == user), None)
-    target = operator if operator is not None else _DUMMY
+    target = operator if operator is not None else dummy_operator(operators)
     digest = await asyncio.to_thread(_scrypt, password, target)
     return operator is not None and hmac.compare_digest(digest, target.hash)
 
@@ -285,9 +321,14 @@ class LoginLimiter:
     operator's name can lock that one account for a window.
 
     A name that is no operator's is counted and answered exactly like one, so the limiter
-    does not say which names exist. While an account is at its limit, attempts for it are
-    refused before any password is checked — a correct password included — until its
-    oldest counted failure leaves the window. A success clears that account's failures.
+    does not say which names exist. That is also why a successful sign-in clears nothing:
+    an unknown name never succeeds, so if a success reset the count, anyone who had left
+    failures on a name could tell from the lock that its operator had signed in (kv#80 1R).
+    The operator's own failures therefore count toward their account's limit until they
+    leave the window.
+    While an account is at its limit, attempts for it are refused before any password is
+    checked — a correct password included — until its oldest counted failure leaves the
+    window.
 
     Memory and time stay bounded without a global cap. A failure is recorded only after a
     full scrypt check, at most MAX_INFLIGHT_VERIFY at once (about 80 a second on a 4-CPU
@@ -326,20 +367,17 @@ class LoginLimiter:
         self._expiry.append((now, key))
         self._account_failures.setdefault(key, []).append(now)
 
-    def record_success(self, user: str) -> None:
-        self._account_failures.pop(_account_key(user), None)
-
     def _prune(self, now: float) -> None:
         cutoff = now - self._window
         while self._expiry and self._expiry[0][0] <= cutoff:
+            # Index items and an account's failures are added together and in time order,
+            # and only this loop removes either, so the item's failure is its account's
+            # oldest.
             _, key = self._expiry.popleft()
-            account = self._account_failures.get(key)
-            # Each entry has its own index item, so popping one expired entry per item
-            # removes them all; an item whose account a success cleared finds nothing.
-            if account and account[0] <= cutoff:
-                account.pop(0)
-                if not account:
-                    del self._account_failures[key]
+            account = self._account_failures[key]
+            account.pop(0)
+            if not account:
+                del self._account_failures[key]
 
 
 def _account_key(user: str) -> bytes:

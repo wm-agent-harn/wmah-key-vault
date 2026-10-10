@@ -434,7 +434,10 @@ There is deliberately no console script for it: the runner environment installs 
 package without the `admin` extra, where such a command could not run.
 
 Operator entries use the ops-console credential format (`user:scrypt$N$r$p$salt$hash`) and
-are issued the same way — the password on stdin, at least 12 characters:
+are issued the same way — the password on stdin, at least 12 characters. Every entry must
+carry the same scrypt parameters (N, r, p and hash length), as everything this helper issues
+does; a roster that mixes them refuses to start (kv#80). An unknown name is checked against
+a dummy with those parameters, and an entry with others would answer in a different time:
 
 ```bash
 python -m wm_runtime_vault.admin.credential alice      # prints one entry
@@ -540,7 +543,11 @@ Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the sessi
   host SNATs every client to one address — that anyone on the internet could fill to lock out
   every operator at once. A name that is no operator's is counted and answered exactly like
   one (same status, body, lock and `Retry-After`, and a scrypt check against a dummy
-  credential), so the lock does not reveal which names exist. Choose operator names that are
+  credential with the roster's parameters), and a successful sign-in clears nothing — an
+  unknown name never succeeds, so a count the operator's sign-in reset would reveal the name
+  (kv#80 1R). The lock therefore does not reveal which names exist. The operator's own
+  failures count toward that account's limit too: a burst of typos can lock yourself out for
+  the window. Choose operator names that are
   hard to guess. Recovery is out of band: `systemctl --user restart wmah-vault-admin.service`
   over SSH clears the counters, which live in process memory — the attacker's along with the
   operator's. The tunnel is no way around a lock; it reaches the same process. A sign-in is
@@ -551,6 +558,13 @@ Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the sessi
   The public port puts the login of the process that reads the master key within anyone's
   reach, with no IP allow-list in front: sign-in (scrypt), the per-account failure limit and
   CSRF are the defences.
+- **Anyone can keep sign-in busy while they keep trying** (kv#80 1R). At most 4
+  password checks run at once (`MAX_INFLIGHT_VERIFY`); a sign-in beyond that answers
+  `503 busy` with `Retry-After: 1`. Anonymous attempts under any name can keep those slots
+  full — the 1R review measured an operator getting through 5 times in 48 against 8 such
+  connections on loopback — and nothing in front limits their rate (behind the SNAT a
+  per-address limit would be one bucket again). Nothing is locked, and it ends when the
+  attempts stop; a rate limit at the ingress nginx is a wmah-infra follow-up.
 - **No log on this host names the client** (kv#80). With no forwarded header trusted, the
   app logs every request — failed sign-ins included — as coming from `127.0.0.1`, and behind
   the front host's SNAT nginx's access log carries one address for everyone. Failed sign-ins
