@@ -51,7 +51,6 @@ describe("describeApiError", () => {
     [413, "http_413", "too_large"],
     [415, "unsupported_media_type", "media_type"],
     [422, "invalid_request", "invalid"],
-    [429, "too_many_attempts", "rate_limited"],
     [500, "internal_error", "server"],
     [500, "vault_record_unreadable", "server"],
     [503, "busy", "busy"],
@@ -73,10 +72,9 @@ describe("describeApiError", () => {
     expect(described(403, "csrf_token_invalid").detail).toContain("다시 시도")
   })
 
-  it("carries Retry-After into the 429 and busy messages", () => {
-    expect(described(429, "too_many_attempts", 37).detail).toContain("37초")
-    expect(described(503, "busy", 1).detail).toContain("1초")
-    expect(described(429, "too_many_attempts", 37).retryAfterSeconds).toBe(37)
+  it("carries Retry-After into the busy message", () => {
+    expect(described(503, "busy", 37).detail).toContain("37초")
+    expect(described(503, "busy", 37).retryAfterSeconds).toBe(37)
   })
 
   it("says reads keep working when the master key is off or unreadable", () => {
@@ -100,7 +98,6 @@ describe("describeApiError", () => {
 
   it("falls back to the status for a code it does not know", () => {
     expect(described(503, "something_new").kind).toBe("unavailable")
-    expect(described(429, "something_new").kind).toBe("rate_limited")
     expect(described(418, "something_new").kind).toBe("server")
   })
 })

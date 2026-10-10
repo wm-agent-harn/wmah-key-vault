@@ -68,7 +68,6 @@ export type ErrorKind =
   | "too_large"
   | "media_type"
   | "invalid"
-  | "rate_limited"
   | "busy"
   | "master_key"
   | "unavailable"
@@ -164,12 +163,6 @@ export function describeApiError(error: ApiError): ErrorDescription {
         "지원하지 않는 요청 형식 (415)",
         `요청은 ${JSON_MEDIA_TYPE} 로 보내야 합니다. UI 버그이니 보고하세요.`
       )
-    case "too_many_attempts":
-      return make(
-        "rate_limited",
-        "로그인 시도가 너무 많습니다",
-        retryHint(retryAfterSeconds)
-      )
     case "busy":
       return make(
         "busy",
@@ -218,12 +211,6 @@ export function describeApiError(error: ApiError): ErrorDescription {
   }
   if (status === 413)
     return make("too_large", "요청이 너무 큽니다", error.serverMessage)
-  if (status === 429)
-    return make(
-      "rate_limited",
-      "요청이 너무 많습니다",
-      retryHint(retryAfterSeconds)
-    )
   if (status === 503)
     return make(
       "unavailable",

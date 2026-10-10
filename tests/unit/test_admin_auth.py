@@ -1,4 +1,4 @@
-"""Operator credentials, sessions, CSRF and throttling of the admin app (kv#69).
+"""Operator credentials, sessions, CSRF and the verify gate of the admin app (kv#69).
 
 wm_runtime_vault.admin.auth is standard-library only, so these run with or without the
 `admin` extra. The two fixed vectors below were produced by wmah-ops-console's own
@@ -227,80 +227,6 @@ def test_a_csrf_token_belongs_to_one_session_and_is_never_a_session_signature() 
     for presented in (None, "", auth.csrf_token(KEY, second), auth.csrf_token("x" * 40, first), token + "A"):
         assert auth.csrf_matches(KEY, first, presented) is False
     assert auth.read_session(KEY, f"{first.split('.')[0]}.{token}", 0) is None
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def test_the_login_limiter_counts_per_account_only_in_a_window() -> None:
-    clock = _Clock()
-    limiter = auth.LoginLimiter(max_failures_per_account=2, window_seconds=60, clock=clock)
-    assert limiter.retry_after("alice") is None
-    limiter.record_failure("alice")
-    clock.now += 10
-    limiter.record_failure("alice")
-    assert limiter.retry_after("alice") == 50  # until the first failure leaves the window
-    # No count across accounts (kv#80): a thousand other names at their limit lock no one
-    # else — with the old global cap of 20, bob would be refused here.
-    for n in range(1000):
-        limiter.record_failure(f"name-{n}")
-        limiter.record_failure(f"name-{n}")
-    assert limiter.retry_after("bob") is None
-    assert limiter.retry_after("name-7") == 60
-    clock.now += 50  # alice's first failure leaves the window
-    assert limiter.retry_after("alice") is None  # one failure left in its window
-    clock.now += 100
-    assert limiter.retry_after("alice") is None and limiter.retry_after("name-7") is None
-
-
-def test_the_limiter_has_no_way_to_clear_an_account_but_the_window() -> None:
-    # kv#80 1R: an unknown name never signs in, so a success that reset the count would
-    # let anyone who parked failures on a name see the operator sign in. Only the window
-    # removes failures.
-    public = {name for name in vars(auth.LoginLimiter) if not name.startswith("_")}
-    assert public == {"retry_after", "record_failure"}
-
-
-def test_interleaved_accounts_expire_in_their_own_order() -> None:
-    clock = _Clock()
-    limiter = auth.LoginLimiter(max_failures_per_account=2, window_seconds=60, clock=clock)
-    start = clock.now
-    for name in ("alice", "bob", "alice", "bob"):  # at +0, +10, +20, +30
-        limiter.record_failure(name)
-        clock.now += 10
-    clock.now = start + 65  # alice's failure at +0 has left the window, bob's at +10 has not
-    assert limiter.retry_after("alice") is None
-    assert limiter.retry_after("bob") == 5
-    clock.now = start + 75
-    assert limiter.retry_after("bob") is None
-
-
-def test_any_name_is_counted_alike_whatever_its_length_or_text() -> None:
-    # Unknown names come from unauthenticated bodies; each still has an account of its own.
-    clock = _Clock()
-    limiter = auth.LoginLimiter(max_failures_per_account=1, window_seconds=60, clock=clock)
-    names = ["alice", "no-such-operator", "x" * 8000, "\ud800 lone surrogate", "alice "]
-    for name in names:
-        assert limiter.retry_after(name) is None, name
-        limiter.record_failure(name)
-        assert limiter.retry_after(name) == 60, name
-    assert limiter.retry_after("bob") is None
-
-
-def test_an_account_is_stored_under_a_fixed_length_digest_not_the_name() -> None:
-    # The memory bound (kv#80): a window holds at most a scrypt-paced number of accounts,
-    # each the size of a digest — not of a name an unauthenticated body made 8 KB long.
-    limiter = auth.LoginLimiter(max_failures_per_account=5, window_seconds=60, clock=_Clock())
-    for name in ("x" * 8000, "alice", "\ud800"):
-        limiter.record_failure(name)
-    stored = list(limiter._account_failures)
-    assert len(stored) == 3
-    assert all(isinstance(key, bytes) and len(key) == hashlib.sha256().digest_size for key in stored)
 
 
 def test_the_verify_gate_admits_up_to_its_limit() -> None:

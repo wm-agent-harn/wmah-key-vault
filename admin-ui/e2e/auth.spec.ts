@@ -1,5 +1,5 @@
 import { JSON_MEDIA_TYPE, LOGIN_PATH } from "../src/lib/constants.ts"
-import { KEY_PREFIX, KEYLESS_LOGIN_MAX_FAILURES } from "./lane.ts"
+import { KEY_PREFIX } from "./lane.ts"
 import { appUrl, expect, settle, signIn, test } from "./fixtures.ts"
 
 test("signing in sends JSON and shows the operator and the Redis key prefix", async ({
@@ -56,33 +56,4 @@ test("signing out ends the session in this browser", async ({ page, lane }) => {
   await expect(page.getByText("로그아웃했습니다")).toBeVisible()
   await page.reload()
   await expect(page.getByRole("button", { name: "로그인" })).toBeVisible()
-})
-
-test("too many failed sign-ins show the wait from Retry-After (429)", async ({
-  page,
-  lane,
-}) => {
-  // The keyless backend locks an account after KEYLESS_LOGIN_MAX_FAILURES failures.
-  const name = `locked-${Date.now().toString(36)}`
-  await page.goto(appUrl(lane.keylessUrl))
-  await page.getByLabel("운영자").fill(name)
-  await page.getByLabel("비밀번호").fill("wrong password, every time")
-  for (let attempt = 0; attempt < KEYLESS_LOGIN_MAX_FAILURES; attempt++) {
-    const refused = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === LOGIN_PATH
-    )
-    await page.getByRole("button", { name: "로그인" }).click()
-    expect((await refused).status()).toBe(401)
-  }
-  const limited = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === LOGIN_PATH
-  )
-  await page.getByRole("button", { name: "로그인" }).click()
-  const response = await limited
-  expect(response.status()).toBe(429)
-  const retryAfter = response.headers()["retry-after"]
-  expect(retryAfter).toMatch(/^\d+$/)
-  await expect(
-    page.locator('[data-error-code="too_many_attempts"]')
-  ).toContainText(`${retryAfter}초 후 다시 시도`)
 })

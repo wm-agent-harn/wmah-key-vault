@@ -20,7 +20,6 @@ import {
 } from "./infra.ts"
 import {
   KEYLESS_COOKIE_SECURE,
-  KEYLESS_LOGIN_MAX_FAILURES,
   LANE_STATE_ENV,
   laneProblems,
   migrationDir,
@@ -83,9 +82,6 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       operators,
       devKey: false,
       extraEnv: {
-        WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT: String(
-          KEYLESS_LOGIN_MAX_FAILURES
-        ),
         WMAH_VAULT_ADMIN_COOKIE_SECURE: KEYLESS_COOKIE_SECURE ? "1" : "0",
       },
     })

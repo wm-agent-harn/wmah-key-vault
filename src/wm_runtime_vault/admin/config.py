@@ -75,12 +75,12 @@ MASTER_KEY_FILE_ENV = "WMAH_VAULT_ADMIN_MASTER_KEY_FILE"
 DEV_KEY_ENV = "WMAH_VAULT_ADMIN_DEV_KEY"
 UI_DIST_ENV = "WMAH_VAULT_ADMIN_UI_DIST"
 COOKIE_SECURE_ENV = "WMAH_VAULT_ADMIN_COOKIE_SECURE"
-LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT"
-LOGIN_WINDOW_SECONDS_ENV = "WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS"
-# Removed in kv#80 — sign-in failures are limited per account only (auth.LoginLimiter). It
-# is still read so that a deployment that sets it is refused at start, not left believing
-# a global cap protects it.
+# Removed sign-in limits — the global cap in kv#80, the per-account limit and its window
+# in kv#86, which took the lock out altogether. They are still read so that a deployment
+# that sets one is refused at start, not left believing a limit protects it.
 RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL"
+RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT"
+RETIRED_LOGIN_WINDOW_SECONDS_ENV = "WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS"
 # Redis candidates reuse the CLIs' contract: REDIS_URL_ENV (WM_RUNTIME_VAULT_REDIS_URL),
 # whitespace-separated.
 
@@ -89,8 +89,6 @@ RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLO
 # One hour — a quarter of ops-console's 12h. This session can reveal plaintext.
 DEFAULT_SESSION_TTL_SECONDS = 60 * 60
 MIN_SESSION_KEY_LENGTH = 32
-DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT = 5
-DEFAULT_LOGIN_WINDOW_SECONDS = 15 * 60
 # Matches the default libuv/OpenSSL worker budget ops-console sized its cap on.
 MAX_INFLIGHT_VERIFY = 4
 VERIFY_BUSY_RETRY_AFTER_SECONDS = 1
@@ -140,8 +138,6 @@ class AdminConfig:
     dev_key: bool
     ui_dist: Path | None
     cookie_secure: bool
-    login_max_failures_per_account: int
-    login_window_seconds: int
 
     @property
     def master_key_source(self) -> str:
@@ -155,6 +151,8 @@ class AdminConfig:
 
 def load_config() -> AdminConfig:
     _refuse_retired(RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV)
+    _refuse_retired(RETIRED_LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV)
+    _refuse_retired(RETIRED_LOGIN_WINDOW_SECONDS_ENV)
     return AdminConfig(
         port=_port(),
         key_prefix=_key_prefix(),
@@ -167,10 +165,6 @@ def load_config() -> AdminConfig:
         dev_key=_flag(DEV_KEY_ENV),
         ui_dist=_ui_dist(),
         cookie_secure=_flag(COOKIE_SECURE_ENV, default=DEFAULT_COOKIE_SECURE),
-        login_max_failures_per_account=_positive_int(
-            LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT
-        ),
-        login_window_seconds=_positive_int(LOGIN_WINDOW_SECONDS_ENV, DEFAULT_LOGIN_WINDOW_SECONDS),
     )
 
 
@@ -185,8 +179,7 @@ def _optional(name: str) -> str | None:
 def _refuse_retired(name: str) -> None:
     if _optional(name) is not None:
         raise AdminConfigError(
-            f"{name} was removed (kv#80): sign-in failures are limited per account only; "
-            "unset it"
+            f"{name} was removed (kv#86): failed sign-ins are no longer limited; unset it"
         )
 
 

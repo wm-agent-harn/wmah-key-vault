@@ -64,9 +64,7 @@ journalctl --user -u wmah-vault-admin.service -n 50 --no-pager
 | 세션 수명 기본값 (`WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS`) | 3600초 |
 | 세션 키 최소 길이 (`WMAH_VAULT_ADMIN_SESSION_KEY`) | 32자 |
 | 운영자 비밀번호 최소 길이 | 12자 |
-| 계정별 로그인 실패 한도 (`WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT`) | 5회 |
-| 실패 한도의 창 (`WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS`) | 900초 |
-| 전체 로그인 실패 한도 | 없음 — kv#80 에서 없앴다. `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL` 이 남아 있으면 기동을 거부한다(rc 2) |
+| 로그인 실패 한도 | 없음 — 전체 한도는 kv#80, 계정별 한도와 그 창은 kv#86 에서 없앴다. `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL` · `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT` · `WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS` 중 하나라도 남아 있으면 기동을 거부한다(rc 2) |
 | 세션 쿠키 `Secure` 기본값 (`WMAH_VAULT_ADMIN_COOKIE_SECURE`) | 꺼짐 (`0`) — 공개 포트 배포는 `1` 로 켠다 |
 | 평문 보기 사유 최대 길이 | 500자 |
 | 시크릿 값 최대 크기 | 65536바이트 |
@@ -94,7 +92,7 @@ ssh -L 18443:127.0.0.1:18443 <dev-server>
   ops-console(`/`)·Grafana(`/grafana/`)와 같은 origin 이 된다. 그러면 그쪽의 XSS 가
   `GET /vault-admin/auth/session` 응답에서 `csrf` 를 읽고 평문 보기·쓰기까지 갈 수 있다. 쿠키의 `Path` 로는
   막지 못한다. 경로 스코핑은 보안 경계가 아니다(RFC 6265 §4.1.2.4).
-- IP 허용목록은 없다. 방어선은 로그인(scrypt)·계정별 실패 한도·CSRF 다(8절).
+- IP 허용목록도 로그인 실패 한도도 없다(kv#86). 방어선은 비밀번호(scrypt)와 CSRF 다(8절).
 - **`Secure` 를 켠 배포에 터널로 들어갈 때는 Chrome 이나 Firefox 를 쓴다.** 터널도 같은 프로세스라 쿠키에
   `Secure` 가 붙는다. 평문 `http://localhost`·`http://127.0.0.1` 에서 Chromium 153·Firefox 155 는 그 쿠키를
   간직하고, WebKit 26.6(Safari 엔진)은 버린다(kv#80 실측). WebKit 에서는 로그인이 200 으로 끝나지만 다음
@@ -114,24 +112,20 @@ ssh -L 18443:127.0.0.1:18443 <dev-server>
 
 ### 로그인과 세션
 
-- 운영자 이름과 비밀번호로 로그인한다. 로그인은 `Content-Type: application/json` 만 받는다. 다른 형식은 세지도
-  않고 `415 unsupported_media_type` 다. UI 가 알아서 맞춘다(실측).
-- 실패 한도는 **계정별 하나뿐**이고 슬라이딩 창으로 센다(값은 0절 표). 넘으면 `429 too_many_attempts` 와
-  `retry-after` 가 온다. 전체 한도와 IP 기준 한도는 없다(kv#80). 앱에는 모든 요청이 `127.0.0.1` 에서 오고,
-  앞단 호스트는 모든 클라이언트를 한 주소(`10.0.0.1`)로 SNAT 한다. 그래서 그런 카운터는 인터넷의 누구나 채워
-  전원을 잠글 수 있는 버킷 하나가 된다.
-- **운영자 ID 를 아는 누구나 그 계정을 한 창 동안 잠글 수 있다**(8절). 없는 ID 도 있는 ID 와 똑같이 세고
-  똑같이 답한다. 상태·본문·잠금·`retry-after` 가 같고, scrypt 검증도 운영자 목록과 같은 매개변수의 더미
-  자격으로 돈다(`admin/auth.py` `verify_password`·`dummy_operator`·`LoginLimiter`). **로그인에 성공해도
-  카운트는 지워지지 않는다.** 없는 ID 는 성공할 일이 없으므로, 성공이 카운트를 지우면 운영자가 로그인한 뒤
-  그 ID 만 덜 잠겨 ID 가 드러난다(kv#80 1R). 그래서 잠금으로 ID 가 있는지 알아낼 수 없다. 대신 운영자 본인의
-  실패도 그 계정 한도에 더해진다. 오타를 연달아 내면 창 동안 자기 계정이 잠긴다. 기다리거나 재시작한다(아래).
-  운영자 ID 는 추측하기 어렵게 짓는다(2절 「발급」).
-- 잠긴 운영자는 창이 지나길 기다리거나 SSH 로 들어가 `systemctl --user restart wmah-vault-admin.service` 를
-  한다. 카운터는 프로세스 메모리에만 있어서 재시작하면 비워진다(`admin/auth.py` `LoginLimiter`). 공격자의
-  카운트도 같이 비워진다. 터널로 돌아가도 같은 프로세스·같은 카운터라 소용없다. 재시작하기 전에 저널의
-  `vault_admin_login_failure` 를 먼저 본다. 보낸 쪽의 주소는 이 호스트의 어느 로그에도 없다(6절 「저널에서 볼
-  이벤트」).
+- 운영자 이름과 비밀번호로 로그인한다. 로그인은 `Content-Type: application/json` 만 받는다. 다른 형식은
+  비밀번호를 보기도 전에 `415 unsupported_media_type` 다. 그래서 다른 사이트의 페이지가 운영자의 브라우저로
+  비밀번호를 대신 시도하지 못한다. UI 가 알아서 맞춘다(실측).
+- **로그인 실패를 잠그지 않는다**(kv#86, 2026-10-10 사용자 결정). 틀린 비밀번호를 몇 번 보냈든 맞는
+  비밀번호는 `200` 이고 `429` 는 나오지 않는다. 앱에는 모든 요청이 `127.0.0.1` 에서 오고, 앞단 호스트는 모든
+  클라이언트를 한 주소(`10.0.0.1`)로 SNAT 한다. 그래서 계정별이든 전체든 IP 기준이든, 어떤 실패 한도도
+  인터넷의 누구나 채워 운영자를 잠글 수 있는 버킷이 된다.
+- **운영자 ID 를 아는 누구나 그 비밀번호를 추측할 수 있다**(8절). 속도의 상한은 scrypt 비용이다. 발급
+  매개변수와 동시 검증 4(`MAX_INFLIGHT_VERIFY`)에서 조용한 4-CPU 호스트 기준 초당 약 80회다(kv#86 실측: 부하 6
+  에서 HTTP 로 초당 60회). 그러니 **비밀번호의 강도가 유일한 방어다** — 무작위로, 최소 길이보다 길게 만든다(2절).
+- 없는 ID 도 있는 ID 와 똑같이 답한다. 상태·본문이 같고, scrypt 검증도 운영자 목록과 같은 매개변수의 더미
+  자격으로 돈다(`admin/auth.py` `verify_password`·`dummy_operator`). 그래서 추측으로 ID 가 있는지 알아낼 수 없다.
+- 실패는 저널의 `vault_admin_login_failure` 로 남는다. 탐지에 쓴다. 보낸 쪽의 주소는 이 호스트의 어느 로그에도
+  없다(6절 「저널에서 볼 이벤트」).
 - 세션 수명은 `WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS` 다(기본값은 0절 표). 만료되면 API 가 `401 unauthenticated` 를
   내고 UI 는 「세션이 만료되었거나 거부되었습니다. 다시 로그인하세요.」를 띄운다.
 - **로그아웃은 세션을 회수하지 않는다.** 세션은 서버 상태가 아니라 서명된 토큰이다. 로그아웃은 브라우저
@@ -174,8 +168,9 @@ unset PW
 - 비밀번호는 stdin 으로만 받는다. 인자로 넘기면 셸 히스토리와 `/proc/<pid>/cmdline` 에 남기 때문이다
   (`admin/credential.py`). `read -rs` 와 `printf` 는 bash 내장이라 argv 에 비밀번호가 실리지 않는다.
 - 운영자 이름은 `[A-Za-z0-9._-]+` 만 된다. 아니면 rc 2. 비밀번호가 최소 길이(0절 표)보다 짧으면 rc 1 이다(실측).
-- **운영자 이름은 추측하기 어렵게 짓는다**(예: `alice` 대신 `alice.k7q2`). 이름을 아는 사람은 누구나 그 계정을
-  잠글 수 있다(1절, 8절, kv#80).
+- **비밀번호는 무작위로, 최소 길이보다 길게 만든다.** 로그인 실패 한도가 없어서, 이름을 아는 사람은 비밀번호를
+  초당 약 80회 추측할 수 있다(1절, 8절, kv#86). 예를 들어 `python3 -c 'import secrets; print(secrets.token_urlsafe(24))'`
+  는 32자를 만든다.
 - 목록의 모든 항목은 같은 scrypt 매개변수(N·r·p·해시 길이)여야 한다. 이 도구로 발급하면 언제나 같다. 섞이면
   앱이 기동을 거부한다. 없는 ID 는 1번 항목의 매개변수로 만든 더미로 검증하므로, 다른 매개변수의 항목은 응답
   시간으로 구별되기 때문이다(`admin/auth.py` `parse_operators`, kv#80 1R).
@@ -490,7 +485,7 @@ pg_dump -Fc -n vault_audit -f vault_audit-<UTC시각>.dump
 
 | 이벤트 | 뜻 |
 |---|---|
-| `vault_admin_login_failure` | 로그인 실패 — `reason` 이 `invalid_credentials` 또는 `rate_limited` |
+| `vault_admin_login_failure` | 로그인 실패 — `reason` 은 `invalid_credentials`. 한도가 없으므로(kv#86) 갑자기 늘면 추측 시도로 본다 |
 | `vault_admin_login_success` / `vault_admin_logout` | 로그인 / 로그아웃 (로그아웃은 세션 회수가 아니다) |
 | `vault_admin_session_operator_removed` | 목록에서 빠진 운영자의 세션이 거부됨 |
 | `vault_admin_csrf_rejected` | CSRF 토큰 없는 상태 변경 요청 |
@@ -556,8 +551,8 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 | **쿠키 포트 비격리** | 쿠키는 포트로 격리되지 않는다(RFC 6265 §8.5). 운영자 PC 의 다른 `localhost` 앱이 `/vault-admin/` 을 서빙하면 쿠키를 받는다. `Secure` 가 없으면 공개 host 이름의 어느 포트로 가는 평문 `http` 요청에도 실린다. `Secure` 는 기본값이 꺼짐이다. WebKit 이 평문 `http://localhost` 에서 버리기 때문이다(1절, kv#80 실측). `__Host-` 는 `Secure` 를 요구하고, Chrome 은 `http://localhost` 에서 이를 거부한다 | `HttpOnly`, `SameSite=Strict`, `Path=/vault-admin`, Host 허용목록, 작업 후 로그아웃(1절), 공개 포트 배포의 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1` | 계획 v3 §2 N4·N5 (httpwg/http-extensions#2605), kv#70, kv#80 |
 | **Redis 계정에 `ROLE` 필요** | 앱은 요청마다 `ROLE` 로 master 를 확인한다. `ROLE` 을 못 쓰는 계정이면 Redis 를 거치는 모든 `/api` 경로(인벤토리·상세·개요·쓰기·전환·평문 보기)가 `503 redis_unavailable` 이다. PG 만 읽는 감사 검색은 응답한다 | 배포 계정에 `ROLE` 허용(#342), 저널 `vault_admin_redis_role_probe_failure` | kv#70 리뷰(계획 v3 §3 C② N9), 실측(ACL `-role` 계정: 인벤토리·개요 503, 감사 검색 200) |
 | **로그아웃 ≠ 세션 회수** | 세션은 서명 토큰이라 서버에 회수할 상태가 없다 | 세션 수명(0절 표), 운영자 제거나 세션 키 교체 + 재시작(1절) | kv#70 (README 「Risks accepted」), 실측 |
-| **운영자 ID 를 아는 누구나 그 계정을 잠글 수 있다** | 실패 한도는 계정별뿐이다. 전체·IP 기준 카운터는 앞단 SNAT 과 루프백 도착 때문에 버킷 하나가 되어, 누구나 전원을 잠글 수 있게 하므로 없앴다. 남은 계정별 한도는 그 ID 를 아는 누구나 채울 수 있고, 터널도 같은 카운터라 우회로가 아니다 | 추측하기 어려운 운영자 ID(2절), 없는 ID 도 똑같이 세고 답함, 성공해도 카운트를 지우지 않음(둘 다 ID 존재가 드러나지 않게 — kv#80 1R. 운영자 본인의 오타도 그 계정 한도에 더해진다), JSON 이 아닌 로그인은 세지 않음(415), 한 창(0절 표)이 지나면 풀림, SSH 로 `systemctl --user restart wmah-vault-admin.service`(1절 — 공격자 카운트도 비워진다) | 계획 v3 §3 C① N6, kv#70, kv#80 (계정별 한도만 — 2026-10-10 사용자 결정) |
-| **master key 를 든 프로세스의 로그인 화면이 인터넷에 열린다** | 공개 포트는 요청마다 마스터 키를 읽는 프로세스의 로그인을 누구에게나 노출한다. 앞에 IP 허용목록이 없다 | 로그인(scrypt)·계정별 실패 한도·CSRF, TLS 는 nginx 가 종단, 앱은 여전히 `127.0.0.1` 바인드 | kv#80 (2026-10-10 사용자 결정) |
+| **운영자 ID 를 아는 누구나 그 비밀번호를 추측할 수 있다** | 로그인 실패 한도가 없다. 앞단 SNAT 과 루프백 도착 때문에 어떤 한도든 버킷 하나가 되어, 누구나 운영자를 잠글 수 있게 하므로 없앴다. 추측 속도는 scrypt 비용만큼이다(발급 매개변수·동시 4, 조용한 4-CPU 호스트 기준 초당 약 80회) | 비밀번호의 강도 — 무작위·충분한 길이(2절, 최소 12자), 없는 ID 도 똑같이 답함(ID 존재가 드러나지 않음), JSON 이 아닌 로그인은 비밀번호를 보기 전에 거부(415), 저널 `vault_admin_login_failure` 로 탐지 | 계획 v3 §3 C① N6, kv#70, kv#80, kv#86 (잠금 제거 — 2026-10-10 사용자 결정) |
+| **master key 를 든 프로세스의 로그인 화면이 인터넷에 열린다** | 공개 포트는 요청마다 마스터 키를 읽는 프로세스의 로그인을 누구에게나 노출한다. 앞에 IP 허용목록이 없다 | 비밀번호(scrypt)·CSRF, TLS 는 nginx 가 종단, 앱은 여전히 `127.0.0.1` 바인드 | kv#80 (2026-10-10 사용자 결정) |
 | **누구나 로그인을 바쁘게 만들 수 있다** | 비밀번호 검증은 한 번에 4개까지다(`admin/config.py` `MAX_INFLIGHT_VERIFY`). 넘치면 `503 busy` 와 `retry-after: 1` 이다. 아무 이름으로나 계속 시도하는 익명 연결이 그 슬롯을 채울 수 있고, 앞단에 속도 제한이 없다(SNAT 뒤라 IP 기준 제한은 다시 버킷 하나다). 1R 리뷰 실측: 루프백 익명 8연결 중 운영자 로그인 48회에 200 은 5회 | 잠기는 것은 없고 시도가 멈추면 바로 풀린다. ingress nginx 의 속도 제한은 wmah-infra 후속 | kv#80 1R 리뷰 정보 ② |
 | **클라이언트 주소는 이 호스트의 어느 로그에도 없다** | 앱은 전달 헤더를 믿지 않으므로(`proxy_headers=False`) 앱 로그의 모든 요청이 `127.0.0.1` 이다. 앞단 호스트가 모든 클라이언트를 한 주소로 SNAT 하므로 nginx 접근 로그도 모두 같은 주소다. 로그인 실패를 보낸 쪽을 가려낼 수 없다 | 없음 — 세고 시각을 볼 수만 있다(6절 「저널에서 볼 이벤트」) | kv#80 (프록시 헤더 신뢰 제외, 앞단 SNAT — 2026-10-10 사용자 결정) |
 
