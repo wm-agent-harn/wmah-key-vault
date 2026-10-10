@@ -15,6 +15,13 @@ can still go wrong is the runner's own messages, and those are what these runs e
 
 Each test reads the record back from journald and holds the same rule over the run's whole
 stderr, so a message that leaked on one channel and not the other would still go red.
+
+Every family of failure that reaches the record is run here: Redis unreachable (one candidate
+and two), Redis auth rejected, no master, split-brain, a missing secret after another was
+decrypted, a decrypt failure, and bad configuration or argv (runner identity missing or
+wrong, a master key file that does not parse, a manifest that does not parse, no command).
+argparse's own refusals — no Redis URL at all, a malformed WM_RUNTIME_VAULT_REDIS_URL —
+exit 2 through parser.error and never reach the record; they stay stderr-only, as before.
 """
 
 from __future__ import annotations
@@ -22,7 +29,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import secrets
+import socket
 from pathlib import Path
+
+import pytest
 
 from tests.integration._runner_harness import (  # noqa: F401 - pytest fixtures
     BATCH_PASSWORD,
@@ -39,6 +49,7 @@ from tests.integration._runner_harness import (  # noqa: F401 - pytest fixtures
     pair,
     vault,
 )
+from wm_runtime_vault.bootstrap import BATCH_BOOTSTRAP_PRINCIPAL_ENV, RUNNER_PROVENANCE_ENV
 from wm_runtime_vault.redis_client import REDIS_URL_ENV
 
 # Test-only values, generated for this module and used nowhere else.
@@ -46,6 +57,8 @@ INHERITED_CREDENTIAL_ENV = "KV81_FIXTURE_DB_PASSWORD"
 INHERITED_CREDENTIAL = "inherited-fixture-password-7f3a"
 WRONG_REDIS_PASSWORD = "wrong-fixture-password-91c2"
 SPILLED_PASSWORD_TAIL = "kv81-spilled-password-tail"
+# Key material that does not parse as a key: 31 bytes, not base64 for 32.
+UNPARSEABLE_KEY_MATERIAL = "dev-key-fixture-material-31byte"
 
 
 def _failure_record(vault: RunnerVault, run: RunnerProcess) -> str:
@@ -54,8 +67,11 @@ def _failure_record(vault: RunnerVault, run: RunnerProcess) -> str:
     assert returncode == 1, run.stderr
     assert stdout == "", "the command ran: this is not a pre-exec failure"
     records = journal_records(run.proc.pid, SYSLOG_IDENT, since=run.started_at)
-    assert [message for message, _ in records] == [run.stderr_lines[-1]], run.stderr
-    return records[0][0]
+    assert len(records) == 1, records
+    record = records[0][0]
+    # The reason is the tail of stderr; it can span lines (a YAML error quotes the manifest).
+    assert "\n".join(run.stderr_lines[-len(record.split("\n")):]) == record, run.stderr
+    return record
 
 
 def _assert_carries_none(vault: RunnerVault, run: RunnerProcess, record: str, **extra: str) -> None:
@@ -165,3 +181,85 @@ def test_a_decrypt_failure_carries_neither_the_value_nor_either_key(
             "the run's master key, hex": other_key.hex(),
         },
     )
+
+
+def _closed_port() -> int:
+    """A loopback port nothing listens on: connecting to it is refused."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _unreachable_url() -> str:
+    return f"redis://{BATCH_USER}:{BATCH_PASSWORD}@127.0.0.1:{_closed_port()}/0"
+
+
+def test_an_unreachable_pair_is_not_in_the_record(vault: RunnerVault, journal: None) -> None:
+    urls = f"{_unreachable_url()} {_unreachable_url()}"
+    run = RunnerProcess(vault.argv(), _env(vault, **{REDIS_URL_ENV: urls}))
+    record = _failure_record(vault, run)
+    assert record.startswith("no Redis master found among 2 candidate(s): "), record
+    assert record.count("=ConnectionError") == 2, record
+    _assert_carries_none(vault, run, record)
+
+
+def test_a_single_unreachable_candidate_is_not_in_the_record(
+    vault: RunnerVault, journal: None
+) -> None:
+    """One candidate whose role probe fails is let through (compatibility), so this run dies
+    a step later, at the ACL WHOAMI that verifies the runner's identity."""
+    run = RunnerProcess(vault.argv(), _env(vault, **{REDIS_URL_ENV: _unreachable_url()}))
+    record = _failure_record(vault, run)
+    assert record == "runtime vault runner principal verification failed"
+    _assert_carries_none(vault, run, record)
+
+
+def _bad_config(case: str, vault: RunnerVault, tmp_path: Path) -> tuple[list, dict[str, str], str, dict[str, str]]:
+    """(argv, env, the reason it must exit with, extra strings it must not carry)."""
+    argv, env = vault.argv(), _env(vault)
+    if case == "runner identity missing":
+        del env[RUNNER_PROVENANCE_ENV]
+        return argv, env, f"{RUNNER_PROVENANCE_ENV} is required", {}
+    if case == "runner identity wrong":
+        env[BATCH_BOOTSTRAP_PRINCIPAL_ENV] = "rv_someone_else"
+        reason = (
+            "runtime vault runner principal mismatch for batch_bootstrap: "
+            f"expected rv_someone_else, got {BATCH_USER}"
+        )
+        return argv, env, reason, {}
+    if case == "master key file does not parse":
+        vault.key_path.write_text(UNPARSEABLE_KEY_MATERIAL, encoding="utf-8")
+        reason = "runtime vault master key must decode to exactly 32 bytes"
+        return argv, env, reason, {"the unparseable key material": UNPARSEABLE_KEY_MATERIAL}
+    if case == "manifest does not parse":
+        manifest = tmp_path / "broken.manifest.yaml"
+        manifest.write_text("RETRY_TOKEN: [path, unclosed\n", encoding="utf-8")
+        reason = f"failed to parse runtime vault manifest {manifest}: "
+        return vault.argv(manifest=manifest), env, reason, {}
+    if case == "no command":
+        argv = argv[: argv.index("--") + 1]
+        return argv, env, "target command is required after '--'", {}
+    raise AssertionError(case)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "runner identity missing",
+        "runner identity wrong",
+        "master key file does not parse",
+        "manifest does not parse",
+        "no command",
+    ],
+)
+def test_a_bad_config_or_argv_is_not_in_the_record(
+    case: str, vault: RunnerVault, tmp_path: Path, journal: None
+) -> None:
+    argv, env, reason, extra = _bad_config(case, vault, tmp_path)
+    run = RunnerProcess(argv, env)
+    record = _failure_record(vault, run)
+    if reason.endswith(": "):
+        assert record.startswith(reason), record
+    else:
+        assert record == reason
+    _assert_carries_none(vault, run, record, **extra)

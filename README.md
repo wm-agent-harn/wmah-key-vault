@@ -606,7 +606,8 @@ With `WMAH_REQUIRE_REDIS=1` / `WMAH_REQUIRE_PG=1` a missing docker (or migration
 fails the run instead of skipping. `WMAH_REQUIRE_JOURNAL=1` does the same for the runner tests
 that read `wmah-secret-run`'s failure record back out of journald (they need `journalctl`, a
 journal this user can read and, to hide `/dev/log` from one run, `unshare` with unprivileged
-user namespaces). The PostgreSQL tests migrate a disposable `postgres:17`
+user namespaces). A run therefore leaves a few dozen short records in the local journal,
+fixture text only, under `wmah-secret-run` and `wmah-kv-*` identifiers. The PostgreSQL tests migrate a disposable `postgres:17`
 with flyway, using the sibling checkout's `../wmah-data/migration` — or the directory in
 `WMAH_DATA_MIGRATION_DIR` (empty counts as unset).
 
