@@ -45,6 +45,16 @@ class RuntimeVaultRedisMasterError(RuntimeVaultError):
     """Raised when a Redis master cannot be unambiguously selected among candidates."""
 
 
+class RuntimeVaultRedisNoMasterError(RuntimeVaultRedisMasterError):
+    """No candidate confirmed the master role on this probe pass.
+
+    The one selection outcome a later pass can change: a candidate that timed out, or a
+    failover caught between demoting the old master and promoting the new one. Split-brain
+    stays the base class on purpose, so a caller that retries this subclass never retries
+    two masters.
+    """
+
+
 class RuntimeVaultRedisUrlError(RuntimeVaultError):
     """A Redis URL candidate redis-py would misread or fail on. The message never quotes it."""
 
@@ -200,7 +210,7 @@ async def _select_master_client(urls: list[str], factory: RedisClientFactory) ->
                     level=logging.WARNING,
                     candidate_count=len(urls),
                 )
-                raise RuntimeVaultRedisMasterError(
+                raise RuntimeVaultRedisNoMasterError(
                     f"no Redis master found among {len(urls)} candidate(s): {detail}"
                 )
             _log_probe_event(

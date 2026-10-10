@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 from inspect import isawaitable
 from typing import Any
@@ -20,6 +21,7 @@ from wm_runtime_vault.redis_client import (
     REDIS_URL_ENV,
     RedisClientFactory,
     RuntimeVaultRedisMasterError,
+    RuntimeVaultRedisNoMasterError,
     open_vault_redis_client,
 )
 from wm_runtime_vault.store import RuntimeVaultStore
@@ -43,6 +45,23 @@ RUNNER_CONTROL_ENV_VARS = frozenset(
         REDIS_URL_ENV,
     }
 )
+
+# A probe pass that finds no master is tried again, briefly (kv#81). Measured on the
+# 1-minute sinks over 2026-10-01..10: 17 runs died in this bootstrap before reading the
+# vault (their stderr sizes fit this step's no-master message; the text itself was not
+# kept), and the jobs caught up within two minutes, so the condition clears on its own —
+# but a once-a-day job's next tick is 24 hours away. Only "no master" is retried
+# (RuntimeVaultRedisNoMasterError); two masters fail at once. A pass that selects a master
+# returns immediately, so the normal path never waits.
+#
+# ATTEMPTS counts passes, the first included. The DELAY sits between passes and equals the
+# default per-candidate probe timeout. No pass starts once the BUDGET would be overrun by
+# the delay before it, so the wall time is at most BUDGET plus one pass (candidates x probe
+# timeout): 16s at the defaults with every candidate timing out, and well inside a
+# 1-minute sink's tick. The budget is what stops a raised probe timeout from multiplying.
+REDIS_MASTER_RESOLUTION_ATTEMPTS = 3
+REDIS_MASTER_RETRY_DELAY_SECONDS = 2.0
+REDIS_MASTER_RESOLUTION_BUDGET_SECONDS = 15.0
 
 
 # Sentinel for "the key was not in the child env", so a removal can tell "took it
@@ -96,7 +115,7 @@ async def prepare_runtime_vault_command(
     runner_env = _runner_environment(base_env)
     runner_identity = _load_runner_identity(runner_env)
     try:
-        redis_client = await open_vault_redis_client(
+        redis_client = await _open_runner_redis_client(
             redis_url,
             redis_client_factory=redis_client_factory,
         )
@@ -268,6 +287,46 @@ def run_runtime_vault_command(
         )
     )
     exec_prepared_runtime_vault_command(prepared)
+
+
+async def _open_runner_redis_client(
+    redis_url: str | list[str],
+    *,
+    redis_client_factory: RedisClientFactory | None,
+) -> Any:
+    """Select the master, giving a pass that found none a bounded number of retries.
+
+    Runner-only: the admin CLI and the admin app call open_vault_redis_client directly, and
+    the app does so per request under a lock, where a multi-second wait would stall every
+    request behind it.
+    """
+    started = time.monotonic()
+    attempt = 1
+    while True:
+        try:
+            return await open_vault_redis_client(
+                redis_url, redis_client_factory=redis_client_factory
+            )
+        except RuntimeVaultRedisNoMasterError as exc:
+            elapsed = time.monotonic() - started
+            if (
+                attempt >= REDIS_MASTER_RESOLUTION_ATTEMPTS
+                or elapsed + REDIS_MASTER_RETRY_DELAY_SECONDS
+                > REDIS_MASTER_RESOLUTION_BUDGET_SECONDS
+            ):
+                raise RuntimeVaultRedisNoMasterError(
+                    f"{exc}; gave up after {attempt} attempt(s) in {elapsed:.1f}s"
+                ) from exc
+            _log_runner_event(
+                "runtime_vault_runner_redis_master_retry",
+                level=logging.WARNING,
+                runtime_vault_attempt=attempt,
+                runtime_vault_max_attempts=REDIS_MASTER_RESOLUTION_ATTEMPTS,
+                runtime_vault_retry_delay_seconds=REDIS_MASTER_RETRY_DELAY_SECONDS,
+                runtime_vault_error=str(exc),
+            )
+            await asyncio.sleep(REDIS_MASTER_RETRY_DELAY_SECONDS)
+            attempt += 1
 
 
 async def _resolve_binding(

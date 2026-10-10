@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import syslog
 
 from wm_runtime_vault.bootstrap import run_runtime_vault_command
 from wm_runtime_vault.manifest import RuntimeVaultRunnerError
@@ -88,5 +89,25 @@ def main(argv: list[str] | None = None) -> int:
             allow_env_fallback=args.allow_env_fallback,
         )
     except (RuntimeVaultRunnerError, RuntimeVaultError, ValueError) as exc:
+        _report_to_system_log(parser.prog, str(exc))
         raise SystemExit(str(exc)) from exc
     return 0
+
+
+def _report_to_system_log(ident: str, message: str) -> None:
+    """Send the reason this run is about to exit with to the system log too (kv#81).
+
+    stderr alone is lost where it matters most: under Prefect the job runner captures this
+    process's stdout and stderr and keeps only their byte counts (wmah-data
+    prefect_job_runner.run_job_subprocess, ADR-0001 D4-e), so a run that died here left an
+    exit code and nothing else. journald files a syslog record under the unit whose cgroup
+    sent it — there, the Prefect worker's — next to the flow's own "exited 1" line; query
+    it by SYSLOG_IDENTIFIER=<ident>. The text is the one stderr carries, which a unit
+    running this CLI directly already writes to its journal, so that case sees it twice.
+    Best-effort: with no syslog socket libc drops the record and the exit is unchanged.
+    """
+    syslog.openlog(ident, syslog.LOG_PID, syslog.LOG_USER)
+    try:
+        syslog.syslog(syslog.LOG_ERR, message)
+    finally:
+        syslog.closelog()

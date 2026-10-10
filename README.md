@@ -392,6 +392,19 @@ standalone mode, so the application must determine the current master:
 - Zero masters (all replicas or unreachable) or two-plus masters (a split-brain
   symptom) fail closed with a per-candidate report. Probe output masks credentials
   in every URL.
+- `wmah-secret-run` alone gives zero masters a few more chances (kv#81): a candidate
+  that timed out, or a failover caught between demoting the old master and promoting
+  the new one, clears by itself, and for a once-a-day job the next scheduled attempt
+  is a day away. Up to `REDIS_MASTER_RESOLUTION_ATTEMPTS` passes, `REDIS_MASTER_RETRY_DELAY_SECONDS`
+  apart, none started past `REDIS_MASTER_RESOLUTION_BUDGET_SECONDS`
+  (`src/wm_runtime_vault/bootstrap.py`); a first pass that finds the master waits for
+  nothing. Two masters are never retried. `wmah-secret` and the admin app keep a single
+  pass.
+- When `wmah-secret-run` exits before running its command, the reason goes to stderr
+  **and** to the system log under the identifier `wmah-secret-run`
+  (`journalctl SYSLOG_IDENTIFIER=wmah-secret-run`). Under Prefect the job runner keeps
+  only the size of a job's stderr, so the journal is the only place that text survives;
+  a unit that runs the CLI directly gets it in its journal twice.
 
 When the flag is omitted entirely, both CLIs fall back to the
 `WM_RUNTIME_VAULT_REDIS_URL` environment variable (whitespace-separated for
@@ -581,12 +594,14 @@ Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the sessi
 ### Test lanes
 
 ```bash
-WMAH_REQUIRE_REDIS=1 WMAH_REQUIRE_PG=1 uv run --extra admin pytest -q -rs
+WMAH_REQUIRE_REDIS=1 WMAH_REQUIRE_PG=1 WMAH_REQUIRE_JOURNAL=1 uv run --extra admin pytest -q -rs
 uv run --exact pytest -q        # runner environment: admin tests skip on the missing import
 ```
 
 With `WMAH_REQUIRE_REDIS=1` / `WMAH_REQUIRE_PG=1` a missing docker (or migration directory)
-fails the run instead of skipping. The PostgreSQL tests migrate a disposable `postgres:17`
+fails the run instead of skipping. `WMAH_REQUIRE_JOURNAL=1` does the same for the runner tests
+that read `wmah-secret-run`'s failure record back out of journald (they need `journalctl` and
+a journal this user can read). The PostgreSQL tests migrate a disposable `postgres:17`
 with flyway, using the sibling checkout's `../wmah-data/migration` — or the directory in
 `WMAH_DATA_MIGRATION_DIR` (empty counts as unset).
 
