@@ -493,6 +493,17 @@ def test_vault_admin_docs_state_that_sign_ins_are_not_limited() -> None:
 
     # The accepted risk and the one defence left, in both.
     assert "no limit on failed sign-ins (kv#86)" in readme
+    # The ~80/s figure holds only at the issued scrypt parameters: nothing yet refuses a
+    # weaker roster (kv#85), so the qualifier is what keeps the sentence true.
+    assert "What bounds guessing is the scrypt\n  cost: at the issued parameters, with" in readme
+    assert "발급\n  매개변수와 동시 검증 4(`MAX_INFLIGHT_VERIFY`)에서" in runbook
+    assert "(발급 매개변수·동시 4, 조용한 4-CPU 호스트 기준 초당 약 80회)" in runbook
+    # Passwords set under the old 5-per-15-minutes cap face millions of guesses a day
+    # from this version: the upgrade step that re-issues them (PR #87 1R condition 1).
+    assert (
+        "**이 버전으로 올리기 전에, 무작위로 만들지 않은 기존 운영자 비밀번호는 다시 발급한다.**"
+        in runbook.split("## 2. 운영자 자격", 1)[1].split("\n## ", 1)[0]
+    )
     assert "The password's own\n  strength — random and long — is the defence" in readme
     assert "**로그인 실패를 잠그지 않는다**(kv#86" in runbook
     assert "**비밀번호의 강도가 유일한 방어다**" in runbook
