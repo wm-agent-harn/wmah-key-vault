@@ -104,10 +104,21 @@ def _report_to_system_log(ident: str, message: str) -> None:
     sent it — there, the Prefect worker's — next to the flow's own "exited 1" line; query
     it by SYSLOG_IDENTIFIER=<ident>. The text is the one stderr carries, which a unit
     running this CLI directly already writes to its journal, so that case sees it twice.
-    Best-effort: with no syslog socket libc drops the record and the exit is unchanged.
+
+    Only this process's own reason can reach here, never the command's output: main()
+    calls this only when run_runtime_vault_command raised, which is before execve — after
+    execve the image is the command's and no code of this package runs in the process.
+
+    It must not change the outcome. With no syslog socket libc drops the record silently.
+    The call itself raises on two kinds of text, both measured: a lone surrogate
+    (UnicodeEncodeError — argv decodes with surrogateescape, so a --manifest path can carry
+    one) and NUL (ValueError). Either would replace the exit with a traceback, so both are
+    escaped here instead of caught. A surrogate then reads in the record exactly as stderr
+    prints it, which also escapes it with a backslash.
     """
+    record = message.encode("utf-8", "backslashreplace").decode("utf-8").replace("\x00", "\\x00")
     syslog.openlog(ident, syslog.LOG_PID, syslog.LOG_USER)
     try:
-        syslog.syslog(syslog.LOG_ERR, message)
+        syslog.syslog(syslog.LOG_ERR, record)
     finally:
         syslog.closelog()

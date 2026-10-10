@@ -404,7 +404,11 @@ standalone mode, so the application must determine the current master:
   **and** to the system log under the identifier `wmah-secret-run`
   (`journalctl SYSLOG_IDENTIFIER=wmah-secret-run`). Under Prefect the job runner keeps
   only the size of a job's stderr, so the journal is the only place that text survives;
-  a unit that runs the CLI directly gets it in its journal twice.
+  a unit that runs the CLI directly gets it in its journal twice. Only the runner's own
+  pre-exec reason can get there — after `execve` no code of this package runs — and it
+  carries no credential: candidate URLs are masked, and one whose password holds an
+  unencoded `/`, `?` or `#` is withheld whole (`tests/security/test_runner_syslog_no_secrets.py`).
+  The record never changes the exit: with no syslog socket it is dropped.
 
 When the flag is omitted entirely, both CLIs fall back to the
 `WM_RUNTIME_VAULT_REDIS_URL` environment variable (whitespace-separated for
@@ -600,8 +604,9 @@ uv run --exact pytest -q        # runner environment: admin tests skip on the mi
 
 With `WMAH_REQUIRE_REDIS=1` / `WMAH_REQUIRE_PG=1` a missing docker (or migration directory)
 fails the run instead of skipping. `WMAH_REQUIRE_JOURNAL=1` does the same for the runner tests
-that read `wmah-secret-run`'s failure record back out of journald (they need `journalctl` and
-a journal this user can read). The PostgreSQL tests migrate a disposable `postgres:17`
+that read `wmah-secret-run`'s failure record back out of journald (they need `journalctl`, a
+journal this user can read and, to hide `/dev/log` from one run, `unshare` with unprivileged
+user namespaces). The PostgreSQL tests migrate a disposable `postgres:17`
 with flyway, using the sibling checkout's `../wmah-data/migration` — or the directory in
 `WMAH_DATA_MIGRATION_DIR` (empty counts as unset).
 

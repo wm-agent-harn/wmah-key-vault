@@ -68,15 +68,25 @@ def mask_redis_url(url: str) -> str:
 
     Keeps scheme/host/port/db (useful to tell candidates apart) but never emits
     userinfo — a Redis URL's password is the only secret it carries.
+
+    An unencoded '/', '?' or '#' in the password ends the authority early: the rest of the
+    password, the '@' and the host land in the path, query or fragment, and what is left in
+    front parses as host:port — so `redis://u:9/rest@h/0` used to come back verbatim. An '@'
+    after the authority is that signature, and none of such a URL is rendered. The port is
+    parsed inside the try for the same reason: its ValueError quotes the text it could not
+    parse, which there is the front of the password.
     """
     try:
         parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port
     except Exception:
         return "<redis-candidate>"
     if not parts.scheme and not parts.netloc:
         return "<redis-candidate>"
-    host = parts.hostname or ""
-    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    if "@" in parts.path or "@" in parts.query or "@" in parts.fragment:
+        return "<redis-candidate>"
+    netloc = f"{host}:{port}" if port is not None else host
     if parts.username is not None or parts.password is not None:
         netloc = f"***@{netloc}"
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))

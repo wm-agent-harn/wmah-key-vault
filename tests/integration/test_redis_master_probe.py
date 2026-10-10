@@ -366,6 +366,25 @@ def test_mask_redis_url_strips_credentials() -> None:
     assert mask_redis_url("not a url") == "<redis-candidate>"
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # An unencoded '/', '?' or '#' in the password ends the authority there: the rest
+        # of the password and the host spill after it, and the front parses as host:port.
+        "redis://user:9/tail-s3cr3t@node-a:6379/13",
+        "redis://user:9?tail-s3cr3t@node-a:6379/13",
+        "redis://user:9#tail-s3cr3t@node-a:6379/13",
+        # Here the front is not a port: the ValueError naming it would quote the password.
+        "redis://:s3cr3t/tail@node-a:6379/13",
+        "redis://user:s3cr3t/tail@node-a:6379/13",
+    ],
+)
+def test_mask_redis_url_withholds_a_url_whose_password_spilled_out_of_the_authority(
+    url: str,
+) -> None:
+    assert mask_redis_url(url) == "<redis-candidate>"
+
+
 # --- duplicate candidate handling (operator-typo footgun) ---------------------
 
 
