@@ -177,9 +177,11 @@ def _optional(name: str) -> str | None:
 
 
 def _refuse_retired(name: str) -> None:
+    # No issue number: the three went in different changes (kv#80, kv#86), and this one
+    # sentence has to be true for each.
     if _optional(name) is not None:
         raise AdminConfigError(
-            f"{name} was removed (kv#86): failed sign-ins are no longer limited; unset it"
+            f"{name} was removed: failed sign-ins are no longer limited; unset it"
         )
 
 

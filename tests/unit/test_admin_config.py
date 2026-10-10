@@ -192,6 +192,8 @@ def test_a_removed_sign_in_limit_refuses_to_start_while_it_is_set(env, name: str
     # kv#86 removed the lock. A deployment still setting one of the old variables believes
     # in a limit that no longer exists; it is told so at start, not ignored.
     env.setenv(name, value)
-    assert "no longer limited" in _refusal(name)
+    assert _refusal(name) == (
+        f"{name} was removed: failed sign-ins are no longer limited; unset it"
+    )
     env.setenv(name, "  ")  # set-but-blank is unset
     load_config()
