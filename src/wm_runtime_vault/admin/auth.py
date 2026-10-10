@@ -63,9 +63,8 @@ class Operator:
     hash: bytes = field(repr=False)
 
 
-# Verified against when the user is unknown, so an unknown name costs the same scrypt run
-# as a wrong password and the response time does not say which names exist.
-_DUMMY = Operator(
+# The dummy for an empty roster, which the app refuses at start: the issued parameters.
+_ISSUED_DUMMY = Operator(
     user="",
     n=SCRYPT_N,
     r=SCRYPT_R,
@@ -122,6 +121,11 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
     Skipping a malformed line would lock exactly one operator out while everyone else
     still signs in, so nothing would look wrong. Errors name the entry by its 1-based
     position: the entry itself holds a password hash and is not repeated anywhere.
+
+    Every entry must carry the same scrypt parameters (N, r, p and hash length). An unknown
+    name is verified against a dummy with those parameters (dummy_operator), so an entry
+    with others would answer in a different time and the time would tell names apart
+    (kv#80).
     """
     entries = [entry.strip() for entry in _ENTRY_SEPARATOR_RE.split(raw)]
     operators: list[Operator] = []
@@ -156,6 +160,14 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
             raise OperatorFormatError(
                 f"operator entry #{position} has a salt shorter than {MIN_SALT_LEN} bytes"
             )
+        parameters = (int(match.group(1)), int(match.group(2)), int(match.group(3)), len(digest))
+        if operators and parameters != _parameters(operators[0]):
+            raise OperatorFormatError(
+                f"operator entry #{position} uses scrypt parameters (N, r, p or hash length) "
+                "other than entry #1's — an unknown name is checked with entry #1's, so the "
+                "time taken would tell the names apart; re-issue it with "
+                "python -m wm_runtime_vault.admin.credential"
+            )
         operators.append(
             Operator(
                 user=user,
@@ -167,6 +179,30 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
             )
         )
     return tuple(operators)
+
+
+def _parameters(operator: Operator) -> tuple[int, int, int, int]:
+    return operator.n, operator.r, operator.p, len(operator.hash)
+
+
+def dummy_operator(operators: Sequence[Operator]) -> Operator:
+    """What an unknown name is verified against: the roster's own scrypt parameters.
+
+    An unknown name then costs the same scrypt run as an operator's wrong password, so the
+    response time does not say which names exist. parse_operators refuses a roster whose
+    entries differ, so the first entry speaks for all.
+    """
+    if not operators:
+        return _ISSUED_DUMMY
+    model = operators[0]
+    return Operator(
+        user="",
+        n=model.n,
+        r=model.r,
+        p=model.p,
+        salt=bytes(len(model.salt)),
+        hash=bytes(len(model.hash)),
+    )
 
 
 def probe_operator(operator: Operator, *, position: int) -> None:
@@ -192,7 +228,7 @@ async def verify_password(operators: Sequence[Operator], user: str, password: st
     other request for the duration of the hash; the caller bounds how many run at once.
     """
     operator = next((candidate for candidate in operators if candidate.user == user), None)
-    target = operator if operator is not None else _DUMMY
+    target = operator if operator is not None else dummy_operator(operators)
     digest = await asyncio.to_thread(_scrypt, password, target)
     return operator is not None and hmac.compare_digest(digest, target.hash)
 
@@ -275,61 +311,75 @@ class VerifyGate:
 
 
 class LoginLimiter:
-    """Failed-login throttle, per account AND across all accounts, in a sliding window.
+    """Failed-login throttle per account, in a sliding window — and per account only.
 
-    Per-IP limiting would be meaningless here: every request reaches the app through the
-    SSH tunnel and arrives from 127.0.0.1. While a limit is reached, attempts are refused
-    before any password is checked — a correct password included — until the oldest
-    counted failure leaves the window. A success clears that account's failures only.
+    Nothing is counted across accounts or per client address (kv#80). Every request reaches
+    the app from 127.0.0.1 (the ingress nginx and the SSH tunnel both connect on loopback,
+    no forwarded header is trusted, and the public port's front host SNATs every client to
+    one address anyway), so either count would be one bucket that anyone on the internet
+    could fill to lock every operator out. What remains is accepted: anyone who knows an
+    operator's name can lock that one account for a window.
 
-    Memory is bounded by the global limit: a failure is only recorded when the attempt was
-    admitted, and admission stops once the global window is full.
+    A name that is no operator's is counted and answered exactly like one, so the limiter
+    does not say which names exist. That is also why a successful sign-in clears nothing:
+    an unknown name never succeeds, so if a success reset the count, anyone who had left
+    failures on a name could tell from the lock that its operator had signed in (kv#80 1R).
+    The operator's own failures therefore count toward their account's limit until they
+    leave the window.
+    While an account is at its limit, attempts for it are refused before any password is
+    checked — a correct password included — until its oldest counted failure leaves the
+    window.
+
+    Memory and time stay bounded without a global cap. A failure is recorded only after a
+    full scrypt check, at most MAX_INFLIGHT_VERIFY at once (about 80 a second on a 4-CPU
+    host), so a window holds at most that rate times its length. Accounts are keyed by a
+    SHA-256 of the name, which an unauthenticated body can make kilobytes long, and expiry
+    walks one time-ordered index instead of every account on each attempt. Measured for
+    kv#80 at 72,600 distinct 8 KB names: 18 MB, 3 µs per check.
     """
 
     def __init__(
         self,
         *,
         max_failures_per_account: int,
-        max_failures_global: int,
         window_seconds: int,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._per_account = max_failures_per_account
-        self._global = max_failures_global
         self._window = window_seconds
         self._clock = clock
-        self._failures: deque[float] = deque()
-        self._account_failures: dict[str, deque[float]] = {}
+        # Every counted failure in the order it happened, with its account: what expires them.
+        self._expiry: deque[tuple[float, bytes]] = deque()
+        self._account_failures: dict[bytes, list[float]] = {}
 
     def retry_after(self, user: str) -> int | None:
         """Seconds until an attempt for this account is admitted again, or None if now."""
         now = self._clock()
         self._prune(now)
-        waits: list[float] = []
-        if len(self._failures) >= self._global:
-            waits.append(self._failures[0] + self._window - now)
-        account = self._account_failures.get(user)
-        if account is not None and len(account) >= self._per_account:
-            waits.append(account[0] + self._window - now)
-        if not waits:
+        account = self._account_failures.get(_account_key(user))
+        if account is None or len(account) < self._per_account:
             return None
-        return max(1, math.ceil(max(waits)))
+        return max(1, math.ceil(account[0] + self._window - now))
 
     def record_failure(self, user: str) -> None:
         now = self._clock()
-        self._failures.append(now)
-        self._account_failures.setdefault(user, deque()).append(now)
-
-    def record_success(self, user: str) -> None:
-        self._account_failures.pop(user, None)
+        key = _account_key(user)
+        self._expiry.append((now, key))
+        self._account_failures.setdefault(key, []).append(now)
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._window
-        while self._failures and self._failures[0] <= cutoff:
-            self._failures.popleft()
-        for user in list(self._account_failures):
-            account = self._account_failures[user]
-            while account and account[0] <= cutoff:
-                account.popleft()
+        while self._expiry and self._expiry[0][0] <= cutoff:
+            # Index items and an account's failures are added together and in time order,
+            # and only this loop removes either, so the item's failure is its account's
+            # oldest.
+            _, key = self._expiry.popleft()
+            account = self._account_failures[key]
+            account.pop(0)
             if not account:
-                del self._account_failures[user]
+                del self._account_failures[key]
+
+
+def _account_key(user: str) -> bytes:
+    # surrogatepass: a JSON body can carry a lone surrogate, which strict UTF-8 refuses.
+    return hashlib.sha256(user.encode("utf-8", "surrogatepass")).digest()

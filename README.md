@@ -434,7 +434,10 @@ There is deliberately no console script for it: the runner environment installs 
 package without the `admin` extra, where such a command could not run.
 
 Operator entries use the ops-console credential format (`user:scrypt$N$r$p$salt$hash`) and
-are issued the same way — the password on stdin, at least 12 characters:
+are issued the same way — the password on stdin, at least 12 characters. Every entry must
+carry the same scrypt parameters (N, r, p and hash length), as everything this helper issues
+does; a roster that mixes them refuses to start (kv#80). An unknown name is checked against
+a dummy with those parameters, and an entry with others would answer in a different time:
 
 ```bash
 python -m wm_runtime_vault.admin.credential alice      # prints one entry
@@ -454,28 +457,60 @@ python -m wm_runtime_vault.admin.credential alice      # prints one entry
 | `WMAH_VAULT_ADMIN_MASTER_KEY_FILE` | no | unset | Opt-in: the master key file, from a platform credential path (`/run/credentials/…`) |
 | `WMAH_VAULT_ADMIN_DEV_KEY` | no | unset | Opt-in with `1`: the dev key at `~/.wmah-key-vault/master.key` (dev only) |
 | `WMAH_VAULT_ADMIN_UI_DIST` | no | unset | Built UI directory, served at `/vault-admin/`; unset serves the API only |
-| `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT` | no | `5` | Failed sign-ins per account within the window |
-| `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL` | no | `20` | Failed sign-ins across all accounts within the window |
-| `WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS` | no | `900` | Sliding window for both limits |
+| `WMAH_VAULT_ADMIN_COOKIE_SECURE` | no | `0` | `1` adds `Secure` to the session cookie. The public-port deployment must set it; it is off by default because WebKit (Safari) drops a `Secure` cookie over the tunnel's plain `http://localhost` (see *Reaching it*) |
+| `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT` | no | `5` | Failed sign-ins per account within the window — the only sign-in limit |
+| `WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS` | no | `900` | Sliding window for that limit |
 
 A required value that is missing or unusable stops the process with exit code 2 and a
-message naming the variable — never its value. With neither master-key opt-in set, write,
+message naming the variable — never its value. So does
+`WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL`, removed in kv#80: sign-in failures are limited
+per account only, and a deployment that still sets the old cap is refused at start rather
+than left believing it is protected by one. Unset it. With neither master-key opt-in set, write,
 activate and reveal answer `503 master_key_disabled`, and a set opt-in whose key cannot be
 loaded answers `503 master_key_unavailable`; metadata reads work either way. The key is read
 from its file for each of those requests and not kept between them.
 
 ### Reaching it
 
-Only through an SSH tunnel; there is no nginx route and no public bind.
+The app binds `127.0.0.1` only, and nothing changes that. There are two ways in, and both
+arrive on loopback (kv#80):
 
-```bash
-ssh -L 18443:127.0.0.1:<WMAH_VAULT_ADMIN_PORT> <dev-server>
-# http://localhost:18443/vault-admin/  (API under /vault-admin/api/, sign-in under /vault-admin/auth/)
-```
+- **The public port**, `https://private-cloud.kro.kr:28007/vault-admin/`. The wmah-infra
+  ingress nginx terminates TLS there and proxies to `127.0.0.1:<WMAH_VAULT_ADMIN_PORT>`,
+  rewriting `Host` to that loopback address — the shape it already uses for ops-console. The
+  server block, certificate and firewall are wmah-infra's. This deployment must set
+  `WMAH_VAULT_ADMIN_COOKIE_SECURE=1`.
+- **The SSH tunnel**, which still works as a fallback:
+
+  ```bash
+  ssh -L 18443:127.0.0.1:<WMAH_VAULT_ADMIN_PORT> <dev-server>
+  # http://localhost:18443/vault-admin/  (API under /vault-admin/api/, sign-in under /vault-admin/auth/)
+  ```
+
+  The tunnel reaches the same process, so with `Secure` on, the cookie is `Secure` there too.
+  Over plain `http://localhost` and `http://127.0.0.1`, Playwright 1.63 measured Chromium 153
+  and Firefox 155 keeping that cookie, and WebKit 26.6 dropping it: the sign-in succeeds and
+  the next request is unauthenticated. Use Chrome or Firefox for the tunnel. The E2E lane
+  pins the Chromium half.
+
+The app has a port of its own rather than a path under `:28001`, because an origin is scheme,
+host *and port*. Under `:28001` the app would share an origin with ops-console (`/`) and
+Grafana (`/grafana/`), and a script running in either — an XSS there — could call
+`GET /vault-admin/auth/session`, read the `csrf` from its body, and go on to reveal and
+write. The cookie's `Path` does not prevent that: path scoping is not a security boundary
+(RFC 6265 §4.1.2.4). There is no IP allow-list; sign-in (scrypt), the per-account failure
+limit and CSRF are the defences.
+
+No forwarded header is trusted (`proxy_headers=False`): the app logs every request as coming
+from `127.0.0.1`. The front host in front of the public port SNATs every client to one address
+(`10.0.0.1`, kv#80), so nginx sees that one address for everyone as well. Redirects (such as
+`/vault-admin` → `/vault-admin/`) are sent as a path rather than a URL built from the `Host`
+nginx rewrote, so they land on whichever address the browser used.
 
 A request whose `Host` does not name loopback (`localhost`, `127.0.0.1`, `[::1]`) is refused
 — the DNS-rebinding defence. Only the hostname is compared: the browser's `Host` carries the
-tunnel's local port, which the operator picks, so the port is not checked.
+tunnel's local port, which the operator picks, so the port is not checked. Behind nginx the
+`Host` is the rewritten loopback address, so the same rule admits it.
 
 Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the session cookie
 (sign-in excepted), and every state-changing one the CSRF token from
@@ -493,18 +528,47 @@ Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the sessi
   ([cryptography.io, limitations](https://cryptography.io/en/latest/limitations/)).
 - **The cookie is not port-isolated** (RFC 6265 §8.5). `HttpOnly`, `SameSite=Strict` and
   `Path=/vault-admin` keep it from scripts, cross-site requests and other paths, but another
-  app on the operator's `localhost` that serves `/vault-admin/` would receive it. `Secure` and
-  the `__Host-` prefix are not used: browsers refuse them on `http://localhost`, and the tunnel
-  provides transport confidentiality.
+  app on the operator's `localhost` that serves `/vault-admin/` would receive it — and so,
+  without `Secure`, would a plain-`http` request to the public host name on any port. That is
+  why the public-port deployment sets `WMAH_VAULT_ADMIN_COOKIE_SECURE=1`. `Secure` stays off by
+  default for the tunnel's sake (WebKit drops it on `http://localhost`, see *Reaching it*), and
+  the `__Host-` prefix is not used (it requires `Secure`, and Chrome refuses it on
+  `http://localhost` — httpwg/http-extensions#2605).
 - **Read-only PostgreSQL is bug prevention, not attack defence.** Every transaction is
   `BEGIN READ ONLY`, but the shared `wm_user` owns `vault_audit`: a compromised app could open
   a read-write transaction and delete audit rows.
-- **The global sign-in limit can lock everyone out** for one window. A sign-in is accepted
-  only as `Content-Type: application/json` and anything else is refused (415) before it is
-  counted, because `text/plain` is a CORS simple request that any page open in an operator's
-  browser could send to the tunnelled port without a preflight. Counting sign-ins therefore
-  still needs a client that can send JSON there: a shell on the host, the tunnel, or a page the
-  app would have to answer a CORS preflight for (it never does).
+- **Anyone who knows an operator's name can lock that account** for one window (kv#80).
+  Sign-in failures are counted per account only. A count across accounts, or per client
+  address, would be one bucket here — every request arrives from `127.0.0.1`, and the front
+  host SNATs every client to one address — that anyone on the internet could fill to lock out
+  every operator at once. A name that is no operator's is counted and answered exactly like
+  one (same status, body, lock and `Retry-After`, and a scrypt check against a dummy
+  credential with the roster's parameters), and a successful sign-in clears nothing — an
+  unknown name never succeeds, so a count the operator's sign-in reset would reveal the name
+  (kv#80 1R). The lock therefore does not reveal which names exist. The operator's own
+  failures count toward that account's limit too: a burst of typos can lock yourself out for
+  the window. Choose operator names that are
+  hard to guess. Recovery is out of band: `systemctl --user restart wmah-vault-admin.service`
+  over SSH clears the counters, which live in process memory — the attacker's along with the
+  operator's. The tunnel is no way around a lock; it reaches the same process. A sign-in is
+  accepted only as `Content-Type: application/json` and anything else is refused (415) before
+  it is counted, because `text/plain` is a CORS simple request that any page open in an
+  operator's browser could send without a preflight.
+- **The sign-in page of a process that holds the master key is on the internet** (kv#80).
+  The public port puts the login of the process that reads the master key within anyone's
+  reach, with no IP allow-list in front: sign-in (scrypt), the per-account failure limit and
+  CSRF are the defences.
+- **Anyone can keep sign-in busy while they keep trying** (kv#80 1R). At most 4
+  password checks run at once (`MAX_INFLIGHT_VERIFY`); a sign-in beyond that answers
+  `503 busy` with `Retry-After: 1`. Anonymous attempts under any name can keep those slots
+  full — the 1R review measured an operator getting through 5 times in 48 against 8 such
+  connections on loopback — and nothing in front limits their rate (behind the SNAT a
+  per-address limit would be one bucket again). Nothing is locked, and it ends when the
+  attempts stop; a rate limit at the ingress nginx is a wmah-infra follow-up.
+- **No log on this host names the client** (kv#80). With no forwarded header trusted, the
+  app logs every request — failed sign-ins included — as coming from `127.0.0.1`, and behind
+  the front host's SNAT nginx's access log carries one address for everyone. Failed sign-ins
+  can be counted and timed, not attributed.
 - **Signing out does not revoke a session.** Sessions are signed tokens, not server state: sign
   out clears the browser's cookie, but a copied token stays valid until it expires
   (`WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS`). To end sessions early, remove the operator from
@@ -534,7 +598,8 @@ origin. Build it and point `WMAH_VAULT_ADMIN_UI_DIST` at the output:
 ```bash
 cd admin-ui && npm ci && npm run build          # -> admin-ui/dist, built for /vault-admin/
 WMAH_VAULT_ADMIN_UI_DIST=/path/to/admin-ui/dist python -m wm_runtime_vault.admin
-# http://localhost:18443/vault-admin/  (through the tunnel, as above)
+# https://private-cloud.kro.kr:28007/vault-admin/, or http://localhost:18443/vault-admin/
+# through the tunnel (see *Reaching it*)
 ```
 
 For UI work, `WMAH_VAULT_ADMIN_DEV_BACKEND=http://127.0.0.1:<WMAH_VAULT_ADMIN_PORT> npm run dev`
@@ -555,8 +620,10 @@ WMAH_REQUIRE_E2E=1 npm run e2e
 ```
 
 The E2E lane builds the UI and runs it against the real app (`uv run --extra admin`, once
-with the dev-key opt-in and a throwaway key, once keyless) over a disposable docker Redis and
-a `postgres:17` migrated by flyway from the same migration directory as the PostgreSQL tests
-above, and judges each action by the Redis audit stream. Without
+with the dev-key opt-in and a throwaway key, once keyless with the session cookie's `Secure`
+on, as on the public port) over a disposable docker Redis and a `postgres:17` migrated by
+flyway from the same migration directory as the PostgreSQL tests above, and judges each
+action by the Redis audit stream. The browser reaches both over plain `http` on loopback —
+the tunnel's shape. Without
 `WMAH_REQUIRE_E2E=1`, a missing docker, browser, uv or migration directory reports the lane
 as SKIPPED and exits 0; with it, the run fails.

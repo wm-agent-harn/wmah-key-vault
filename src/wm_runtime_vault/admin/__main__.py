@@ -26,8 +26,12 @@ def main() -> int:
         create_app(config),
         host=BIND_HOST,
         port=config.port,
-        # Nothing sits in front of the app but the SSH tunnel, so no forwarded header is
-        # trusted; uvicorn's own logging config is skipped so its loggers reach ours.
+        # No forwarded header is trusted, whether the request came through the ingress
+        # nginx or the SSH tunnel: every client is logged as 127.0.0.1. (Behind the public
+        # port's SNAT, nginx itself sees one address for everyone, so there is no client
+        # address to forward.) Redirects need no forwarded scheme or host either — they
+        # are sent as paths (app.py _RelativeLocation). uvicorn's own logging config is
+        # skipped so its loggers reach ours.
         proxy_headers=False,
         server_header=False,
         log_config=None,

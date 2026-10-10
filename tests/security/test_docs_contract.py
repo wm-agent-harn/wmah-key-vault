@@ -198,7 +198,9 @@ def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
     # Every admin env name the runbook mentions exists; a renamed variable leaves a stale one.
     assert quoted, "the runbook names no admin env variable"
     assert quoted <= env_names, sorted(quoted - env_names)
-    for procedure_env in ("OPERATORS_ENV", "SESSION_KEY_ENV", "SESSION_TTL_ENV", "PORT_ENV"):
+    for procedure_env in (
+        "OPERATORS_ENV", "SESSION_KEY_ENV", "SESSION_TTL_ENV", "PORT_ENV", "COOKIE_SECURE_ENV"
+    ):
         assert f"`{value(procedure_env)}`" in runbook
 
     for row in (
@@ -208,14 +210,17 @@ def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
         f"| 운영자 비밀번호 최소 길이 | {value('MIN_OPERATOR_PASSWORD_LENGTH')}자 |",
         f"| 계정별 로그인 실패 한도 (`{value('LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV')}`) | "
         f"{value('DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT')}회 |",
-        f"| 전체 로그인 실패 한도 (`{value('LOGIN_MAX_FAILURES_GLOBAL_ENV')}`) | "
-        f"{value('DEFAULT_LOGIN_MAX_FAILURES_GLOBAL')}회 |",
-        f"| 두 한도의 창 (`{value('LOGIN_WINDOW_SECONDS_ENV')}`) | "
+        f"| 실패 한도의 창 (`{value('LOGIN_WINDOW_SECONDS_ENV')}`) | "
         f"{value('DEFAULT_LOGIN_WINDOW_SECONDS')}초 |",
+        # Removed in kv#80; the row says so and names the variable start-up still refuses.
+        f"| 전체 로그인 실패 한도 | 없음 — kv#80 에서 없앴다. "
+        f"`{value('RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV')}` 이 남아 있으면 기동을 거부한다(rc 2) |",
         f"| 평문 보기 사유 최대 길이 | {REVEAL_REASON_MAX_LENGTH}자 |",
         f"| 시크릿 값 최대 크기 | {value('SECRET_VALUE_MAX_BYTES')}바이트 |",
         f"| 감사 검색 한 페이지 최대 | {value('AUDIT_PAGE_MAX_LIMIT')}행 |",
         f"| 개요 「(24h)」 창 | {value('OVERVIEW_WINDOW_HOURS')}시간 |",
+        f"| 세션 쿠키 `Secure` 기본값 (`{value('COOKIE_SECURE_ENV')}`) | "
+        f"{'켜짐 (`1`)' if value('DEFAULT_COOKIE_SECURE') else '꺼짐 (`0`)'} ",
     ):
         assert row in runbook, row
 
@@ -364,6 +369,11 @@ def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_ri
         "자기 시크릿 UI 쓰기 허용": "i40",
         "쿠키 포트 비격리": "N4",
         "Redis 계정에 `ROLE` 필요": "kv#70",
+        # The public-port decision (kv#80) and the three risks it adds.
+        "운영자 ID 를 아는 누구나 그 계정을 잠글 수 있다": "kv#80",
+        "로그인 화면이 인터넷에 열린다": "kv#80",
+        "클라이언트 주소는 이 호스트의 어느 로그에도 없다": "kv#80",
+        "누구나 로그인을 바쁘게 만들 수 있다": "kv#80",
     }
     for risk, source in risks.items():
         row = next((line for line in rows if risk in line), None)
@@ -372,3 +382,140 @@ def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_ri
     for row in rows:
         decision = row.rsplit("|", 2)[-2]
         assert re.search(r"\bi\d+\b|kv#\d+", decision), row
+
+
+def _uvicorn_run_keywords() -> dict[str, object]:
+    """The literal keyword arguments __main__.py passes to uvicorn.run."""
+    for node in ast.walk(_tree(ADMIN_SRC / "__main__.py")):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "uvicorn"
+        ):
+            return {
+                keyword.arg: keyword.value.value
+                for keyword in node.keywords
+                if keyword.arg and isinstance(keyword.value, ast.Constant)
+            }
+    raise AssertionError("uvicorn.run not found in admin/__main__.py")
+
+
+def test_vault_admin_docs_state_the_public_port_exposure_model() -> None:
+    """kv#80: the app moved behind a dedicated public TLS port. Both documents must say how
+    it is reached, why it has a port of its own, what the cookie setting is, and the risks
+    that decision accepted — and each claim about the code must hold in the code."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    config = _config_assignments()
+
+    def value(name: str) -> object:
+        return _config_value(name, config)
+
+    public_url = "https://private-cloud.kro.kr:28007/vault-admin/"
+    cookie_env = value("COOKIE_SECURE_ENV")
+    default = "1" if value("DEFAULT_COOKIE_SECURE") else "0"
+    for doc in (readme, runbook):
+        assert public_url in doc
+        # The public-port deployment's one setting, stated as the command it is.
+        assert f"`{cookie_env}=1`" in doc
+        # Why not a path under :28001: the same origin would hand an XSS there the CSRF
+        # token from the session route.
+        assert ":28001" in doc and "`csrf`" in doc and "RFC 6265 §4.1.2.4" in doc
+        assert f"`GET {value('SESSION_PATH')}`" in doc
+        # The tunnel stays a documented, working fallback.
+        assert "ssh -L 18443:127.0.0.1:" in doc
+        assert "proxy_headers=False" in doc
+    assert f"| `{cookie_env}` | no | `{default}` |" in readme
+
+    # "Every request is logged as 127.0.0.1" holds only while no forwarded header is trusted.
+    assert _uvicorn_run_keywords()["proxy_headers"] is False
+    # The runbook names the middleware that keeps redirects relative; it must exist.
+    assert "`_RelativeLocation`" in runbook
+    middleware = {
+        node.args[0].id
+        for node in ast.walk(_function(ADMIN_SRC / "app.py", "create_app"))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "Middleware"
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+    }
+    assert "_RelativeLocation" in middleware
+
+    # README "Risks accepted, not solved" carries the three risks the decision added.
+    for risk in (
+        "**Anyone who knows an operator's name can lock that account**",
+        "**The sign-in page of a process that holds the master key is on the internet**",
+        "**No log on this host names the client**",
+    ):
+        assert risk in readme, risk
+
+
+def test_vault_admin_docs_state_the_per_account_sign_in_limit_and_its_recovery() -> None:
+    """kv#80 made the sign-in limit per account only. The README's env table must list
+    exactly the admin variables config.py still configures — the removed global cap is not
+    one — and both documents must give the accepted risk its two mitigations."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    config = _config_assignments()
+
+    def value(name: str) -> object:
+        return _config_value(name, config)
+
+    retired = value("RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV")
+    configured = {value(name) for name in config if name.endswith("_ENV")} - {retired}
+    table = set(re.findall(r"^\| `(WMAH_VAULT_ADMIN_[A-Z_]+)` \|", readme, flags=re.MULTILINE))
+    assert table == configured, (sorted(table - configured), sorted(configured - table))
+    # The retired name is still documented — as removed, and refused at start.
+    assert f"`{retired}`, removed in kv#80" in readme
+    # start-up does refuse it: load_config calls the refusal with exactly that name.
+    refused = [
+        node.args[0].id
+        for node in ast.walk(_function(ADMIN_SRC / "config.py", "load_config"))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_refuse_retired"
+    ]
+    assert refused == ["RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV"]
+
+    # The mitigations: names that are hard to guess, and a restart over SSH to unlock.
+    restart = "systemctl --user restart wmah-vault-admin.service"
+    assert restart in readme and restart in runbook
+    assert "hard to guess" in readme
+    assert "**운영자 이름은 추측하기 어렵게 짓는다**" in runbook
+    # The no-oracle claim, in both — and its 1R half: a success clears nothing, so the
+    # operator's own typos stay in the count (the one residue, stated in both).
+    assert "counted and answered exactly like" in readme
+    assert "a successful sign-in clears nothing" in readme
+    assert "a burst of typos can lock yourself out" in readme
+    assert "없는 ID 도 있는 ID 와 똑같이 세고" in runbook
+    assert "카운트는 지워지지 않는다" in runbook and "오타를 연달아 내면" in runbook
+    for doc in (readme, runbook):
+        assert "SNAT" in doc
+    # The dummy the runbook names is the one verify_password uses; the roster rule it states
+    # is parse_operators' (exercised in tests/unit/test_admin_auth.py).
+    assert "`dummy_operator`" in runbook
+    verify_calls = {
+        node.func.id for node in ast.walk(_function(ADMIN_SRC / "auth.py", "verify_password"))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert "dummy_operator" in verify_calls
+    assert "a roster that mixes them refuses to start" in readme
+    assert "섞이면\n  앱이 기동을 거부한다" in runbook
+
+
+def test_vault_admin_docs_state_the_busy_verify_gate_with_the_codes_numbers() -> None:
+    """kv#80 1R info 2: anonymous attempts can fill the verify slots. The documents quote
+    the slot count and the busy answer; both come from config.py."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    config = _config_assignments()
+    slots = _config_value("MAX_INFLIGHT_VERIFY", config)
+    retry = _config_value("VERIFY_BUSY_RETRY_AFTER_SECONDS", config)
+    assert "**Anyone can keep sign-in busy while they keep trying**" in readme
+    assert f"At most {slots}\n  password checks run at once (`MAX_INFLIGHT_VERIFY`)" in readme
+    assert f"`503 busy` with `Retry-After: {retry}`" in readme
+    assert f"한 번에 {slots}개까지다(`admin/config.py` `MAX_INFLIGHT_VERIFY`)" in runbook
+    assert f"`503 busy` 와 `retry-after: {retry}`" in runbook
