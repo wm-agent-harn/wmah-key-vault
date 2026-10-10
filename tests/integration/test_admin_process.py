@@ -168,6 +168,8 @@ def test_behind_the_ingress_proxy_no_forwarded_header_is_trusted(tmp_path: Path)
         # CANARY is valid base64url (15 bytes): a truncated hash, then a short salt.
         ({OPERATORS_ENV: f"alice:scrypt$16384$8$1${FULL_SALT}${CANARY}"}, OPERATORS_ENV),
         ({OPERATORS_ENV: f"alice:scrypt$16384$8$1${CANARY}${FULL_HASH}"}, OPERATORS_ENV),
+        # Below the issued scrypt parameters: the roster that let #87's probe guess 11x faster.
+        ({OPERATORS_ENV: f"{CANARY}:scrypt$16$8$1${FULL_SALT}${FULL_HASH}"}, OPERATORS_ENV),
         # Comma-joined candidates. Without a db the app used to start and answer every
         # Redis-backed request with a 500; with one it used to run on DB 0.
         ({REDIS_URL_ENV: f"redis://u:{CANARY}@127.0.0.1:1/0,redis://u:{CANARY}@127.0.0.1:2/0"}, REDIS_URL_ENV),

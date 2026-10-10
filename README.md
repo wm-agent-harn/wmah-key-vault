@@ -437,7 +437,10 @@ Operator entries use the ops-console credential format (`user:scrypt$N$r$p$salt$
 are issued the same way — the password on stdin, at least 12 characters. Every entry must
 carry the same scrypt parameters (N, r, p and hash length), as everything this helper issues
 does; a roster that mixes them refuses to start (kv#80). An unknown name is checked against
-a dummy with those parameters, and an entry with others would answer in a different time:
+a dummy with those parameters, and an entry with others would answer in a different time.
+No entry may be weaker than the issued parameters (N=16384, r=8, p=1, kv#85) either:
+with no sign-in limit, the scrypt cost is what bounds guessing, so a weaker roster also
+refuses to start:
 
 ```bash
 python -m wm_runtime_vault.admin.credential alice      # prints one entry
@@ -541,8 +544,9 @@ Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the sessi
   the front host SNATs every client to one address, so any limit — per account, across
   accounts or per address — is one that anyone on the internet could fill to lock operators
   out; the lock was removed rather than kept as that. What bounds guessing is the scrypt
-  cost: at the issued parameters, with 4 checks at once (`MAX_INFLIGHT_VERIFY`), about 80 a
-  second on a quiet 4-CPU host (60 measured over HTTP at load 6, kv#86). The password's own
+  cost, and a roster weaker than the issued parameters refuses to start (kv#85), so with
+  4 checks at once (`MAX_INFLIGHT_VERIFY`) it is at most about 80 a second on a quiet
+  4-CPU host (60 measured over HTTP at load 6, kv#86). The password's own
   strength — random and long — is the defence; issue it that way. A name that is no
   operator's is answered exactly like one (same status and body, and a scrypt check against
   a dummy with the roster's parameters), so guessing does not reveal which names exist. A

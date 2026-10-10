@@ -493,11 +493,21 @@ def test_vault_admin_docs_state_that_sign_ins_are_not_limited() -> None:
 
     # The accepted risk and the one defence left, in both.
     assert "no limit on failed sign-ins (kv#86)" in readme
-    # The ~80/s figure holds only at the issued scrypt parameters: nothing yet refuses a
-    # weaker roster (kv#85), so the qualifier is what keeps the sentence true.
-    assert "What bounds guessing is the scrypt\n  cost: at the issued parameters, with" in readme
-    assert "발급\n  매개변수와 동시 검증 4(`MAX_INFLIGHT_VERIFY`)에서" in runbook
-    assert "(발급 매개변수·동시 4, 조용한 4-CPU 호스트 기준 초당 약 80회)" in runbook
+    # The ~80/s figure holds at the issued scrypt parameters, and since kv#85 the app
+    # refuses a roster weaker than those — so the documents state the floor, with the
+    # issued values taken from auth.py, and parse_operators does compare against them.
+    issued = f"N={admin_auth.SCRYPT_N}, r={admin_auth.SCRYPT_R}, p={admin_auth.SCRYPT_P}"
+    assert "a roster weaker than the issued parameters refuses to start (kv#85)" in " ".join(
+        readme.split()
+    )
+    assert f"No entry may be weaker than the issued parameters ({issued}, kv#85)" in readme
+    assert f"앱은 발급값({issued})보다 약한 매개변수의 목록으로는 기동을 거부한다(kv#85)" in runbook
+    assert "(발급값보다 약한 목록은 기동 거부 — kv#85. 동시 4, 조용한 4-CPU 호스트 기준 초당 약 80회가 상한)" in runbook
+    floor_names = {
+        node.id for node in ast.walk(_function(ADMIN_SRC / "auth.py", "parse_operators"))
+        if isinstance(node, ast.Name)
+    }
+    assert {"SCRYPT_N", "SCRYPT_R", "SCRYPT_P"} <= floor_names
     # Passwords set under the old 5-per-15-minutes cap face millions of guesses a day
     # from this version: the upgrade step that re-issues them (PR #87 1R condition 1).
     assert (

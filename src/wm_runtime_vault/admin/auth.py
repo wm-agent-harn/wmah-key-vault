@@ -122,7 +122,9 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
     Every entry must carry the same scrypt parameters (N, r, p and hash length). An unknown
     name is verified against a dummy with those parameters (dummy_operator), so an entry
     with others would answer in a different time and the time would tell names apart
-    (kv#80).
+    (kv#80). None may be weaker than the issued N, r and p: failed sign-ins are not limited
+    (kv#86), so the scrypt cost is what bounds how fast a password can be guessed, and a
+    weaker roster would raise that bound for every name, unknown ones included (kv#85).
     """
     entries = [entry.strip() for entry in _ENTRY_SEPARATOR_RE.split(raw)]
     operators: list[Operator] = []
@@ -157,7 +159,15 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
             raise OperatorFormatError(
                 f"operator entry #{position} has a salt shorter than {MIN_SALT_LEN} bytes"
             )
-        parameters = (int(match.group(1)), int(match.group(2)), int(match.group(3)), len(digest))
+        n, r, p = (int(match.group(index)) for index in (1, 2, 3))
+        if n < SCRYPT_N or r < SCRYPT_R or p < SCRYPT_P:
+            raise OperatorFormatError(
+                f"operator entry #{position} uses scrypt parameters below the issued "
+                f"N={SCRYPT_N}, r={SCRYPT_R}, p={SCRYPT_P} — with no sign-in limit, the scrypt "
+                "cost is what bounds guessing; re-issue it with "
+                "python -m wm_runtime_vault.admin.credential"
+            )
+        parameters = (n, r, p, len(digest))
         if operators and parameters != _parameters(operators[0]):
             raise OperatorFormatError(
                 f"operator entry #{position} uses scrypt parameters (N, r, p or hash length) "
@@ -166,14 +176,7 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
                 "python -m wm_runtime_vault.admin.credential"
             )
         operators.append(
-            Operator(
-                user=user,
-                n=int(match.group(1)),
-                r=int(match.group(2)),
-                p=int(match.group(3)),
-                salt=salt,
-                hash=digest,
-            )
+            Operator(user=user, n=n, r=r, p=p, salt=salt, hash=digest)
         )
     return tuple(operators)
 

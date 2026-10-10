@@ -101,7 +101,7 @@ def _issued_line(user: str, password: str, *, n: int, r: int = 8, p: int = 1, dk
     return f"{user}:scrypt${n}${r}${p}${auth.b64url_encode(salt)}${auth.b64url_encode(digest)}"
 
 
-@pytest.mark.parametrize(("n", "r", "p", "dklen"), [(8192, 8, 1, 32), (32768, 8, 1, 32), (16384, 4, 2, 48)])
+@pytest.mark.parametrize(("n", "r", "p", "dklen"), [(32768, 8, 1, 32), (16384, 16, 1, 32), (16384, 8, 2, 48)])
 def test_an_unknown_name_is_checked_against_a_dummy_with_the_rosters_parameters(
     n: int, r: int, p: int, dklen: int
 ) -> None:
@@ -137,9 +137,10 @@ def test_an_unknown_name_costs_the_rosters_scrypt_run_not_the_issued_one() -> No
 
 def test_a_roster_with_mixed_scrypt_parameters_is_refused_by_position() -> None:
     first = _issued_line("alice", "mixed test password", n=16384)
+    # Each above the floor (kv#85), so it is the mixing that is refused.
     for second in (
-        _issued_line("bob", "mixed test password", n=8192),
-        _issued_line("bob", "mixed test password", n=16384, r=4),
+        _issued_line("bob", "mixed test password", n=32768),
+        _issued_line("bob", "mixed test password", n=16384, r=16),
         _issued_line("bob", "mixed test password", n=16384, p=2),
         _issued_line("bob", "mixed test password", n=16384, dklen=48),
     ):
@@ -151,6 +152,40 @@ def test_a_roster_with_mixed_scrypt_parameters_is_refused_by_position() -> None:
     # Control: the same parameters with another salt and hash are one roster.
     same = _issued_line("bob", "another test password", n=16384)
     assert [op.user for op in auth.parse_operators(f"{first};{same}")] == ["alice", "bob"]
+
+
+# The deployed roster's parameter string: one entry, read on 2026-10-11 (kv#85). The floor
+# has to accept it as it is.
+LIVE_ROSTER_PARAMETERS = "scrypt$16384$8$1"
+_FAKE_SALT = auth.b64url_encode(bytes(range(16)))
+_FAKE_HASH = auth.b64url_encode(bytes(range(32)))
+
+
+def test_the_issued_parameters_are_the_floor_and_the_live_roster_passes_it() -> None:
+    assert f"scrypt${auth.SCRYPT_N}${auth.SCRYPT_R}${auth.SCRYPT_P}" == LIVE_ROSTER_PARAMETERS
+    issued = auth.format_operator("etl_manager", "floor test password")
+    assert issued.split(":", 1)[1].startswith(f"{LIVE_ROSTER_PARAMETERS}$")
+    assert [op.user for op in auth.parse_operators(issued)] == ["etl_manager"]
+    # Stronger in any one parameter is allowed (the mixed-roster rule still applies).
+    for n, r, p in ((32768, 8, 1), (16384, 16, 1), (16384, 8, 2)):
+        line = f"alice:scrypt${n}${r}${p}${_FAKE_SALT}${_FAKE_HASH}"
+        assert [op.user for op in auth.parse_operators(line)] == ["alice"], (n, r, p)
+
+
+@pytest.mark.parametrize(("n", "r", "p"), [(8192, 8, 1), (16, 8, 1), (16384, 4, 1), (16384, 8, 0)])
+def test_an_entry_weaker_than_the_issued_parameters_is_refused_by_position(
+    n: int, r: int, p: int
+) -> None:
+    # kv#85: with no sign-in limit (kv#86) the scrypt cost bounds guessing, for unknown
+    # names too (their dummy takes the roster's parameters), so no entry may be cheaper.
+    weak = f"bob:scrypt${n}${r}${p}${_FAKE_SALT}${_FAKE_HASH}"
+    for roster, position in ((weak, 1), (f"{auth.format_operator('alice', 'floor test password')};{weak}", 2)):
+        with pytest.raises(auth.OperatorFormatError) as excinfo:
+            auth.parse_operators(roster)
+        message = str(excinfo.value)
+        assert message.startswith(f"operator entry #{position} uses scrypt parameters below"), message
+        assert f"${n}${r}${p}$" not in message and _FAKE_SALT not in message
+        assert _FAKE_HASH not in message
 
 
 def test_an_unusable_operator_entry_stops_parsing_and_is_never_quoted() -> None:
