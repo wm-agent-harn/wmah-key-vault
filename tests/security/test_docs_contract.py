@@ -292,7 +292,9 @@ def test_vault_admin_runbook_commands_match_the_code() -> None:
     assert "| systemd user unit | `wmah-vault-admin.service` |" in runbook
     assert "| manifest | `manifests/vault-admin.manifest.yaml` (wmah-infra) |" in runbook
     assert "systemctl --user restart wmah-vault-admin.service" in runbook
-    assert "journalctl --user -u wmah-vault-admin.service" in runbook
+    # Filtered by the unit field: the dev host has no user journal file, so a --user read
+    # returns nothing, without an error (kv#83).
+    assert "journalctl _SYSTEMD_USER_UNIT=wmah-vault-admin.service -n 50 --no-pager" in runbook
     # The port (18443) and the `prod/...` secret paths are not pinned: nothing in this repo
     # defines them — they are wmah-infra#342's manifest, so a pin here would only pin the
     # doc to itself.

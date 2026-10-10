@@ -48,7 +48,8 @@ dev-key, wmah-data `vault_audit_sink` 실행)에서 이 문서의 명령을 돌�
 
 ```bash
 systemctl --user restart wmah-vault-admin.service
-journalctl --user -u wmah-vault-admin.service -n 50 --no-pager
+journalctl _SYSTEMD_USER_UNIT=wmah-vault-admin.service -n 50 --no-pager
+# dev 서버에는 user 저널 파일이 없어 `--user` 로 읽으면 오류 없이 0줄이다. 단위 필드로 거른다(kv#83)
 # 기동 거부면 "wmah-vault-admin: refusing to start: <변수 이름>: <이유>" 한 줄과 exit 2
 ```
 
