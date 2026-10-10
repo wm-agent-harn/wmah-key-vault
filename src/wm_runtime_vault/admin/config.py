@@ -76,8 +76,11 @@ DEV_KEY_ENV = "WMAH_VAULT_ADMIN_DEV_KEY"
 UI_DIST_ENV = "WMAH_VAULT_ADMIN_UI_DIST"
 COOKIE_SECURE_ENV = "WMAH_VAULT_ADMIN_COOKIE_SECURE"
 LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT"
-LOGIN_MAX_FAILURES_GLOBAL_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL"
 LOGIN_WINDOW_SECONDS_ENV = "WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS"
+# Removed in kv#80 — sign-in failures are limited per account only (auth.LoginLimiter). It
+# is still read so that a deployment that sets it is refused at start, not left believing
+# a global cap protects it.
+RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL"
 # Redis candidates reuse the CLIs' contract: REDIS_URL_ENV (WM_RUNTIME_VAULT_REDIS_URL),
 # whitespace-separated.
 
@@ -87,7 +90,6 @@ LOGIN_WINDOW_SECONDS_ENV = "WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS"
 DEFAULT_SESSION_TTL_SECONDS = 60 * 60
 MIN_SESSION_KEY_LENGTH = 32
 DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT = 5
-DEFAULT_LOGIN_MAX_FAILURES_GLOBAL = 20
 DEFAULT_LOGIN_WINDOW_SECONDS = 15 * 60
 # Matches the default libuv/OpenSSL worker budget ops-console sized its cap on.
 MAX_INFLIGHT_VERIFY = 4
@@ -139,7 +141,6 @@ class AdminConfig:
     ui_dist: Path | None
     cookie_secure: bool
     login_max_failures_per_account: int
-    login_max_failures_global: int
     login_window_seconds: int
 
     @property
@@ -153,6 +154,7 @@ class AdminConfig:
 
 
 def load_config() -> AdminConfig:
+    _refuse_retired(RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV)
     return AdminConfig(
         port=_port(),
         key_prefix=_key_prefix(),
@@ -168,9 +170,6 @@ def load_config() -> AdminConfig:
         login_max_failures_per_account=_positive_int(
             LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT
         ),
-        login_max_failures_global=_positive_int(
-            LOGIN_MAX_FAILURES_GLOBAL_ENV, DEFAULT_LOGIN_MAX_FAILURES_GLOBAL
-        ),
         login_window_seconds=_positive_int(LOGIN_WINDOW_SECONDS_ENV, DEFAULT_LOGIN_WINDOW_SECONDS),
     )
 
@@ -181,6 +180,14 @@ def _optional(name: str) -> str | None:
     if raw is None or not raw.strip():
         return None
     return raw
+
+
+def _refuse_retired(name: str) -> None:
+    if _optional(name) is not None:
+        raise AdminConfigError(
+            f"{name} was removed (kv#80): sign-in failures are limited per account only; "
+            "unset it"
+        )
 
 
 def _required(name: str) -> str:

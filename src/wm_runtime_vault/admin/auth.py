@@ -275,64 +275,73 @@ class VerifyGate:
 
 
 class LoginLimiter:
-    """Failed-login throttle, per account AND across all accounts, in a sliding window.
+    """Failed-login throttle per account, in a sliding window — and per account only.
 
-    Per-IP limiting would be meaningless here: every request reaches the app through the
-    ingress nginx or the SSH tunnel and arrives from 127.0.0.1 — no forwarded header is
-    trusted. So the global limit is one anyone who can reach the sign-in can spend, and
-    with the public port that is anyone (an accepted risk, kv#80). While a limit is
-    reached, attempts are refused before any password is checked — a correct password
-    included — until the oldest counted failure leaves the window. A success clears that
-    account's failures only.
+    Nothing is counted across accounts or per client address (kv#80). Every request reaches
+    the app from 127.0.0.1 (the ingress nginx and the SSH tunnel both connect on loopback,
+    no forwarded header is trusted, and the public port's front host SNATs every client to
+    one address anyway), so either count would be one bucket that anyone on the internet
+    could fill to lock every operator out. What remains is accepted: anyone who knows an
+    operator's name can lock that one account for a window.
 
-    Memory is bounded by the global limit: a failure is only recorded when the attempt was
-    admitted, and admission stops once the global window is full.
+    A name that is no operator's is counted and answered exactly like one, so the limiter
+    does not say which names exist. While an account is at its limit, attempts for it are
+    refused before any password is checked — a correct password included — until its
+    oldest counted failure leaves the window. A success clears that account's failures.
+
+    Memory and time stay bounded without a global cap. A failure is recorded only after a
+    full scrypt check, at most MAX_INFLIGHT_VERIFY at once (about 80 a second on a 4-CPU
+    host), so a window holds at most that rate times its length. Accounts are keyed by a
+    SHA-256 of the name, which an unauthenticated body can make kilobytes long, and expiry
+    walks one time-ordered index instead of every account on each attempt. Measured for
+    kv#80 at 72,600 distinct 8 KB names: 18 MB, 3 µs per check.
     """
 
     def __init__(
         self,
         *,
         max_failures_per_account: int,
-        max_failures_global: int,
         window_seconds: int,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._per_account = max_failures_per_account
-        self._global = max_failures_global
         self._window = window_seconds
         self._clock = clock
-        self._failures: deque[float] = deque()
-        self._account_failures: dict[str, deque[float]] = {}
+        # Every counted failure in the order it happened, with its account: what expires them.
+        self._expiry: deque[tuple[float, bytes]] = deque()
+        self._account_failures: dict[bytes, list[float]] = {}
 
     def retry_after(self, user: str) -> int | None:
         """Seconds until an attempt for this account is admitted again, or None if now."""
         now = self._clock()
         self._prune(now)
-        waits: list[float] = []
-        if len(self._failures) >= self._global:
-            waits.append(self._failures[0] + self._window - now)
-        account = self._account_failures.get(user)
-        if account is not None and len(account) >= self._per_account:
-            waits.append(account[0] + self._window - now)
-        if not waits:
+        account = self._account_failures.get(_account_key(user))
+        if account is None or len(account) < self._per_account:
             return None
-        return max(1, math.ceil(max(waits)))
+        return max(1, math.ceil(account[0] + self._window - now))
 
     def record_failure(self, user: str) -> None:
         now = self._clock()
-        self._failures.append(now)
-        self._account_failures.setdefault(user, deque()).append(now)
+        key = _account_key(user)
+        self._expiry.append((now, key))
+        self._account_failures.setdefault(key, []).append(now)
 
     def record_success(self, user: str) -> None:
-        self._account_failures.pop(user, None)
+        self._account_failures.pop(_account_key(user), None)
 
     def _prune(self, now: float) -> None:
         cutoff = now - self._window
-        while self._failures and self._failures[0] <= cutoff:
-            self._failures.popleft()
-        for user in list(self._account_failures):
-            account = self._account_failures[user]
-            while account and account[0] <= cutoff:
-                account.popleft()
-            if not account:
-                del self._account_failures[user]
+        while self._expiry and self._expiry[0][0] <= cutoff:
+            _, key = self._expiry.popleft()
+            account = self._account_failures.get(key)
+            # Each entry has its own index item, so popping one expired entry per item
+            # removes them all; an item whose account a success cleared finds nothing.
+            if account and account[0] <= cutoff:
+                account.pop(0)
+                if not account:
+                    del self._account_failures[key]
+
+
+def _account_key(user: str) -> bytes:
+    # surrogatepass: a JSON body can carry a lone surrogate, which strict UTF-8 refuses.
+    return hashlib.sha256(user.encode("utf-8", "surrogatepass")).digest()

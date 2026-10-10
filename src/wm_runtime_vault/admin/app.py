@@ -395,7 +395,6 @@ def create_app(
     audit = AuditReader(config.database_url)
     limiter = auth.LoginLimiter(
         max_failures_per_account=config.login_max_failures_per_account,
-        max_failures_global=config.login_max_failures_global,
         window_seconds=config.login_window_seconds,
     )
     verify_gate = auth.VerifyGate(MAX_INFLIGHT_VERIFY)

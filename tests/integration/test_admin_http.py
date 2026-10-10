@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import secrets
+import statistics
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,8 +56,8 @@ from wm_runtime_vault.admin.config import (  # noqa: E402
     DATABASE_URL_ENV,
     DEFAULT_SESSION_TTL_SECONDS,
     DEV_KEY_ENV,
+    DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT,
     LOGIN_BODY_MAX_BYTES,
-    LOGIN_MAX_FAILURES_GLOBAL_ENV,
     LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
     LOGIN_PATH,
     LOGIN_WINDOW_SECONDS_ENV,
@@ -331,14 +332,15 @@ def test_a_request_naming_a_non_loopback_host_is_refused(
 # --- sign-in throttling ------------------------------------------------------------------------
 
 
-def test_failed_sign_ins_are_limited_per_account_and_across_accounts(
+# The global cap kv#80 removed, and its default: more failures than this, spread over other
+# names, must still leave an operator able to sign in.
+REMOVED_GLOBAL_LIMIT = 20
+
+
+def test_failed_sign_ins_are_limited_per_account_only(
     backend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    limits = {
-        LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "2",
-        LOGIN_MAX_FAILURES_GLOBAL_ENV: "3",
-        LOGIN_WINDOW_SECONDS_ENV: "600",
-    }
+    limits = {LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "2", LOGIN_WINDOW_SECONDS_ENV: "600"}
     with running_app(backend, monkeypatch, **limits) as client:
         assert client.login(OPERATOR, "wrong-1").status_code == 401
         assert client.login(OPERATOR, "wrong-2").status_code == 401
@@ -348,10 +350,49 @@ def test_failed_sign_ins_are_limited_per_account_and_across_accounts(
         assert locked.json()["error"] == "too_many_attempts"
         assert 1 <= int(locked.headers["retry-after"]) <= 600
         assert "set-cookie" not in locked.headers
-        # Another account still gets its turn — until the global count fills.
+        # Nothing is counted across accounts (kv#80): behind the public port's SNAT every
+        # client is one address, so such a count is one anyone could fill.
+        for n in range(REMOVED_GLOBAL_LIMIT // 2 + 2):
+            for attempt in ("wrong-a", "wrong-b"):
+                assert client.login(f"guess-{n}", attempt).status_code == 401
         assert client.login(OTHER_OPERATOR, "wrong-3").status_code == 401
-        assert client.login(OTHER_OPERATOR, OTHER_OPERATOR_PASSWORD).status_code == 429
-        assert client.login("mallory", "anything").status_code == 429
+        assert client.login(OTHER_OPERATOR, OTHER_OPERATOR_PASSWORD).status_code == 200
+        assert client.login(OPERATOR, OPERATOR_PASSWORD).status_code == 429  # still its own lock
+
+
+def test_an_unknown_name_is_counted_and_answered_exactly_like_an_operator(
+    backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No name oracle (kv#80): an attacker who can lock any account by name must not learn
+    from the answers, the lock or the time taken which names are operators."""
+    attempts = DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT + 1  # the default limit, then the lock
+    with running_app(backend, monkeypatch, **{LOGIN_WINDOW_SECONDS_ENV: "600"}) as client:
+        rounds: dict[str, list[tuple[httpx.Response, float]]] = {
+            OPERATOR: [], "no-such-operator": []
+        }
+        # Alternating, so a warm-up cost on the first requests lands on both names.
+        for attempt in range(attempts):
+            for user, answers in rounds.items():
+                started = time.perf_counter()
+                response = client.login(user, f"wrong-{attempt}")
+                answers.append((response, time.perf_counter() - started))
+    known, unknown = rounds[OPERATOR], rounds["no-such-operator"]
+    assert [r.status_code for r, _ in known] == [401] * (attempts - 1) + [429]
+    for (k, _), (u, _) in zip(known, unknown):
+        assert u.status_code == k.status_code
+        assert u.content == k.content
+        # Every header but the clock's own is the same, set-cookie (absent) included.
+        assert {n: v for n, v in u.headers.items() if n not in ("date", "retry-after")} == {
+            n: v for n, v in k.headers.items() if n not in ("date", "retry-after")
+        }
+        assert ("retry-after" in u.headers) == ("retry-after" in k.headers)
+    for response, _ in (known[-1], unknown[-1]):
+        assert 1 <= int(response.headers["retry-after"]) <= 600
+    # Each refused check ran scrypt, against a dummy credential for the unknown name. A
+    # short cut for unknown names would answer in a fraction of the time.
+    known_time = statistics.median(t for _, t in known[:-1])
+    unknown_time = statistics.median(t for _, t in unknown[:-1])
+    assert 0.5 < unknown_time / known_time < 2.0, (unknown_time, known_time)
 
 
 def test_a_sign_in_that_is_not_json_is_refused_before_it_counts(
@@ -359,11 +400,7 @@ def test_a_sign_in_that_is_not_json_is_refused_before_it_counts(
 ) -> None:
     # text/plain is a CORS simple request any page in the operator's browser could send;
     # if it were counted, that page could lock an account out (review 1R condition 2).
-    limits = {
-        LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "2",
-        LOGIN_MAX_FAILURES_GLOBAL_ENV: "3",
-        LOGIN_WINDOW_SECONDS_ENV: "600",
-    }
+    limits = {LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "2", LOGIN_WINDOW_SECONDS_ENV: "600"}
     wrong = json.dumps({"user": OPERATOR, "password": "wrong"}).encode()
     right = json.dumps({"user": OPERATOR, "password": OPERATOR_PASSWORD}).encode()
     with running_app(backend, monkeypatch, **limits) as client:
@@ -378,7 +415,7 @@ def test_a_sign_in_that_is_not_json_is_refused_before_it_counts(
             assert response.status_code == 415, content_type
             assert response.json()["error"] == "unsupported_media_type"
             assert "set-cookie" not in response.headers
-        # Five refusals against limits of 2 and 3: none was counted, so the right password
+        # Five refusals against a limit of 2: none was counted, so the right password
         # still signs in — media-type parameters and case are accepted.
         accepted = client.request(
             "POST", LOGIN_PATH, content=right,
@@ -394,7 +431,7 @@ def test_a_sign_in_that_is_not_json_is_refused_before_it_counts(
 def test_a_successful_sign_in_clears_that_accounts_failures(
     backend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    limits = {LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "2", LOGIN_MAX_FAILURES_GLOBAL_ENV: "10"}
+    limits = {LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "2"}
     with running_app(backend, monkeypatch, **limits) as client:
         assert client.login(OPERATOR, "wrong").status_code == 401
         assert client.login().status_code == 200
@@ -412,11 +449,7 @@ def test_concurrent_password_checks_are_capped(backend, monkeypatch: pytest.Monk
         maxmem=auth.scrypt_maxmem(n, r, p), dklen=32,
     )
     line = f"slow:scrypt${n}${r}${p}${auth.b64url_encode(salt)}${auth.b64url_encode(digest)}"
-    limits = {
-        OPERATORS_ENV: line,
-        LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "1000",
-        LOGIN_MAX_FAILURES_GLOBAL_ENV: "1000",
-    }
+    limits = {OPERATORS_ENV: line, LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV: "1000"}
     with running_app(backend, monkeypatch, **limits) as client:
 
         async def burst() -> list[httpx.Response]:

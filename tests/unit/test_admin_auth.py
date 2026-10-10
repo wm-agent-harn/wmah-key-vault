@@ -172,33 +172,30 @@ class _Clock:
         return self.now
 
 
-def test_the_login_limiter_counts_per_account_and_across_accounts_in_a_window() -> None:
+def test_the_login_limiter_counts_per_account_only_in_a_window() -> None:
     clock = _Clock()
-    limiter = auth.LoginLimiter(
-        max_failures_per_account=2, max_failures_global=3, window_seconds=60, clock=clock
-    )
+    limiter = auth.LoginLimiter(max_failures_per_account=2, window_seconds=60, clock=clock)
     assert limiter.retry_after("alice") is None
     limiter.record_failure("alice")
     clock.now += 10
     limiter.record_failure("alice")
     assert limiter.retry_after("alice") == 50  # until the first failure leaves the window
+    # No count across accounts (kv#80): a thousand other names at their limit lock no one
+    # else — with the old global cap of 20, bob would be refused here.
+    for n in range(1000):
+        limiter.record_failure(f"name-{n}")
+        limiter.record_failure(f"name-{n}")
     assert limiter.retry_after("bob") is None
-    limiter.record_failure("bob")
-    assert limiter.retry_after("bob") == 50  # global full
-    assert limiter.retry_after("carol") == 50
-    clock.now += 50  # the first failure leaves the window
-    assert limiter.retry_after("carol") is None
+    assert limiter.retry_after("name-7") == 60
+    clock.now += 50  # alice's first failure leaves the window
     assert limiter.retry_after("alice") is None  # one failure left in its window
-    limiter.record_success("bob")
     clock.now += 100
-    assert limiter.retry_after("alice") is None and limiter.retry_after("bob") is None
+    assert limiter.retry_after("alice") is None and limiter.retry_after("name-7") is None
 
 
 def test_a_success_clears_only_that_accounts_failures() -> None:
     clock = _Clock()
-    limiter = auth.LoginLimiter(
-        max_failures_per_account=2, max_failures_global=4, window_seconds=60, clock=clock
-    )
+    limiter = auth.LoginLimiter(max_failures_per_account=2, window_seconds=60, clock=clock)
     limiter.record_failure("alice")
     limiter.record_failure("bob")
     limiter.record_success("alice")
@@ -206,7 +203,36 @@ def test_a_success_clears_only_that_accounts_failures() -> None:
     assert limiter.retry_after("alice") is None  # one failure since the success
     limiter.record_failure("bob")
     assert limiter.retry_after("bob") is not None  # bob's two were not cleared
-    assert limiter.retry_after("carol") is not None  # the success did not shrink the global count
+
+
+def test_failures_recorded_after_a_success_expire_on_their_own_time() -> None:
+    # The expiry index still holds the cleared failures; they must neither expire the newer
+    # ones early nor keep them alive.
+    clock = _Clock()
+    limiter = auth.LoginLimiter(max_failures_per_account=2, window_seconds=60, clock=clock)
+    limiter.record_failure("alice")
+    limiter.record_failure("alice")
+    limiter.record_success("alice")
+    clock.now += 30
+    limiter.record_failure("alice")
+    clock.now += 10
+    limiter.record_failure("alice")
+    clock.now += 25  # the cleared pair is past the window; the new pair is not
+    assert limiter.retry_after("alice") == 25
+    clock.now += 25
+    assert limiter.retry_after("alice") is None  # the first of the new pair has left
+
+
+def test_any_name_is_counted_alike_whatever_its_length_or_text() -> None:
+    # Unknown names come from unauthenticated bodies; each still has an account of its own.
+    clock = _Clock()
+    limiter = auth.LoginLimiter(max_failures_per_account=1, window_seconds=60, clock=clock)
+    names = ["alice", "no-such-operator", "x" * 8000, "\ud800 lone surrogate", "alice "]
+    for name in names:
+        assert limiter.retry_after(name) is None, name
+        limiter.record_failure(name)
+        assert limiter.retry_after(name) == 60, name
+    assert limiter.retry_after("bob") is None
 
 
 def test_the_verify_gate_admits_up_to_its_limit() -> None:

@@ -455,12 +455,14 @@ python -m wm_runtime_vault.admin.credential alice      # prints one entry
 | `WMAH_VAULT_ADMIN_DEV_KEY` | no | unset | Opt-in with `1`: the dev key at `~/.wmah-key-vault/master.key` (dev only) |
 | `WMAH_VAULT_ADMIN_UI_DIST` | no | unset | Built UI directory, served at `/vault-admin/`; unset serves the API only |
 | `WMAH_VAULT_ADMIN_COOKIE_SECURE` | no | `0` | `1` adds `Secure` to the session cookie. The public-port deployment must set it; it is off by default because WebKit (Safari) drops a `Secure` cookie over the tunnel's plain `http://localhost` (see *Reaching it*) |
-| `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT` | no | `5` | Failed sign-ins per account within the window |
-| `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL` | no | `20` | Failed sign-ins across all accounts within the window |
-| `WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS` | no | `900` | Sliding window for both limits |
+| `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT` | no | `5` | Failed sign-ins per account within the window — the only sign-in limit |
+| `WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS` | no | `900` | Sliding window for that limit |
 
 A required value that is missing or unusable stops the process with exit code 2 and a
-message naming the variable — never its value. With neither master-key opt-in set, write,
+message naming the variable — never its value. So does
+`WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL`, removed in kv#80: sign-in failures are limited
+per account only, and a deployment that still sets the old cap is refused at start rather
+than left believing it is protected by one. Unset it. With neither master-key opt-in set, write,
 activate and reveal answer `503 master_key_disabled`, and a set opt-in whose key cannot be
 loaded answers `503 master_key_unavailable`; metadata reads work either way. The key is read
 from its file for each of those requests and not kept between them.
@@ -493,11 +495,12 @@ host *and port*. Under `:28001` the app would share an origin with ops-console (
 Grafana (`/grafana/`), and a script running in either — an XSS there — could call
 `GET /vault-admin/auth/session`, read the `csrf` from its body, and go on to reveal and
 write. The cookie's `Path` does not prevent that: path scoping is not a security boundary
-(RFC 6265 §4.1.2.4). There is no IP allow-list; sign-in (scrypt), the failure limits and CSRF
-are the defences.
+(RFC 6265 §4.1.2.4). There is no IP allow-list; sign-in (scrypt), the per-account failure
+limit and CSRF are the defences.
 
 No forwarded header is trusted (`proxy_headers=False`): the app logs every request as coming
-from `127.0.0.1`, and the client's address is only in nginx's access log. Redirects (such as
+from `127.0.0.1`. The front host in front of the public port SNATs every client to one address
+(`10.0.0.1`, kv#80), so nginx sees that one address for everyone as well. Redirects (such as
 `/vault-admin` → `/vault-admin/`) are sent as a path rather than a URL built from the `Host`
 nginx rewrote, so they land on whichever address the browser used.
 
@@ -531,23 +534,27 @@ Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the sessi
 - **Read-only PostgreSQL is bug prevention, not attack defence.** Every transaction is
   `BEGIN READ ONLY`, but the shared `wm_user` owns `vault_audit`: a compromised app could open
   a read-write transaction and delete audit rows.
-- **Anyone can lock every operator out** for one window (kv#80). The global sign-in limit
-  (`WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL`) counts every client's failures together —
-  the app cannot tell clients apart, since every request arrives from `127.0.0.1` — and on the
-  public port anyone on the internet can send them. The tunnel is no way around it: it reaches
-  the same process and the same counter. A sign-in is accepted only as
-  `Content-Type: application/json` and anything else is refused (415) before it is counted,
-  because `text/plain` is a CORS simple request that any page open in an operator's browser
-  could send without a preflight; that keeps an operator's own browser from being used to
-  spend the limit, nothing more.
+- **Anyone who knows an operator's name can lock that account** for one window (kv#80).
+  Sign-in failures are counted per account only. A count across accounts, or per client
+  address, would be one bucket here — every request arrives from `127.0.0.1`, and the front
+  host SNATs every client to one address — that anyone on the internet could fill to lock out
+  every operator at once. A name that is no operator's is counted and answered exactly like
+  one (same status, body, lock and `Retry-After`, and a scrypt check against a dummy
+  credential), so the lock does not reveal which names exist. Choose operator names that are
+  hard to guess. Recovery is out of band: `systemctl --user restart wmah-vault-admin.service`
+  over SSH clears the counters, which live in process memory — the attacker's along with the
+  operator's. The tunnel is no way around a lock; it reaches the same process. A sign-in is
+  accepted only as `Content-Type: application/json` and anything else is refused (415) before
+  it is counted, because `text/plain` is a CORS simple request that any page open in an
+  operator's browser could send without a preflight.
 - **The sign-in page of a process that holds the master key is on the internet** (kv#80).
   The public port puts the login of the process that reads the master key within anyone's
-  reach, with no IP allow-list in front: sign-in (scrypt), the failure limits and CSRF are the
-  defences.
-- **Client addresses are only in nginx's access log** (kv#80). With no forwarded header
-  trusted, the app logs every request — failed sign-ins included — as coming from
-  `127.0.0.1`. To find who sent them, match the times against the ingress nginx access log
-  (wmah-infra).
+  reach, with no IP allow-list in front: sign-in (scrypt), the per-account failure limit and
+  CSRF are the defences.
+- **No log on this host names the client** (kv#80). With no forwarded header trusted, the
+  app logs every request — failed sign-ins included — as coming from `127.0.0.1`, and behind
+  the front host's SNAT nginx's access log carries one address for everyone. Failed sign-ins
+  can be counted and timed, not attributed.
 - **Signing out does not revoke a session.** Sessions are signed tokens, not server state: sign
   out clears the browser's cookie, but a copied token stays valid until it expires
   (`WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS`). To end sessions early, remove the operator from

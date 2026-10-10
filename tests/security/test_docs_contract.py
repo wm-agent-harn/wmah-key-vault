@@ -210,10 +210,11 @@ def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
         f"| 운영자 비밀번호 최소 길이 | {value('MIN_OPERATOR_PASSWORD_LENGTH')}자 |",
         f"| 계정별 로그인 실패 한도 (`{value('LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV')}`) | "
         f"{value('DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT')}회 |",
-        f"| 전체 로그인 실패 한도 (`{value('LOGIN_MAX_FAILURES_GLOBAL_ENV')}`) | "
-        f"{value('DEFAULT_LOGIN_MAX_FAILURES_GLOBAL')}회 |",
-        f"| 두 한도의 창 (`{value('LOGIN_WINDOW_SECONDS_ENV')}`) | "
+        f"| 실패 한도의 창 (`{value('LOGIN_WINDOW_SECONDS_ENV')}`) | "
         f"{value('DEFAULT_LOGIN_WINDOW_SECONDS')}초 |",
+        # Removed in kv#80; the row says so and names the variable start-up still refuses.
+        f"| 전체 로그인 실패 한도 | 없음 — kv#80 에서 없앴다. "
+        f"`{value('RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV')}` 이 남아 있으면 기동을 거부한다(rc 2) |",
         f"| 평문 보기 사유 최대 길이 | {REVEAL_REASON_MAX_LENGTH}자 |",
         f"| 시크릿 값 최대 크기 | {value('SECRET_VALUE_MAX_BYTES')}바이트 |",
         f"| 감사 검색 한 페이지 최대 | {value('AUDIT_PAGE_MAX_LIMIT')}행 |",
@@ -369,9 +370,9 @@ def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_ri
         "쿠키 포트 비격리": "N4",
         "Redis 계정에 `ROLE` 필요": "kv#70",
         # The public-port decision (kv#80) and the three risks it adds.
-        "누구나 전원을 잠글 수 있다": "kv#80",
+        "운영자 ID 를 아는 누구나 그 계정을 잠글 수 있다": "kv#80",
         "로그인 화면이 인터넷에 열린다": "kv#80",
-        "클라이언트 IP 는 nginx 접근 로그에만": "kv#80",
+        "클라이언트 주소는 이 호스트의 어느 로그에도 없다": "kv#80",
     }
     for risk, source in risks.items():
         row = next((line for line in rows if risk in line), None)
@@ -444,8 +445,47 @@ def test_vault_admin_docs_state_the_public_port_exposure_model() -> None:
 
     # README "Risks accepted, not solved" carries the three risks the decision added.
     for risk in (
-        "**Anyone can lock every operator out**",
+        "**Anyone who knows an operator's name can lock that account**",
         "**The sign-in page of a process that holds the master key is on the internet**",
-        "**Client addresses are only in nginx's access log**",
+        "**No log on this host names the client**",
     ):
         assert risk in readme, risk
+
+
+def test_vault_admin_docs_state_the_per_account_sign_in_limit_and_its_recovery() -> None:
+    """kv#80 made the sign-in limit per account only. The README's env table must list
+    exactly the admin variables config.py still configures — the removed global cap is not
+    one — and both documents must give the accepted risk its two mitigations."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    config = _config_assignments()
+
+    def value(name: str) -> object:
+        return _config_value(name, config)
+
+    retired = value("RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV")
+    configured = {value(name) for name in config if name.endswith("_ENV")} - {retired}
+    table = set(re.findall(r"^\| `(WMAH_VAULT_ADMIN_[A-Z_]+)` \|", readme, flags=re.MULTILINE))
+    assert table == configured, (sorted(table - configured), sorted(configured - table))
+    # The retired name is still documented — as removed, and refused at start.
+    assert f"`{retired}`, removed in kv#80" in readme
+    # start-up does refuse it: load_config calls the refusal with exactly that name.
+    refused = [
+        node.args[0].id
+        for node in ast.walk(_function(ADMIN_SRC / "config.py", "load_config"))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_refuse_retired"
+    ]
+    assert refused == ["RETIRED_LOGIN_MAX_FAILURES_GLOBAL_ENV"]
+
+    # The mitigations: names that are hard to guess, and a restart over SSH to unlock.
+    restart = "systemctl --user restart wmah-vault-admin.service"
+    assert restart in readme and restart in runbook
+    assert "hard to guess" in readme
+    assert "**운영자 이름은 추측하기 어렵게 짓는다**" in runbook
+    # The no-oracle claim, in both.
+    assert "counted and answered exactly like" in readme
+    assert "없는 ID 도 있는 ID 와 똑같이 세고" in runbook
+    for doc in (readme, runbook):
+        assert "SNAT" in doc
