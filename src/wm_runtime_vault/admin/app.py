@@ -4,6 +4,7 @@ Request path, outermost first:
 
   _ErrorBoundary   an unmapped exception becomes a bare 500, logged without its message
   _HostAllowlist   Host must name loopback (DNS-rebinding defence)
+  _RelativeLocation  a redirect names a path, never the loopback origin it was built from
   _BodyLimit       request bodies are capped before anything reads them
   _SessionGate     every /api and /auth route needs a signed session, and every
                    state-changing one a CSRF token bound to it — except sign-in itself
@@ -23,6 +24,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any, TypeVar
+from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 from fastapi import Depends, FastAPI, Query, Request
@@ -167,7 +169,8 @@ class _HostAllowlist:
     port, not the app's: pinning the app's port would refuse every legitimate tunnelled
     request. And the port adds nothing against rebinding — a page that rebinds
     evil.example to 127.0.0.1 still sends `Host: evil.example:<port>`, which the hostname
-    alone refuses.
+    alone refuses. The ingress nginx in front of the public port rewrites Host to the
+    loopback upstream, so the same rule admits it (kv#80).
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -201,6 +204,51 @@ def _hostname(host: str) -> str | None:
     if rest and not (rest.startswith(":") and rest[1:].isascii() and rest[1:].isdigit()):
         return None
     return name
+
+
+class _RelativeLocation:
+    """Send a redirect to this app as a path, never as the loopback URL it was built from.
+
+    Starlette builds the Location of its own redirects — the router's slash redirect
+    (`/vault-admin` → `/vault-admin/`) and StaticFiles' directory redirect — from the scheme
+    and Host the request arrived with. Behind the ingress nginx those are `http` and the
+    loopback Host it rewrites to, so the browser would be sent to
+    `http://127.0.0.1:<port>/…`: nginx repairs that only while its `proxy_redirect` default
+    matches, i.e. while proxy_pass names exactly the Host it sends (kv#80). A path resolves
+    against the URL the browser used, over the public port and the tunnel alike, without
+    trusting a forwarded header (`proxy_headers=False`, __main__.py).
+
+    Only a Location naming a loopback host is rewritten: _HostAllowlist admits no other
+    Host, so that is every Location the app builds for itself.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def relative_send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (name, _relative_location(value) if name.lower() == b"location" else value)
+                    for name, value in message.get("headers", [])
+                ]
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, relative_send)
+
+
+def _relative_location(value: bytes) -> bytes:
+    location = urlsplit(value.decode("latin-1"))
+    if _hostname(location.netloc) not in ALLOWED_HOSTNAMES:
+        return value
+    return urlunsplit(("", "", location.path or "/", location.query, location.fragment)).encode(
+        "latin-1"
+    )
 
 
 class _BodyLimit:
@@ -372,6 +420,7 @@ def create_app(
         middleware=[
             Middleware(_ErrorBoundary),
             Middleware(_HostAllowlist),
+            Middleware(_RelativeLocation),
             Middleware(_BodyLimit),
             Middleware(
                 _SessionGate,
@@ -471,7 +520,9 @@ def create_app(
         )
         log_event("vault_admin_login_success", logging.INFO, user=user)
         response = JSONResponse(session_body(token, user))
-        _set_session_cookie(response, token, max_age=config.session_ttl_seconds)
+        _set_session_cookie(
+            response, token, max_age=config.session_ttl_seconds, secure=config.cookie_secure
+        )
         return response
 
     @app.get(SESSION_PATH)
@@ -482,7 +533,7 @@ def create_app(
     async def logout(user: str = Depends(_current_user)) -> Response:
         log_event("vault_admin_logout", logging.INFO, user=user)
         response = Response(status_code=204)
-        _set_session_cookie(response, "", max_age=0)
+        _set_session_cookie(response, "", max_age=0, secure=config.cookie_secure)
         return response
 
     # --- metadata (keyless) -------------------------------------------------------------
@@ -784,13 +835,15 @@ def _log_login_failure(user: str, reason: str) -> None:
     )
 
 
-def _set_session_cookie(response: Response, token: str, *, max_age: int) -> None:
+def _set_session_cookie(response: Response, token: str, *, max_age: int, secure: bool) -> None:
+    # The clearing cookie carries the same Secure as the session it replaces.
     response.set_cookie(
         SESSION_COOKIE_NAME,
         token,
         max_age=max_age,
         path=BASE_PATH,
         httponly=True,
+        secure=secure,
         samesite="strict",
     )
 

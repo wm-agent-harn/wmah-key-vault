@@ -118,7 +118,7 @@ export function describeApiError(error: ApiError): ErrorDescription {
     return make(
       "network",
       "서버에 연결할 수 없습니다",
-      "SSH 터널과 관리 앱 프로세스를 확인하세요."
+      "접속 경로(공개 포트 또는 SSH 터널)와 관리 앱 프로세스를 확인하세요."
     )
   }
   switch (code) {

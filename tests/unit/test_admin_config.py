@@ -14,7 +14,9 @@ pytest.importorskip("psycopg")
 
 from wm_runtime_vault.admin import auth  # noqa: E402
 from wm_runtime_vault.admin.config import (  # noqa: E402
+    COOKIE_SECURE_ENV,
     DATABASE_URL_ENV,
+    DEFAULT_COOKIE_SECURE,
     DEFAULT_LOGIN_MAX_FAILURES_GLOBAL,
     DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT,
     DEFAULT_LOGIN_WINDOW_SECONDS,
@@ -51,6 +53,7 @@ OPTIONAL = (
     MASTER_KEY_FILE_ENV,
     DEV_KEY_ENV,
     UI_DIST_ENV,
+    COOKIE_SECURE_ENV,
     LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV,
     LOGIN_MAX_FAILURES_GLOBAL_ENV,
     LOGIN_WINDOW_SECONDS_ENV,
@@ -92,6 +95,7 @@ def test_a_complete_environment_loads_with_the_documented_defaults(env) -> None:
     assert config.login_max_failures_global == DEFAULT_LOGIN_MAX_FAILURES_GLOBAL
     assert config.login_window_seconds == DEFAULT_LOGIN_WINDOW_SECONDS
     assert config.master_key_source == "disabled" and config.ui_dist is None
+    assert config.cookie_secure is DEFAULT_COOKIE_SECURE
     # The config's repr carries no credential: session key, DSN, Redis URLs, hashes.
     assert CANARY not in repr(config)
     assert OPERATOR_LINE.rsplit("$", 1)[1] not in repr(config)
@@ -129,6 +133,8 @@ def test_each_required_variable_missing_or_blank_refuses_to_start(env, name: str
         (SESSION_TTL_ENV, "0"),
         (SESSION_TTL_ENV, CANARY),
         (DEV_KEY_ENV, "true"),
+        (COOKIE_SECURE_ENV, "true"),
+        (COOKIE_SECURE_ENV, CANARY),
         (UI_DIST_ENV, f"/nonexistent/{CANARY}"),
         (LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, "0"),
         (LOGIN_MAX_FAILURES_GLOBAL_ENV, "-3"),
@@ -165,6 +171,12 @@ def test_the_master_key_opt_in_is_explicit(env, tmp_path: Path) -> None:  # type
     env.delenv(DEV_KEY_ENV)
     env.setenv(MASTER_KEY_FILE_ENV, "  ")  # set-but-blank is unset
     assert load_config().master_key_source == "disabled"
+
+
+def test_the_cookie_secure_setting_is_explicit_and_blank_is_the_default(env) -> None:  # type: ignore[no-untyped-def]
+    for value, expected in (("1", True), ("0", False), (" 1 ", True), ("  ", DEFAULT_COOKIE_SECURE)):
+        env.setenv(COOKIE_SECURE_ENV, value)
+        assert load_config().cookie_secure is expected, value
 
 
 def test_optional_values_are_read_when_set(env, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]

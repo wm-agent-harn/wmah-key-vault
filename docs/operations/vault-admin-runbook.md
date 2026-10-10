@@ -13,8 +13,9 @@ vault 관리 앱(`python -m wm_runtime_vault.admin` + `admin-ui/`)으로 시크�
 근거 표기: 코드는 `파일` + 심볼이다. 결정은 kv#2 Phase 3 인터뷰 결정 번호(`i21` 등, 2026-10-01 확정 — PR #70·#72
 본문이 같은 번호로 인용한다)나 PR 번호이고, 결정 내용은 인용한 자리에 함께 적었다.
 「실측」은 2026-10-05 일회용 스택(docker Redis 7 + `postgres:17` 에 wmah-data Flyway 전체 체인 V042,
-dev-key, wmah-data `vault_audit_sink` 실행)에서 이 문서의 명령을 돌려 본 결과다. 이 문서가 다루지 못한
-값은 끝의 「미결 항목」에 소유자와 함께 적었다.
+dev-key, wmah-data `vault_audit_sink` 실행)에서 이 문서의 명령을 돌려 본 결과다. 「kv#80 실측」은
+2026-10-10 에 실제 앱 프로세스를 두고 잰 결과다(Playwright 1.63 공식 이미지의 Chromium·Firefox·WebKit,
+`nginx:1.27-alpine` TLS 프록시). 이 문서가 다루지 못한 값은 끝의 「미결 항목」에 소유자와 함께 적었다.
 
 ## 0. 배포 이름과 운영 수치
 
@@ -29,6 +30,7 @@ dev-key, wmah-data `vault_audit_sink` 실행)에서 이 문서의 명령을 돌�
 | 감사 provenance | `admin_ui` | `admin/config.py` `ADMIN_PROVENANCE` |
 | URL 경로 | `/vault-admin/` (API `/vault-admin/api/`, 로그인 `/vault-admin/auth/`) | `admin/config.py` `BASE_PATH` |
 | 루프백 포트 (`WMAH_VAULT_ADMIN_PORT`) | `18443` | wmah-infra#342 |
+| 공개 주소 | `https://private-cloud.kro.kr:28007/vault-admin/` — wmah-infra ingress nginx 가 TLS 를 종단한다 | kv#80 (2026-10-10 결정), server 블록·인증서는 wmah-infra |
 
 앱이 읽는 시크릿은 넷이다. 셋은 새로 만든 자기 시크릿이고, 하나는 기존 시크릿을 같이 쓴다(wmah-infra#342).
 
@@ -65,6 +67,7 @@ journalctl --user -u wmah-vault-admin.service -n 50 --no-pager
 | 계정별 로그인 실패 한도 (`WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT`) | 5회 |
 | 전체 로그인 실패 한도 (`WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL`) | 20회 |
 | 두 한도의 창 (`WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS`) | 900초 |
+| 세션 쿠키 `Secure` 기본값 (`WMAH_VAULT_ADMIN_COOKIE_SECURE`) | 꺼짐 (`0`) — 공개 포트 배포는 `1` 로 켠다 |
 | 평문 보기 사유 최대 길이 | 500자 |
 | 시크릿 값 최대 크기 | 65536바이트 |
 | 감사 검색 한 페이지 최대 | 200행 |
@@ -72,20 +75,39 @@ journalctl --user -u wmah-vault-admin.service -n 50 --no-pager
 
 ## 1. 접속
 
-### 터널과 주소
+### 공개 포트와 터널
 
-앱은 `127.0.0.1` 에만 바인드한다. 바꾸는 설정은 없다(`admin/config.py` `BIND_HOST`). nginx 경로도 공인
-노출도 없으니 SSH 터널로만 들어간다.
+앱은 `127.0.0.1` 에만 바인드한다. 바꾸는 설정은 없다(`admin/config.py` `BIND_HOST`). 들어오는 길은 둘이고,
+둘 다 루프백으로 도착한다(kv#80).
+
+| 길 | 주소 | 비고 |
+|---|---|---|
+| 공개 포트 (주) | `https://private-cloud.kro.kr:28007/vault-admin/` | wmah-infra ingress nginx 가 TLS 를 종단하고 `127.0.0.1:18443` 으로 넘긴다. `Host` 는 그 루프백 값으로 재작성한다(ops-console 과 같은 모양). 이 배포는 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1` 이어야 한다 |
+| SSH 터널 (대체) | `http://localhost:18443/vault-admin/` | nginx·인증서·방화벽 쪽이 막혀도 쓸 수 있다. 명령은 아래 |
 
 ```bash
 ssh -L 18443:127.0.0.1:18443 <dev-server>
 # 브라우저: http://localhost:18443/vault-admin/
 ```
 
+- 공개 포트를 `:28001` 하위 경로로 두지 않은 이유: origin 은 scheme·host·**port** 다. `:28001` 아래에 두면
+  ops-console(`/`)·Grafana(`/grafana/`)와 같은 origin 이 된다. 그러면 그쪽의 XSS 가
+  `GET /vault-admin/auth/session` 응답에서 `csrf` 를 읽고 평문 보기·쓰기까지 갈 수 있다. 쿠키의 `Path` 로는
+  막지 못한다. 경로 스코핑은 보안 경계가 아니다(RFC 6265 §4.1.2.4).
+- IP 허용목록은 없다. 방어선은 로그인(scrypt)·실패 한도·CSRF 다(8절).
+- **`Secure` 를 켠 배포에 터널로 들어갈 때는 Chrome 이나 Firefox 를 쓴다.** 터널도 같은 프로세스라 쿠키에
+  `Secure` 가 붙는다. 평문 `http://localhost`·`http://127.0.0.1` 에서 Chromium 153·Firefox 155 는 그 쿠키를
+  간직하고, WebKit 26.6(Safari 엔진)은 버린다(kv#80 실측). WebKit 에서는 로그인이 200 으로 끝나지만 다음
+  요청이 `401 unauthenticated` 다. 기본값이 꺼짐인 이유가 이것이다.
 - 앞의 `18443`(내 PC 쪽 포트)은 이미 쓰고 있으면 다른 값으로 바꿔도 된다. 앱은 `Host` 의 hostname 만 보고
   포트는 보지 않는다(`admin/app.py` `_HostAllowlist`). 뒤의 `18443` 은 서버의 앱 포트다.
 - 주소창의 hostname 은 `localhost`, `127.0.0.1`, `[::1]` 중 하나여야 한다. hosts 파일 별칭 같은 다른 이름은
   `400 host_not_allowed` 로 거부된다(DNS rebinding 방어, `admin/config.py` `ALLOWED_HOSTNAMES`, 실측).
+  공개 포트는 nginx 가 `Host` 를 루프백 값으로 바꿔 보내므로 이 규칙을 통과한다.
+- 앱의 리다이렉트(예: `/vault-admin` → `/vault-admin/`)는 `Location` 에 경로만 담는다(`admin/app.py`
+  `_RelativeLocation`). 그래서 브라우저는 자기가 쓴 주소로 돌아간다. 공개 포트면 공개 주소, 터널이면 터널
+  주소다. kv#80 실측: 전에는 `http://127.0.0.1:<포트>/vault-admin/` 였다. nginx 의 `proxy_redirect` 기본값이
+  이를 고쳐 주는 것은 `proxy_pass` 가 보낸 `Host` 와 같은 주소를 가리킬 때뿐이었다.
 - 개요 화면의 경고 「마스터 키 opt-in 없음」은 이 배포가 키 없이 떠 있다는 뜻이다. 조회는 되지만 쓰기·활성
   전환·평문 보기는 `503 master_key_disabled` 다. opt-in 은 했는데 키를 못 읽으면 `503 master_key_unavailable`
   이고, 키 소스(#342 배포 문서)를 점검한다(`admin/app.py` `_request_master_key`).
@@ -95,9 +117,12 @@ ssh -L 18443:127.0.0.1:18443 <dev-server>
 - 운영자 이름과 비밀번호로 로그인한다. 로그인은 `Content-Type: application/json` 만 받는다. 다른 형식은 세지도
   않고 `415 unsupported_media_type` 다. UI 가 알아서 맞춘다(실측).
 - 실패 한도는 계정별·전체 두 가지이고 같은 슬라이딩 창으로 센다(값은 0절 표). 넘으면 `429 too_many_attempts` 와
-  `retry-after` 가 온다. **전체 한도는 모든 운영자를 한 창 동안 잠글 수 있다.** 카운터는 프로세스 메모리에
+  `retry-after` 가 온다. **전체 한도는 모든 운영자를 한 창 동안 잠글 수 있다.** 공개 포트에서는 인터넷의 누구나
+  그 한도를 쓸 수 있다(8절, kv#80). 앱은 클라이언트를 구분하지 못한다. 모든 요청이 `127.0.0.1` 에서 온다.
+  터널로 돌아가도 같은 프로세스·같은 카운터라 소용없다. 카운터는 프로세스 메모리에
   있어서 창이 지나거나 앱이 재시작하면 풀린다(`admin/auth.py` `LoginLimiter`). 재시작으로 풀기 전에 저널의
   `vault_admin_login_failure` 를 먼저 본다. 누가 비밀번호를 대입하고 있었다면 재시작은 대입하던 쪽에 창을 다시 열어 준다.
+  보낸 쪽의 IP 는 저널에 없고 nginx 접근 로그에만 있다(6절 「저널에서 볼 이벤트」).
 - 세션 수명은 `WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS` 다(기본값은 0절 표). 만료되면 API 가 `401 unauthenticated` 를
   내고 UI 는 「세션이 만료되었거나 거부되었습니다. 다시 로그인하세요.」를 띄운다.
 - **로그아웃은 세션을 회수하지 않는다.** 세션은 서버 상태가 아니라 서명된 토큰이다. 로그아웃은 브라우저
@@ -296,6 +321,8 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
    http://localhost:18443/vault-admin/api/audit?path=<env>/<service>/<NAME>&action=secret_activate&limit=5
    ```
 
+   공개 포트로 들어왔으면 주소 앞부분만 `https://private-cloud.kro.kr:28007` 로 바꾼다. 5절의 주소도 같다.
+
    최신 순이다. 첫 행이 마지막 전환이고, 그 행의 `prior_active_version` 이 바로 앞의 활성 버전이다.
 2. **`prior_active_version` 이 없을 때.** 원인은 둘이다. 그 전환이 「바로 활성화」 쓰기에서 나왔거나, 전에
    활성 버전이 없었다(`store.py` `write_secret` / `activate_secret`). 앞의 경우에는 **바로 다음 행**(그 앞의
@@ -440,6 +467,12 @@ pg_dump -Fc -n vault_audit -f vault_audit-<UTC시각>.dump
 앱 로그는 한 줄에 JSON 하나이고(`admin/_log.py`), 비밀번호·값·사유는 싣지 않는다. 로그인 실패의 운영자
 이름은 64자에서 자른다.
 
+앱 로그(uvicorn 접근 로그 포함)의 클라이언트 주소는 전부 `127.0.0.1` 이다. 앱은 전달 헤더를 믿지 않는다
+(`admin/__main__.py` `proxy_headers=False`, kv#80 실측: `X-Forwarded-For` 를 실은 요청도 `127.0.0.1:<포트>` 로
+남는다). 실제 클라이언트 IP 는 wmah-infra ingress nginx 의 접근 로그에만 있다. 현재 템플릿
+(`nginx/wmah-ingress.conf`)에서는 `<NGINX_PREFIX>/logs/access.log` 다. 로그인 실패를 누가 보냈는지는 시각으로
+맞춰 본다.
+
 | 이벤트 | 뜻 |
 |---|---|
 | `vault_admin_login_failure` | 로그인 실패 — `reason` 이 `invalid_credentials` 또는 `rate_limited` |
@@ -503,12 +536,14 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 |---|---|---|---|
 | **같은 uid 의 키 접근** | 앱이 요청마다 마스터 키 파일을 읽는다. 같은 사용자로 도는 어떤 프로세스든 그 파일을 읽을 수 있다 | 요청 시에만 로드, `127.0.0.1` 바인드, 로그인·CSRF. 파일 자체는 보호하지 못한다 | i21 (curation 권고 A), 계획 v3 §10 |
 | **메모리 와이프 불가** | 키와 평문은 요청이 끝나면 참조를 버리지만 Python 은 메모리를 덮어쓰지 못한다 ([cryptography.io, limitations](https://cryptography.io/en/latest/limitations/)) | 참조 수명을 요청 하나로 묶음(`admin/app.py` `run_keyed`) | i21, 계획 v3 §2 |
-| **`wm_user` 가 `vault_audit` 소유자 — 읽기 전용은 버그 방지일 뿐** | 감사 검색은 공유 `wm_user` DSN 을 쓰고, 모든 트랜잭션을 `BEGIN READ ONLY` 로 연다. 그러나 소유자라서 탈취된 앱은 읽기·쓰기 트랜잭션을 열어 감사 행을 지울 수 있다 | SSH 터널 전용 노출, 사고 때 `pg_dump -n vault_audit` 선보존(6절) | i38 (`wm_user` `CREATEROLE=false`, DBA 요청 안 함), 계획 v3 §2·§10 |
+| **`wm_user` 가 `vault_audit` 소유자 — 읽기 전용은 버그 방지일 뿐** | 감사 검색은 공유 `wm_user` DSN 을 쓰고, 모든 트랜잭션을 `BEGIN READ ONLY` 로 연다. 그러나 소유자라서 탈취된 앱은 읽기·쓰기 트랜잭션을 열어 감사 행을 지울 수 있다 | `127.0.0.1` 바인드(공개 포트도 nginx 를 거친다), 로그인·CSRF, 사고 때 `pg_dump -n vault_audit` 선보존(6절) | i38 (`wm_user` `CREATEROLE=false`, DBA 요청 안 함), 계획 v3 §2·§10 |
 | **자기 시크릿 UI 쓰기 허용** | 운영자 목록·세션 키 등 `*/wmah-vault-admin/*` 를 UI 로 바꿀 수 있다. 탈취된 세션은 자기 지속성을 심을 수 있다 | 감사 대상, 재시작 시점에만 적용, 화면 경고와 개요 「자기 시크릿 쓰기」, 2절 「재시작 전 확인」 | i40 (권고와 다른 사용자 결정), 계획 v3 §2 N8 |
-| **쿠키 포트 비격리** | 쿠키는 포트로 격리되지 않는다(RFC 6265 §8.5). 운영자 PC 의 다른 `localhost` 앱이 `/vault-admin/` 을 서빙하면 쿠키를 받는다. `Secure`·`__Host-` 는 `http://localhost` 에서 브라우저가 거부한다 | `HttpOnly`, `SameSite=Strict`, `Path=/vault-admin`, Host 허용목록, 작업 후 로그아웃(1절) | 계획 v3 §2 N4·N5 (httpwg/http-extensions#2605), kv#70 |
+| **쿠키 포트 비격리** | 쿠키는 포트로 격리되지 않는다(RFC 6265 §8.5). 운영자 PC 의 다른 `localhost` 앱이 `/vault-admin/` 을 서빙하면 쿠키를 받는다. `Secure` 가 없으면 공개 host 이름의 어느 포트로 가는 평문 `http` 요청에도 실린다. `Secure` 는 기본값이 꺼짐이다. WebKit 이 평문 `http://localhost` 에서 버리기 때문이다(1절, kv#80 실측). `__Host-` 는 `Secure` 를 요구하고, Chrome 은 `http://localhost` 에서 이를 거부한다 | `HttpOnly`, `SameSite=Strict`, `Path=/vault-admin`, Host 허용목록, 작업 후 로그아웃(1절), 공개 포트 배포의 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1` | 계획 v3 §2 N4·N5 (httpwg/http-extensions#2605), kv#70, kv#80 |
 | **Redis 계정에 `ROLE` 필요** | 앱은 요청마다 `ROLE` 로 master 를 확인한다. `ROLE` 을 못 쓰는 계정이면 Redis 를 거치는 모든 `/api` 경로(인벤토리·상세·개요·쓰기·전환·평문 보기)가 `503 redis_unavailable` 이다. PG 만 읽는 감사 검색은 응답한다 | 배포 계정에 `ROLE` 허용(#342), 저널 `vault_admin_redis_role_probe_failure` | kv#70 리뷰(계획 v3 §3 C② N9), 실측(ACL `-role` 계정: 인벤토리·개요 503, 감사 검색 200) |
 | **로그아웃 ≠ 세션 회수** | 세션은 서명 토큰이라 서버에 회수할 상태가 없다 | 세션 수명(0절 표), 운영자 제거나 세션 키 교체 + 재시작(1절) | kv#70 (README 「Risks accepted」), 실측 |
-| **전체 로그인 한도가 전원을 잠글 수 있다** | 터널 뒤에서는 모든 요청의 출발지가 127.0.0.1 이라 IP 기준 제한이 무의미하다. 계정별과 전체 기준만 남는다 | JSON 이 아닌 로그인은 세지 않음(415), 한 창(0절 표)이 지나면 풀림 | 계획 v3 §3 C① N6, kv#70 |
+| **전체 로그인 한도로 누구나 전원을 잠글 수 있다** | nginx 뒤에서도 터널 뒤에서도 모든 요청의 출발지가 127.0.0.1 이라 IP 기준 제한이 무의미하다. 계정별과 전체 기준만 남는다. 공개 포트에서는 인터넷의 누구나 실패를 보내 전체 한도(0절 표)를 채울 수 있고, 터널도 같은 카운터라 우회로가 아니다 | JSON 이 아닌 로그인은 세지 않음(415), 한 창(0절 표)이 지나면 풀림, 재시작(1절 — 대입하던 쪽에도 창이 열린다) | 계획 v3 §3 C① N6, kv#70, kv#80 (전용 공개 포트·IP 허용목록 없음 — 2026-10-10 사용자 결정) |
+| **master key 를 든 프로세스의 로그인 화면이 인터넷에 열린다** | 공개 포트는 요청마다 마스터 키를 읽는 프로세스의 로그인을 누구에게나 노출한다. 앞에 IP 허용목록이 없다 | 로그인(scrypt)·실패 한도·CSRF, TLS 는 nginx 가 종단, 앱은 여전히 `127.0.0.1` 바인드 | kv#80 (2026-10-10 사용자 결정) |
+| **클라이언트 IP 는 nginx 접근 로그에만 있다** | 앱은 전달 헤더를 믿지 않으므로(`proxy_headers=False`) 앱 로그의 모든 요청이 `127.0.0.1` 이다. 로그인 실패를 보낸 쪽을 앱 로그만으로는 알 수 없다 | 시각으로 nginx 접근 로그와 맞춰 본다(6절 「저널에서 볼 이벤트」) | kv#80 (프록시 헤더 신뢰 제외) |
 
 ## 9. 미결 항목
 
@@ -517,6 +552,8 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 | 앱 전용 conda env 이름과 설치 절차, 서비스 계정, 시크릿 seed 순서, 마스터 키 opt-in 방식(`WMAH_VAULT_ADMIN_MASTER_KEY_FILE` 또는 `WMAH_VAULT_ADMIN_DEV_KEY`), 유닛의 재시작 정책과 로그 위치 | wmah-infra `docs/operations/` 배포 문서 (#342) |
 | **선행 조건:** 서버의 `/app/wmah-key-vault` 체크아웃이 `5982cf5`(2026-08-24)에 있다(#342 작업 중 확인). 이 커밋에는 `src/wm_runtime_vault/admin/` 도 `admin-ui/` 도 없다(git 으로 확인). 그래서 기동 전에 승인된 SHA 로 먼저 올려야 한다. 그다음: 실제 배포 계정의 `ROLE` 허용, 실브라우저 동작(비밀번호 관리자 포함), PG 에 `provenance='admin_ui'`·`reason` 실적재, 앱 연결의 INSERT 거부 실측 | E′ (dev 서버 기동, 별도 승인) |
 | ops-console 키 없는 접근 타일이 `admin_ui` 를 함께 센다 | F (ops-console) |
+| `:28007` server 블록과 ZeroSSL 인증서. 이 변경이 머지된 뒤 유닛에 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1` 을 넣는다. 그 전까지 공개 포트를 열지 않는다 | wmah-infra (kv#80) |
+| 방화벽·OCI 인바운드 28007 | 사용자 (kv#80) |
 | sink 독성 항목 하나가 감사 복제 전체를 멈춤 | wmah-data#509 |
 | 마스터 키 교체·재암호화 절차 없음 | 소유 이슈 없음 — 리드 판단 |
 | 접근 리뷰 주기와 담당 | 정하지 않음 — 리드 판단 |

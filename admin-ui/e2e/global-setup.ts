@@ -19,6 +19,7 @@ import {
   type Backend,
 } from "./infra.ts"
 import {
+  KEYLESS_COOKIE_SECURE,
   KEYLESS_LOGIN_MAX_FAILURES,
   LANE_STATE_ENV,
   laneProblems,
@@ -69,7 +70,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     })
     backends.push(keyed)
 
-    // No master-key opt-in at all: reads work, keyed operations answer 503.
+    // No master-key opt-in at all: reads work, keyed operations answer 503. And the
+    // session cookie carries Secure, as on the public port (lane.ts).
     const keylessHome = join(workDir, "home-keyless")
     mkdirSync(keylessHome)
     const keyless = await startBackend({
@@ -84,6 +86,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
         WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT: String(
           KEYLESS_LOGIN_MAX_FAILURES
         ),
+        WMAH_VAULT_ADMIN_COOKIE_SECURE: KEYLESS_COOKIE_SECURE ? "1" : "0",
       },
     })
     backends.push(keyless)

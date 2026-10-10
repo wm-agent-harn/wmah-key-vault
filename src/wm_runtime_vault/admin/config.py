@@ -29,8 +29,9 @@ from wm_runtime_vault.redis_client import (
 
 # --- fixed by design, deliberately not configurable -------------------------------------
 
-# Loopback only. The app is reached through `ssh -L`; there is no setting that binds it to
-# another address, because the one deployment shape it supports never needs one.
+# Loopback only. Both ways in arrive on loopback — the ingress nginx that terminates TLS
+# on the public port (kv#80) and `ssh -L` — so there is no setting that binds it to another
+# address.
 BIND_HOST = "127.0.0.1"
 
 # DNS-rebinding defence: the Host header's HOSTNAME must be loopback. The port is
@@ -50,9 +51,9 @@ LOGOUT_PATH = f"{AUTH_PREFIX}/logout"
 # cross-site page cannot send it without a preflight this app never answers.
 LOGIN_MEDIA_TYPE = "application/json"
 
-# Unprefixed and unique. NOT `__Host-` and NOT `Secure`: Chrome rejects the prefix and
-# Safari rejects Secure on http://localhost (httpwg/http-extensions#2605); the SSH tunnel
-# provides transport confidentiality instead.
+# Unprefixed and unique. NOT `__Host-`: Chrome rejects the prefix on http://localhost
+# (httpwg/http-extensions#2605). `Secure` is COOKIE_SECURE_ENV's choice — see
+# DEFAULT_COOKIE_SECURE.
 SESSION_COOKIE_NAME = "wmah_vault_admin_session"
 CSRF_HEADER_NAME = "x-csrf-token"
 
@@ -73,6 +74,7 @@ DATABASE_URL_ENV = "WMAH_VAULT_ADMIN_DATABASE_URL"
 MASTER_KEY_FILE_ENV = "WMAH_VAULT_ADMIN_MASTER_KEY_FILE"
 DEV_KEY_ENV = "WMAH_VAULT_ADMIN_DEV_KEY"
 UI_DIST_ENV = "WMAH_VAULT_ADMIN_UI_DIST"
+COOKIE_SECURE_ENV = "WMAH_VAULT_ADMIN_COOKIE_SECURE"
 LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT"
 LOGIN_MAX_FAILURES_GLOBAL_ENV = "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL"
 LOGIN_WINDOW_SECONDS_ENV = "WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS"
@@ -91,6 +93,13 @@ DEFAULT_LOGIN_WINDOW_SECONDS = 15 * 60
 MAX_INFLIGHT_VERIFY = 4
 VERIFY_BUSY_RETRY_AFTER_SECONDS = 1
 MIN_OPERATOR_PASSWORD_LENGTH = 12
+# Off by default: over plain http://localhost and http://127.0.0.1 — the SSH tunnel —
+# WebKit (Safari's engine) drops a Secure cookie, so a sign-in succeeds and the next
+# request is unauthenticated (kv#80, measured with Playwright 1.63: WebKit 26.6 drops it,
+# Chromium 153 and Firefox 155 keep it). The public-port deployment must turn it on:
+# cookies are not isolated by port (RFC 6265 §8.5), and without Secure a plain-http
+# request to the public host name would carry the session.
+DEFAULT_COOKIE_SECURE = False
 
 LOGIN_BODY_MAX_BYTES = 8 * 1024
 SECRET_VALUE_MAX_BYTES = 64 * 1024
@@ -128,6 +137,7 @@ class AdminConfig:
     master_key_file: str | None
     dev_key: bool
     ui_dist: Path | None
+    cookie_secure: bool
     login_max_failures_per_account: int
     login_max_failures_global: int
     login_window_seconds: int
@@ -154,6 +164,7 @@ def load_config() -> AdminConfig:
         master_key_file=_optional(MASTER_KEY_FILE_ENV),
         dev_key=_flag(DEV_KEY_ENV),
         ui_dist=_ui_dist(),
+        cookie_secure=_flag(COOKIE_SECURE_ENV, default=DEFAULT_COOKIE_SECURE),
         login_max_failures_per_account=_positive_int(
             LOGIN_MAX_FAILURES_PER_ACCOUNT_ENV, DEFAULT_LOGIN_MAX_FAILURES_PER_ACCOUNT
         ),
@@ -254,9 +265,11 @@ def _database_url() -> str:
     return raw
 
 
-def _flag(name: str) -> bool:
+def _flag(name: str, *, default: bool = False) -> bool:
     raw = os.environ.get(name)
-    if raw is None or raw.strip() in ("", "0"):
+    if raw is None or not raw.strip():
+        return default
+    if raw.strip() == "0":
         return False
     if raw.strip() == "1":
         return True

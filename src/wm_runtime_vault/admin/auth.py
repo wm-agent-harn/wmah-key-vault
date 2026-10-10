@@ -278,9 +278,12 @@ class LoginLimiter:
     """Failed-login throttle, per account AND across all accounts, in a sliding window.
 
     Per-IP limiting would be meaningless here: every request reaches the app through the
-    SSH tunnel and arrives from 127.0.0.1. While a limit is reached, attempts are refused
-    before any password is checked — a correct password included — until the oldest
-    counted failure leaves the window. A success clears that account's failures only.
+    ingress nginx or the SSH tunnel and arrives from 127.0.0.1 — no forwarded header is
+    trusted. So the global limit is one anyone who can reach the sign-in can spend, and
+    with the public port that is anyone (an accepted risk, kv#80). While a limit is
+    reached, attempts are refused before any password is checked — a correct password
+    included — until the oldest counted failure leaves the window. A success clears that
+    account's failures only.
 
     Memory is bounded by the global limit: a failure is only recorded when the attempt was
     admitted, and admission stops once the global window is full.

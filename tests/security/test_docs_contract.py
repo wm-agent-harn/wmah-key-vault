@@ -198,7 +198,9 @@ def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
     # Every admin env name the runbook mentions exists; a renamed variable leaves a stale one.
     assert quoted, "the runbook names no admin env variable"
     assert quoted <= env_names, sorted(quoted - env_names)
-    for procedure_env in ("OPERATORS_ENV", "SESSION_KEY_ENV", "SESSION_TTL_ENV", "PORT_ENV"):
+    for procedure_env in (
+        "OPERATORS_ENV", "SESSION_KEY_ENV", "SESSION_TTL_ENV", "PORT_ENV", "COOKIE_SECURE_ENV"
+    ):
         assert f"`{value(procedure_env)}`" in runbook
 
     for row in (
@@ -216,6 +218,8 @@ def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
         f"| 시크릿 값 최대 크기 | {value('SECRET_VALUE_MAX_BYTES')}바이트 |",
         f"| 감사 검색 한 페이지 최대 | {value('AUDIT_PAGE_MAX_LIMIT')}행 |",
         f"| 개요 「(24h)」 창 | {value('OVERVIEW_WINDOW_HOURS')}시간 |",
+        f"| 세션 쿠키 `Secure` 기본값 (`{value('COOKIE_SECURE_ENV')}`) | "
+        f"{'켜짐 (`1`)' if value('DEFAULT_COOKIE_SECURE') else '꺼짐 (`0`)'} ",
     ):
         assert row in runbook, row
 
@@ -364,6 +368,10 @@ def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_ri
         "자기 시크릿 UI 쓰기 허용": "i40",
         "쿠키 포트 비격리": "N4",
         "Redis 계정에 `ROLE` 필요": "kv#70",
+        # The public-port decision (kv#80) and the three risks it adds.
+        "누구나 전원을 잠글 수 있다": "kv#80",
+        "로그인 화면이 인터넷에 열린다": "kv#80",
+        "클라이언트 IP 는 nginx 접근 로그에만": "kv#80",
     }
     for risk, source in risks.items():
         row = next((line for line in rows if risk in line), None)
@@ -372,3 +380,72 @@ def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_ri
     for row in rows:
         decision = row.rsplit("|", 2)[-2]
         assert re.search(r"\bi\d+\b|kv#\d+", decision), row
+
+
+def _uvicorn_run_keywords() -> dict[str, object]:
+    """The literal keyword arguments __main__.py passes to uvicorn.run."""
+    for node in ast.walk(_tree(ADMIN_SRC / "__main__.py")):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "uvicorn"
+        ):
+            return {
+                keyword.arg: keyword.value.value
+                for keyword in node.keywords
+                if keyword.arg and isinstance(keyword.value, ast.Constant)
+            }
+    raise AssertionError("uvicorn.run not found in admin/__main__.py")
+
+
+def test_vault_admin_docs_state_the_public_port_exposure_model() -> None:
+    """kv#80: the app moved behind a dedicated public TLS port. Both documents must say how
+    it is reached, why it has a port of its own, what the cookie setting is, and the risks
+    that decision accepted — and each claim about the code must hold in the code."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    config = _config_assignments()
+
+    def value(name: str) -> object:
+        return _config_value(name, config)
+
+    public_url = "https://private-cloud.kro.kr:28007/vault-admin/"
+    cookie_env = value("COOKIE_SECURE_ENV")
+    default = "1" if value("DEFAULT_COOKIE_SECURE") else "0"
+    for doc in (readme, runbook):
+        assert public_url in doc
+        # The public-port deployment's one setting, stated as the command it is.
+        assert f"`{cookie_env}=1`" in doc
+        # Why not a path under :28001: the same origin would hand an XSS there the CSRF
+        # token from the session route.
+        assert ":28001" in doc and "`csrf`" in doc and "RFC 6265 §4.1.2.4" in doc
+        assert f"`GET {value('SESSION_PATH')}`" in doc
+        # The tunnel stays a documented, working fallback.
+        assert "ssh -L 18443:127.0.0.1:" in doc
+        assert "proxy_headers=False" in doc
+    assert f"| `{cookie_env}` | no | `{default}` |" in readme
+
+    # "Every request is logged as 127.0.0.1" holds only while no forwarded header is trusted.
+    assert _uvicorn_run_keywords()["proxy_headers"] is False
+    # The runbook names the middleware that keeps redirects relative; it must exist.
+    assert "`_RelativeLocation`" in runbook
+    middleware = {
+        node.args[0].id
+        for node in ast.walk(_function(ADMIN_SRC / "app.py", "create_app"))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "Middleware"
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+    }
+    assert "_RelativeLocation" in middleware
+
+    # README "Risks accepted, not solved" carries the three risks the decision added.
+    for risk in (
+        "**Anyone can lock every operator out**",
+        "**The sign-in page of a process that holds the master key is on the internet**",
+        "**Client addresses are only in nginx's access log**",
+    ):
+        assert risk in readme, risk

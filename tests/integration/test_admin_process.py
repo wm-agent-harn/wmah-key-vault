@@ -14,6 +14,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -30,12 +31,14 @@ from tests.integration._admin_harness import (  # noqa: E402
     operators_line,
 )
 from wm_runtime_vault.admin.config import (  # noqa: E402
+    BASE_PATH,
     DATABASE_URL_ENV,
     KEY_PREFIX_ENV,
     OPERATORS_ENV,
     PORT_ENV,
     SESSION_KEY_ENV,
     SESSION_PATH,
+    UI_DIST_ENV,
 )
 from wm_runtime_vault.redis_client import REDIS_URL_ENV  # noqa: E402
 
@@ -43,6 +46,8 @@ START_TIMEOUT_SECONDS = 20.0
 CANARY = "CANARY-startup-value"
 FULL_SALT = "A" * 22  # 16 bytes
 FULL_HASH = "A" * 43  # 32 bytes
+# A documentation address (RFC 5737), as nginx would forward a client's.
+FORWARDED_CLIENT = "203.0.113.9"
 
 
 def _free_port() -> int:
@@ -94,26 +99,57 @@ def _non_loopback_address() -> str | None:
     return None if address.startswith("127.") else address
 
 
+def _wait_until_listening(process: subprocess.Popen[str], port: int) -> None:
+    deadline = time.monotonic() + START_TIMEOUT_SECONDS
+    while True:
+        assert process.poll() is None, process.stderr.read() if process.stderr else ""
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                return
+        except OSError:
+            assert time.monotonic() < deadline, "the admin app never listened on 127.0.0.1"
+            time.sleep(0.1)
+
+
 def test_the_server_listens_on_loopback_only() -> None:
     address = _non_loopback_address()
     assert address is not None, "this host has no non-loopback IPv4 address to probe from"
     env = _env()
     port = int(env[PORT_ENV])
     with _running(env) as process:
-        deadline = time.monotonic() + START_TIMEOUT_SECONDS
-        while True:
-            assert process.poll() is None, process.stderr.read() if process.stderr else ""
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                    break
-            except OSError:
-                assert time.monotonic() < deadline, "the admin app never listened on 127.0.0.1"
-                time.sleep(0.1)
+        _wait_until_listening(process, port)
         response = httpx.get(f"http://127.0.0.1:{port}{SESSION_PATH}", timeout=10.0)
         assert response.status_code == 401  # serving, and gated
         with pytest.raises(ConnectionRefusedError):
             with socket.create_connection((address, port), timeout=2.0):
                 pass
+
+
+def test_behind_the_ingress_proxy_no_forwarded_header_is_trusted(tmp_path: Path) -> None:
+    """The process the public port's nginx fronts (kv#80): a forwarded client address never
+    reaches its log — the client's address is in nginx's access log only — and a redirect
+    is a path, so it needs no forwarded scheme or host to stay on the public address."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html>UI</html>", encoding="utf-8")
+    env = _env(**{UI_DIST_ENV: str(dist)})
+    port = int(env[PORT_ENV])
+    proxied = {
+        "host": "127.0.0.1:18443",  # nginx rewrites Host to the loopback upstream
+        "x-forwarded-for": FORWARDED_CLIENT,
+        "x-forwarded-proto": "https",
+    }
+    with _running(env) as process:
+        _wait_until_listening(process, port)
+        response = httpx.get(f"http://127.0.0.1:{port}{BASE_PATH}", headers=proxied, timeout=10.0)
+        process.terminate()
+        _, log = process.communicate(timeout=10)
+    assert response.status_code == 307
+    assert response.headers["location"] == f"{BASE_PATH}/"
+    access = [line for line in log.splitlines() if '"uvicorn.access"' in line]
+    assert access, log  # the request was logged, so the absence below is a real check
+    assert all("127.0.0.1:" in line for line in access), access
+    assert FORWARDED_CLIENT not in log
 
 
 @pytest.mark.parametrize(

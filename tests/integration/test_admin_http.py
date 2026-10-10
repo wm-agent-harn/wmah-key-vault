@@ -45,11 +45,12 @@ from tests.integration._admin_harness import (  # noqa: E402,F401
     serve,
 )
 from wm_runtime_vault.admin import auth  # noqa: E402
-from wm_runtime_vault.admin.app import create_app  # noqa: E402
+from wm_runtime_vault.admin.app import _relative_location, create_app  # noqa: E402
 from wm_runtime_vault.admin.audit_pg import AuditCursor  # noqa: E402
 from wm_runtime_vault.admin.config import (  # noqa: E402
     API_PREFIX,
     BASE_PATH,
+    COOKIE_SECURE_ENV,
     CSRF_HEADER_NAME,
     DATABASE_URL_ENV,
     DEFAULT_SESSION_TTL_SECONDS,
@@ -202,14 +203,32 @@ def test_sign_in_issues_a_session_cookie_scoped_to_this_app(
         assert "samesite=strict" in attributes
         assert f"path={BASE_PATH}" in attributes
         assert f"max-age={DEFAULT_SESSION_TTL_SECONDS}" in attributes
-        # Neither Secure nor a Domain: browsers refuse Secure on http://localhost, and the
-        # tunnel, not the cookie, carries transport confidentiality.
+        # No Domain, and no Secure unless COOKIE_SECURE_ENV says so (the next test): WebKit
+        # drops a Secure cookie over the tunnel's plain http://localhost (kv#80).
         assert "secure" not in attributes
         assert not any(attribute.startswith("domain=") for attribute in attributes)
         body = response.json()
         assert body["user"] == OPERATOR and body["key_prefix"] == KEY_PREFIX and body["csrf"]
         session = client.get(SESSION_PATH)
         assert session.json() == body
+
+
+@pytest.mark.parametrize(("setting", "secure"), [(None, False), ("0", False), ("1", True)])
+def test_the_cookie_secure_setting_decides_secure_on_sign_in_and_sign_out(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None, secure: bool
+) -> None:
+    # The public-port deployment sets 1: cookies are not isolated by port (RFC 6265 §8.5),
+    # so without Secure a plain-http request to the public host name would carry the
+    # session. Unset stays off for the tunnel's sake (DEFAULT_COOKIE_SECURE).
+    with running_app(FakeBackend(), monkeypatch, **{COOKIE_SECURE_ENV: setting}) as client:
+        signed_in = client.login()
+        assert signed_in.status_code == 200, signed_in.text
+        signed_out = client.post(LOGOUT_PATH)
+        assert signed_out.status_code == 204, signed_out.text
+    for response in (signed_in, signed_out):
+        attributes = [p.strip().lower() for p in response.headers["set-cookie"].split(";")[1:]]
+        assert ("secure" in attributes) is secure, attributes
+        assert {"httponly", "samesite=strict", f"path={BASE_PATH}"} <= set(attributes)
 
 
 def test_a_wrong_password_and_an_unknown_operator_are_refused_alike(
@@ -909,3 +928,49 @@ def test_the_built_ui_is_served_at_the_base_path_only_when_configured(
         assert client.get(INVENTORY).status_code == 401  # the API stays behind the gate
     with running_app(FakeBackend(), monkeypatch) as client:
         assert client.get(f"{BASE_PATH}/").status_code == 404
+
+
+# --- behind the ingress proxy (kv#80) ---------------------------------------------------------
+
+# The Host the ingress nginx sends for the public port: it rewrites the public one to the
+# loopback upstream (wmah-infra). Its port is that deployment's; nothing here depends on it.
+PROXIED_HOST = "127.0.0.1:18443"
+
+
+def test_a_redirect_is_a_path_whatever_host_the_request_arrived_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Built from the Host, these redirects sent a browser on the public port to
+    # http://127.0.0.1:18443/... unless nginx's proxy_redirect happened to repair them.
+    dist = tmp_path / "dist"
+    (dist / "nested").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>UI-MARKER</html>", encoding="utf-8")
+    (dist / "nested" / "index.html").write_text("<html>NESTED</html>", encoding="utf-8")
+    with running_app(FakeBackend(), monkeypatch, **{UI_DIST_ENV: str(dist)}) as client:
+        port = client.base_url.rsplit(":", 1)[1]
+        for host in (PROXIED_HOST, f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"):
+            for method, path, location in (
+                # The router's slash redirect: what a hand-typed address without the slash hits.
+                ("GET", BASE_PATH, f"{BASE_PATH}/"),
+                ("HEAD", BASE_PATH, f"{BASE_PATH}/"),
+                ("GET", f"{BASE_PATH}?tab=1", f"{BASE_PATH}/?tab=1"),
+                # StaticFiles' redirect for a directory holding an index.html.
+                ("GET", f"{BASE_PATH}/nested", f"{BASE_PATH}/nested/"),
+            ):
+                response = client.request(method, path, headers={"host": host})
+                assert response.status_code == 307, (host, method, path, response.status_code)
+                assert response.headers["location"] == location, (host, method, path)
+        # Control: the path it names is the UI, from the proxied Host as well.
+        page = client.get(f"{BASE_PATH}/", headers={"host": PROXIED_HOST})
+        assert page.status_code == 200 and "UI-MARKER" in page.text
+    # Without the UI there is no mount, and a trailing slash on a route is the router's
+    # redirect too — behind the session gate, so signed in.
+    with running_app(FakeBackend(), monkeypatch) as client:
+        client.signed_in()
+        for method, path in (("GET", f"{INVENTORY}/"), ("POST", f"{SECRETS}/")):
+            response = client.request(method, path, headers={"host": PROXIED_HOST}, json={})
+            assert response.status_code == 307, (method, path, response.status_code)
+            assert response.headers["location"] == path.rstrip("/"), (method, path)
+    # A Location naming any other host is not one the app built for itself; it passes as is.
+    elsewhere = b"https://example.org/vault-admin/"
+    assert _relative_location(elsewhere) == elsewhere
