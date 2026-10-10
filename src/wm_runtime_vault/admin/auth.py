@@ -88,9 +88,9 @@ def scrypt_maxmem(n: int, r: int, p: int) -> int:
     return 128 * r * p + 128 * r * (n + 2)
 
 
-def _scrypt(password: str, operator: Operator) -> bytes:
+def _scrypt(secret: bytes, operator: Operator) -> bytes:
     return hashlib.scrypt(
-        password.encode("utf-8"),
+        secret,
         salt=operator.salt,
         n=operator.n,
         r=operator.r,
@@ -107,7 +107,7 @@ def format_operator(user: str, password: str) -> str:
     issued = Operator(
         user=user, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, salt=salt, hash=bytes(SCRYPT_KEY_LEN)
     )
-    digest = _scrypt(password, issued)
+    digest = _scrypt(password.encode("utf-8"), issued)
     parameters = f"{SCRYPT_N}${SCRYPT_R}${SCRYPT_P}"
     return f"{user}:scrypt${parameters}${b64url_encode(salt)}${b64url_encode(digest)}"
 
@@ -209,7 +209,7 @@ def probe_operator(operator: Operator, *, position: int) -> None:
     would otherwise pass start-up and fail on the first login — ops-console review MED-2.
     """
     try:
-        _scrypt("startup-probe", operator)
+        _scrypt(b"startup-probe", operator)
     except (ValueError, OverflowError, MemoryError) as exc:
         raise OperatorFormatError(
             f"operator entry #{position} carries scrypt parameters this runtime cannot "
@@ -226,7 +226,13 @@ async def verify_password(operators: Sequence[Operator], user: str, password: st
     """
     operator = next((candidate for candidate in operators if candidate.user == user), None)
     target = operator if operator is not None else dummy_operator(operators)
-    digest = await asyncio.to_thread(_scrypt, password, target)
+    # surrogatepass: a JSON sign-in can carry a lone surrogate, which strict UTF-8 refuses —
+    # that was a 500 (kv#84). Credentials are issued from strictly encoded text
+    # (format_operator), and for such text surrogatepass gives the same bytes, so every
+    # issued password verifies as before. With a lone surrogate the bytes are not valid
+    # UTF-8 and match no issued password: a wrong password, checked like one.
+    secret = password.encode("utf-8", "surrogatepass")
+    digest = await asyncio.to_thread(_scrypt, secret, target)
     return operator is not None and hmac.compare_digest(digest, target.hash)
 
 

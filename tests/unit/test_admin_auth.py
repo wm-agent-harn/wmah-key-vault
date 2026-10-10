@@ -66,6 +66,25 @@ def test_a_credential_issued_here_has_the_ops_console_shape_and_verifies() -> No
     assert line != auth.format_operator("alice", "a long enough test password")
 
 
+def test_a_password_is_hashed_as_strict_utf8_and_a_lone_surrogate_is_just_wrong() -> None:
+    # kv#84: verification encodes with surrogatepass so a lone surrogate cannot raise. For
+    # text the helper can issue from — strict UTF-8 — the bytes, and so the hash, are as
+    # before: multi-byte and astral characters included.
+    password = "운영자 비밀번호 é 😀 test"
+    line = auth.format_operator("alice", password)
+    (operator,) = auth.parse_operators(line)
+    expected = hashlib.scrypt(
+        password.encode("utf-8"), salt=operator.salt, n=operator.n, r=operator.r, p=operator.p,
+        maxmem=auth.scrypt_maxmem(operator.n, operator.r, operator.p), dklen=len(operator.hash),
+    )
+    assert operator.hash == expected
+    assert _verify((operator,), "alice", password) is True
+    for surrogate in ("\ud800", "\udc80"):
+        assert _verify((operator,), "alice", password + surrogate) is False
+        assert _verify((operator,), "alice", surrogate) is False
+        assert _verify((operator,), "nobody", password + surrogate) is False
+
+
 def test_an_unknown_operator_is_refused_after_a_full_verification() -> None:
     operators = auth.parse_operators(OPS_CONSOLE_OPERATOR_LINE)
     assert _verify(operators, "nobody", OPS_CONSOLE_PASSWORD) is False
