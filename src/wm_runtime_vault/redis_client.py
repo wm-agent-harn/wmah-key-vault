@@ -45,6 +45,16 @@ class RuntimeVaultRedisMasterError(RuntimeVaultError):
     """Raised when a Redis master cannot be unambiguously selected among candidates."""
 
 
+class RuntimeVaultRedisNoMasterError(RuntimeVaultRedisMasterError):
+    """No candidate confirmed the master role on this probe pass.
+
+    The one selection outcome a later pass can change: a candidate that timed out, or a
+    failover caught between demoting the old master and promoting the new one. Split-brain
+    stays the base class on purpose, so a caller that retries this subclass never retries
+    two masters.
+    """
+
+
 class RuntimeVaultRedisUrlError(RuntimeVaultError):
     """A Redis URL candidate redis-py would misread or fail on. The message never quotes it."""
 
@@ -58,15 +68,25 @@ def mask_redis_url(url: str) -> str:
 
     Keeps scheme/host/port/db (useful to tell candidates apart) but never emits
     userinfo — a Redis URL's password is the only secret it carries.
+
+    An unencoded '/', '?' or '#' in the password ends the authority early: the rest of the
+    password, the '@' and the host land in the path, query or fragment, and what is left in
+    front parses as host:port — so `redis://u:9/rest@h/0` used to come back verbatim. An '@'
+    after the authority is that signature, and none of such a URL is rendered. The port is
+    parsed inside the try for the same reason: its ValueError quotes the text it could not
+    parse, which there is the front of the password.
     """
     try:
         parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port
     except Exception:
         return "<redis-candidate>"
     if not parts.scheme and not parts.netloc:
         return "<redis-candidate>"
-    host = parts.hostname or ""
-    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    if "@" in parts.path or "@" in parts.query or "@" in parts.fragment:
+        return "<redis-candidate>"
+    netloc = f"{host}:{port}" if port is not None else host
     if parts.username is not None or parts.password is not None:
         netloc = f"***@{netloc}"
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
@@ -78,15 +98,22 @@ def redis_urls_from_env() -> list[str] | None:
     Supplying the URL via environment keeps the Redis password out of process
     argv, which any local user can read through world-readable
     /proc/<pid>/cmdline on a shared host. Candidates are whitespace-separated
-    so an HA pair fits in one variable — a URL cannot contain unencoded
-    whitespace, so the split is unambiguous (a comma may legally appear in
-    userinfo). Unset or blank reads as "not configured"; an explicit
-    --redis-url flag always takes precedence at the call sites.
+    so an HA pair fits in one variable (a comma may legally appear in userinfo).
+    Unset or blank reads as "not configured"; an explicit --redis-url flag always
+    takes precedence at the call sites.
 
-    A redis:// or rediss:// candidate whose path is not empty, '/' or '/<db>', or
-    whose port does not parse, raises RuntimeVaultRedisUrlError naming the
-    variable and the candidate's position — never the value, which carries the
-    password. Whether a db is given at all is left to the deployment checks.
+    The split is unambiguous only for well-formed URLs. A password with an
+    unencoded space splits into a front that is itself a valid URL —
+    `redis://user:48213` is host `user`, port 48213 — and a tail that starts in
+    the middle of the password. Recognizing the front is impossible (it reads as
+    an ordinary host), so the tail is what gets refused: it cannot carry a
+    `scheme://`, and every candidate must be redis://, rediss:// or unix://.
+
+    A candidate with any other scheme or none, or a redis:// or rediss:// one
+    whose path is not empty, '/' or '/<db>' or whose port does not parse, raises
+    RuntimeVaultRedisUrlError naming the variable and the candidate's position —
+    never the value, which carries the password. Whether a db is given at all is
+    left to the deployment checks.
     """
     raw = os.environ.get(REDIS_URL_ENV)
     if raw is None:
@@ -96,8 +123,9 @@ def redis_urls_from_env() -> list[str] | None:
         if _malformed_redis_candidate(url):
             raise RuntimeVaultRedisUrlError(
                 f"{REDIS_URL_ENV} candidate #{position} is not a well-formed redis:// URL "
-                "(the path must be empty or /<db number>, and the port a number); "
-                "candidates are separated by whitespace, not commas"
+                "(the scheme must be redis://, rediss:// or unix://, the path empty or "
+                "/<db number>, and the port a number); candidates are separated by "
+                "whitespace, not commas, so whitespace in a password must be percent-encoded"
             )
     return urls or None
 
@@ -105,8 +133,13 @@ def redis_urls_from_env() -> list[str] | None:
 def _malformed_redis_candidate(url: str) -> bool:
     try:
         parts = urlsplit(url)
-        if parts.scheme not in _TCP_REDIS_SCHEMES:
+        # unix:// is not checked: its path is the socket file and ?db= the db.
+        if parts.scheme == "unix":
             return False
+        # Anything else that is not redis(s):// is refused, scheme-less included: that
+        # is the tail of a password split at a space (see redis_urls_from_env).
+        if parts.scheme not in _TCP_REDIS_SCHEMES:
+            return True
         # Parsed on access: ValueError unless it is a number in 0-65535.
         _ = parts.port
     except ValueError:
@@ -200,7 +233,7 @@ async def _select_master_client(urls: list[str], factory: RedisClientFactory) ->
                     level=logging.WARNING,
                     candidate_count=len(urls),
                 )
-                raise RuntimeVaultRedisMasterError(
+                raise RuntimeVaultRedisNoMasterError(
                     f"no Redis master found among {len(urls)} candidate(s): {detail}"
                 )
             _log_probe_event(

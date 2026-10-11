@@ -2,7 +2,9 @@
 
 A skip is the quietest signal pytest has — `N passed, M skipped` still exits 0 — so a run
 meant to exercise the real Redis or PostgreSQL could go green without touching either.
-WMAH_REQUIRE_REDIS=1 / WMAH_REQUIRE_PG=1 turn "unavailable" into a failure for that lane.
+WMAH_REQUIRE_REDIS=1 / WMAH_REQUIRE_PG=1 turn "unavailable" into a failure for that lane, and
+WMAH_REQUIRE_JOURNAL=1 does the same for the tests that read wmah-secret-run's failure record
+back out of journald.
 '0' or unset keep the skip; any other value fails rather than being guessed at, so a typo
 cannot quietly switch the requirement off.
 """
@@ -18,6 +20,7 @@ import pytest
 
 REQUIRE_REDIS_ENV = "WMAH_REQUIRE_REDIS"
 REQUIRE_PG_ENV = "WMAH_REQUIRE_PG"
+REQUIRE_JOURNAL_ENV = "WMAH_REQUIRE_JOURNAL"
 
 
 def lane_unavailable(reason: str, *, require_env: str) -> NoReturn:
