@@ -412,7 +412,9 @@ standalone mode, so the application must determine the current master:
 
 When the flag is omitted entirely, both CLIs fall back to the
 `WM_RUNTIME_VAULT_REDIS_URL` environment variable (whitespace-separated for
-multiple candidates). A Redis URL carries its password, and CLI arguments are
+multiple candidates, so whitespace inside a password must be percent-encoded;
+a candidate that is not `redis://`, `rediss://` or `unix://` is refused by
+position, never quoted). A Redis URL carries its password, and CLI arguments are
 world-readable on a shared host via `/proc/<pid>/cmdline` — the env fallback
 keeps that credential out of process argv, the same way `--value-env` /
 `--value-stdin` already keep secret values out of argv. An explicit

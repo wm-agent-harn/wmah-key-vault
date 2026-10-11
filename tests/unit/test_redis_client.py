@@ -10,6 +10,8 @@ from wm_runtime_vault.redis_client import (
 )
 
 PASSWORD = "CANARY-redis-url-pw"
+# The front of a password with an unencoded space: alone it reads as a valid port.
+PASSWORD_FRONT = "48213"
 
 
 def test_env_unset_reads_as_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -52,6 +54,11 @@ def _redis_py_reads(url: str) -> dict[str, object]:
         (f"redis://etl:{PASSWORD}@a:port/13", 1),
         (f"redis://etl:{PASSWORD}@a:65536/13", 1),
         (f"redis://etl:{PASSWORD}@[::1/13", 1),
+        # A password with an unencoded space splits into `redis://etl:48213` — a valid URL,
+        # host etl, port 48213 — and a scheme-less tail, which is what gets refused.
+        (f"redis://etl:{PASSWORD_FRONT} {PASSWORD}@a:6379/13", 2),
+        (f"redis://:{PASSWORD_FRONT} {PASSWORD}@a:6379/13", 2),
+        (f"redis://etl:{PASSWORD}@b:6379/13\tredis://etl:{PASSWORD_FRONT}\t{PASSWORD}@a:6379/13", 3),
     ],
 )
 def test_a_malformed_candidate_is_refused_by_position_without_quoting_it(
@@ -63,6 +70,7 @@ def test_a_malformed_candidate_is_refused_by_position_without_quoting_it(
     message = str(excinfo.value)
     assert f"{REDIS_URL_ENV} candidate #{position} " in message, message
     assert PASSWORD not in message and "etl" not in message and "6379" not in message
+    assert PASSWORD_FRONT not in message
 
 
 def test_what_the_refused_comma_pair_means_to_redis_py() -> None:

@@ -50,7 +50,7 @@ from tests.integration._runner_harness import (  # noqa: F401 - pytest fixtures
     vault,
 )
 from wm_runtime_vault.bootstrap import BATCH_BOOTSTRAP_PRINCIPAL_ENV, RUNNER_PROVENANCE_ENV
-from wm_runtime_vault.redis_client import REDIS_URL_ENV
+from wm_runtime_vault.redis_client import REDIS_URL_ENV, mask_redis_url
 
 # Test-only values, generated for this module and used nowhere else.
 INHERITED_CREDENTIAL_ENV = "KV81_FIXTURE_DB_PASSWORD"
@@ -59,6 +59,11 @@ WRONG_REDIS_PASSWORD = "wrong-fixture-password-91c2"
 SPILLED_PASSWORD_TAIL = "kv81-spilled-password-tail"
 # Key material that does not parse as a key: 31 bytes, not base64 for 32.
 UNPARSEABLE_KEY_MATERIAL = "dev-key-fixture-material-31byte"
+# Two halves of a password: a front that alone reads as a port, or as a host:port's port
+# that will not parse, and the tail after the unencoded space or slash.
+NUMERIC_PASSWORD_FRONT = "48213"
+ALPHA_PASSWORD_FRONT = "MKa7Q"
+PASSWORD_TAIL = "kv81-password-tail-after-the-split"
 
 
 def _failure_record(vault: RunnerVault, run: RunnerProcess) -> str:
@@ -263,3 +268,54 @@ def test_a_bad_config_or_argv_is_not_in_the_record(
     else:
         assert record == reason
     _assert_carries_none(vault, run, record, **extra)
+
+
+def test_a_password_split_at_a_space_is_refused_before_it_can_reach_the_record(
+    vault: RunnerVault, journal: None
+) -> None:
+    """kv#81 1R condition 1. The env value is split on whitespace, so a password with an
+    unencoded space became two candidates: `redis://rv_batch:48213` — a valid URL, host
+    rv_batch, port 48213 — and a scheme-less tail. The front passed the validator and the
+    mask verbatim and was reported after three passes. The tail is now refused up front
+    (rc 2 through parser.error, which never reaches the record), by position only."""
+    port = vault.nodes["first"]["port"]
+    split = f"redis://{BATCH_USER}:{NUMERIC_PASSWORD_FRONT} {PASSWORD_TAIL}@127.0.0.1:{port}/0"
+    run = RunnerProcess(vault.argv(), _env(vault, **{REDIS_URL_ENV: split}))
+    returncode, stdout, _ = run.finish()
+    assert returncode == 2, run.stderr
+    assert stdout == ""
+    assert f"{REDIS_URL_ENV} candidate #2 is not a well-formed redis:// URL" in run.stderr
+    assert journal_records(run.proc.pid, SYSLOG_IDENT, since=run.started_at) == []
+    for fragment in (NUMERIC_PASSWORD_FRONT, PASSWORD_TAIL, f"{BATCH_USER}:"):
+        assert fragment not in run.stderr, f"stderr carries {fragment!r}"
+
+
+def test_a_single_replica_candidate_is_masked_in_the_record(
+    vault: RunnerVault, journal: None
+) -> None:
+    """kv#81 1R info 5a: the one record site that quotes a candidate outside master
+    selection. Correct today; this pins it."""
+    replica = vault.nodes["second"]["url"]
+    run = RunnerProcess(vault.argv(), _env(vault, **{REDIS_URL_ENV: replica}))
+    record = _failure_record(vault, run)
+    assert record == "single Redis candidate is a replica, not a master: " + mask_redis_url(replica)
+    _assert_carries_none(vault, run, record)
+
+
+def test_a_client_that_cannot_be_built_is_reported_without_its_exception(
+    vault: RunnerVault, journal: None
+) -> None:
+    """kv#81 1R info 5b. A single candidate whose port does not parse fails in redis-py's
+    from_url, and that ValueError quotes the text: here the front of the password. The
+    record is the fixed text, never the exception's."""
+    port = vault.nodes["first"]["port"]
+    url = f"redis://{BATCH_USER}:{ALPHA_PASSWORD_FRONT}/{PASSWORD_TAIL}@127.0.0.1:{port}/0"
+    run = RunnerProcess(vault.argv(redis_urls=[url]), _env(vault))
+    record = _failure_record(vault, run)
+    assert record == "failed to initialize runtime vault redis client"
+    _assert_carries_none(
+        vault,
+        run,
+        record,
+        **{"the front of the password": ALPHA_PASSWORD_FRONT, "the tail of the password": PASSWORD_TAIL},
+    )

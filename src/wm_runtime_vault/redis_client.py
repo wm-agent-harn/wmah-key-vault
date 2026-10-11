@@ -98,15 +98,22 @@ def redis_urls_from_env() -> list[str] | None:
     Supplying the URL via environment keeps the Redis password out of process
     argv, which any local user can read through world-readable
     /proc/<pid>/cmdline on a shared host. Candidates are whitespace-separated
-    so an HA pair fits in one variable — a URL cannot contain unencoded
-    whitespace, so the split is unambiguous (a comma may legally appear in
-    userinfo). Unset or blank reads as "not configured"; an explicit
-    --redis-url flag always takes precedence at the call sites.
+    so an HA pair fits in one variable (a comma may legally appear in userinfo).
+    Unset or blank reads as "not configured"; an explicit --redis-url flag always
+    takes precedence at the call sites.
 
-    A redis:// or rediss:// candidate whose path is not empty, '/' or '/<db>', or
-    whose port does not parse, raises RuntimeVaultRedisUrlError naming the
-    variable and the candidate's position — never the value, which carries the
-    password. Whether a db is given at all is left to the deployment checks.
+    The split is unambiguous only for well-formed URLs. A password with an
+    unencoded space splits into a front that is itself a valid URL —
+    `redis://user:48213` is host `user`, port 48213 — and a tail that starts in
+    the middle of the password. Recognizing the front is impossible (it reads as
+    an ordinary host), so the tail is what gets refused: it cannot carry a
+    `scheme://`, and every candidate must be redis://, rediss:// or unix://.
+
+    A candidate with any other scheme or none, or a redis:// or rediss:// one
+    whose path is not empty, '/' or '/<db>' or whose port does not parse, raises
+    RuntimeVaultRedisUrlError naming the variable and the candidate's position —
+    never the value, which carries the password. Whether a db is given at all is
+    left to the deployment checks.
     """
     raw = os.environ.get(REDIS_URL_ENV)
     if raw is None:
@@ -116,8 +123,9 @@ def redis_urls_from_env() -> list[str] | None:
         if _malformed_redis_candidate(url):
             raise RuntimeVaultRedisUrlError(
                 f"{REDIS_URL_ENV} candidate #{position} is not a well-formed redis:// URL "
-                "(the path must be empty or /<db number>, and the port a number); "
-                "candidates are separated by whitespace, not commas"
+                "(the scheme must be redis://, rediss:// or unix://, the path empty or "
+                "/<db number>, and the port a number); candidates are separated by "
+                "whitespace, not commas, so whitespace in a password must be percent-encoded"
             )
     return urls or None
 
@@ -125,8 +133,13 @@ def redis_urls_from_env() -> list[str] | None:
 def _malformed_redis_candidate(url: str) -> bool:
     try:
         parts = urlsplit(url)
-        if parts.scheme not in _TCP_REDIS_SCHEMES:
+        # unix:// is not checked: its path is the socket file and ?db= the db.
+        if parts.scheme == "unix":
             return False
+        # Anything else that is not redis(s):// is refused, scheme-less included: that
+        # is the tail of a password split at a space (see redis_urls_from_env).
+        if parts.scheme not in _TCP_REDIS_SCHEMES:
+            return True
         # Parsed on access: ValueError unless it is a number in 0-65535.
         _ = parts.port
     except ValueError:
