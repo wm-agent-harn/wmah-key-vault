@@ -88,9 +88,9 @@ def scrypt_maxmem(n: int, r: int, p: int) -> int:
     return 128 * r * p + 128 * r * (n + 2)
 
 
-def _scrypt(password: str, operator: Operator) -> bytes:
+def _scrypt(secret: bytes, operator: Operator) -> bytes:
     return hashlib.scrypt(
-        password.encode("utf-8"),
+        secret,
         salt=operator.salt,
         n=operator.n,
         r=operator.r,
@@ -107,7 +107,7 @@ def format_operator(user: str, password: str) -> str:
     issued = Operator(
         user=user, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, salt=salt, hash=bytes(SCRYPT_KEY_LEN)
     )
-    digest = _scrypt(password, issued)
+    digest = _scrypt(password.encode("utf-8"), issued)
     parameters = f"{SCRYPT_N}${SCRYPT_R}${SCRYPT_P}"
     return f"{user}:scrypt${parameters}${b64url_encode(salt)}${b64url_encode(digest)}"
 
@@ -122,7 +122,9 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
     Every entry must carry the same scrypt parameters (N, r, p and hash length). An unknown
     name is verified against a dummy with those parameters (dummy_operator), so an entry
     with others would answer in a different time and the time would tell names apart
-    (kv#80).
+    (kv#80). None may be weaker than the issued N, r and p: failed sign-ins are not limited
+    (kv#86), so the scrypt cost is what bounds how fast a password can be guessed, and a
+    weaker roster would raise that bound for every name, unknown ones included (kv#85).
     """
     entries = [entry.strip() for entry in _ENTRY_SEPARATOR_RE.split(raw)]
     operators: list[Operator] = []
@@ -157,7 +159,15 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
             raise OperatorFormatError(
                 f"operator entry #{position} has a salt shorter than {MIN_SALT_LEN} bytes"
             )
-        parameters = (int(match.group(1)), int(match.group(2)), int(match.group(3)), len(digest))
+        n, r, p = (int(match.group(index)) for index in (1, 2, 3))
+        if n < SCRYPT_N or r < SCRYPT_R or p < SCRYPT_P:
+            raise OperatorFormatError(
+                f"operator entry #{position} uses scrypt parameters below the issued "
+                f"N={SCRYPT_N}, r={SCRYPT_R}, p={SCRYPT_P} — with no sign-in limit, the scrypt "
+                "cost is what bounds guessing; re-issue it with "
+                "python -m wm_runtime_vault.admin.credential"
+            )
+        parameters = (n, r, p, len(digest))
         if operators and parameters != _parameters(operators[0]):
             raise OperatorFormatError(
                 f"operator entry #{position} uses scrypt parameters (N, r, p or hash length) "
@@ -166,14 +176,7 @@ def parse_operators(raw: str) -> tuple[Operator, ...]:
                 "python -m wm_runtime_vault.admin.credential"
             )
         operators.append(
-            Operator(
-                user=user,
-                n=int(match.group(1)),
-                r=int(match.group(2)),
-                p=int(match.group(3)),
-                salt=salt,
-                hash=digest,
-            )
+            Operator(user=user, n=n, r=r, p=p, salt=salt, hash=digest)
         )
     return tuple(operators)
 
@@ -209,7 +212,7 @@ def probe_operator(operator: Operator, *, position: int) -> None:
     would otherwise pass start-up and fail on the first login — ops-console review MED-2.
     """
     try:
-        _scrypt("startup-probe", operator)
+        _scrypt(b"startup-probe", operator)
     except (ValueError, OverflowError, MemoryError) as exc:
         raise OperatorFormatError(
             f"operator entry #{position} carries scrypt parameters this runtime cannot "
@@ -226,7 +229,13 @@ async def verify_password(operators: Sequence[Operator], user: str, password: st
     """
     operator = next((candidate for candidate in operators if candidate.user == user), None)
     target = operator if operator is not None else dummy_operator(operators)
-    digest = await asyncio.to_thread(_scrypt, password, target)
+    # surrogatepass: a JSON sign-in can carry a lone surrogate, which strict UTF-8 refuses —
+    # that was a 500 (kv#84). Credentials are issued from strictly encoded text
+    # (format_operator), and for such text surrogatepass gives the same bytes, so every
+    # issued password verifies as before. With a lone surrogate the bytes are not valid
+    # UTF-8 and match no issued password: a wrong password, checked like one.
+    secret = password.encode("utf-8", "surrogatepass")
+    digest = await asyncio.to_thread(_scrypt, secret, target)
     return operator is not None and hmac.compare_digest(digest, target.hash)
 
 

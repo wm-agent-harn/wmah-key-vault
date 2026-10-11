@@ -404,6 +404,64 @@ def test_an_operators_sign_in_between_failures_leaves_both_names_answering_alike
         assert known.content == other.content
 
 
+# What JSON can carry and strict UTF-8 cannot encode: a high and a low half of a pair, alone.
+LONE_SURROGATES = ("\ud800", "\udc80")
+
+
+def _login_as_json_text(client: AdminClient, user: str, password: str) -> httpx.Response:
+    # json.dumps writes a lone surrogate as the escape \ud800 — valid JSON in ASCII — and the
+    # app's json.loads turns it back into the lone code point.
+    body = json.dumps({"user": user, "password": password}).encode("ascii")
+    return client.request(
+        "POST", LOGIN_PATH, content=body, headers={"content-type": "application/json"},
+        with_session=False,
+    )
+
+
+def test_a_lone_surrogate_in_the_password_or_name_is_answered_like_a_wrong_password(
+    backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """kv#84: text that strict UTF-8 cannot encode answered 500. It must answer exactly as a
+    wrong password does — 401, the same body and headers — after the same scrypt check, for
+    an operator's name and an unknown one, in the password or in the name."""
+    cases = [
+        (user, password)
+        for surrogate in LONE_SURROGATES
+        for user, password in (
+            (OPERATOR, f"wrong{surrogate}"),
+            (OPERATOR, f"{OPERATOR_PASSWORD}{surrogate}"),  # the right password, plus one
+            ("no-such-operator", f"wrong{surrogate}"),
+            (f"{OPERATOR}{surrogate}", "wrong"),
+            (surrogate, surrogate),
+        )
+    ]
+    baseline: list[tuple[httpx.Response, float]] = []
+    answers: dict[tuple[str, str], list[tuple[httpx.Response, float]]] = {c: [] for c in cases}
+    with running_app(backend, monkeypatch) as client:
+        # Alternating, so a warm-up cost on the first requests lands on every case.
+        for attempt in range(3):
+            for case, recorded in [((OPERATOR, f"wrong-{attempt}"), baseline), *answers.items()]:
+                started = time.perf_counter()
+                response = _login_as_json_text(client, *case)
+                recorded.append((response, time.perf_counter() - started))
+    reference = baseline[0][0]
+    assert reference.status_code == 401
+
+    def headers(response: httpx.Response) -> dict[str, str]:
+        return {name: value for name, value in response.headers.items() if name != "date"}
+
+    statuses = [response.status_code for recorded in answers.values() for response, _ in recorded]
+    assert statuses.count(500) == 0 and set(statuses) == {401}, sorted(set(statuses))
+    baseline_time = statistics.median(t for _, t in baseline)
+    for case, recorded in answers.items():
+        for response, _ in recorded:
+            assert response.content == reference.content, case
+            assert headers(response) == headers(reference), case
+        # The scrypt check still ran: a short cut would answer in a fraction of the time.
+        ratio = statistics.median(t for _, t in recorded) / baseline_time
+        assert 0.5 < ratio < 2.0, (case, ratio)
+
+
 def test_a_sign_in_that_is_not_json_is_refused_before_it_is_checked(
     backend, monkeypatch: pytest.MonkeyPatch
 ) -> None:

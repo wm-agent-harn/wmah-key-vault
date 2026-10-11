@@ -117,13 +117,16 @@ def test_each_required_variable_missing_or_blank_refuses_to_start(env, name: str
         (REDIS_URL_ENV, f"redis://etluser:{CANARY}@redis-a:6379,redis://etluser:{CANARY}@redis-b:6379"),
         (OPERATORS_ENV, f"alice:{CANARY}"),
         (OPERATORS_ENV, f"{CANARY}|x:scrypt$16384$8$1$AAAA$BBBB"),
-        # Full-length salt and hash, so it is the parameter probe that refuses.
-        (OPERATORS_ENV, f"alice:scrypt$3$8$1${auth.b64url_encode(bytes(16))}${auth.b64url_encode(bytes(32))}"),
+        # Full-length salt and hash, and N above the floor but no power of two, so it is the
+        # parameter probe that refuses.
+        (OPERATORS_ENV, f"alice:scrypt$16385$8$1${auth.b64url_encode(bytes(16))}${auth.b64url_encode(bytes(32))}"),
+        # Below the issued scrypt parameters (kv#85).
+        (OPERATORS_ENV, f"{CANARY}:scrypt$1024$8$1${auth.b64url_encode(bytes(16))}${auth.b64url_encode(bytes(32))}"),
         # CANARY is valid base64url: 14 bytes, short of the 32-byte hash / 16-byte salt.
         (OPERATORS_ENV, f"alice:scrypt$16384$8$1${auth.b64url_encode(bytes(16))}${CANARY}"),
         (OPERATORS_ENV, f"alice:scrypt$16384$8$1${CANARY}${auth.b64url_encode(bytes(32))}"),
         # Mixed scrypt parameters (kv#80 1R): an unknown name is timed with entry #1's.
-        (OPERATORS_ENV, f"{OPERATOR_LINE};{CANARY}:scrypt$8192$8$1${auth.b64url_encode(bytes(16))}${auth.b64url_encode(bytes(32))}"),
+        (OPERATORS_ENV, f"{OPERATOR_LINE};{CANARY}:scrypt$32768$8$1${auth.b64url_encode(bytes(16))}${auth.b64url_encode(bytes(32))}"),
         (SESSION_KEY_ENV, f"{CANARY[:20]}"),
         (DATABASE_URL_ENV, f"host=db password={CANARY} 'unterminated"),
         (SESSION_TTL_ENV, "0"),
