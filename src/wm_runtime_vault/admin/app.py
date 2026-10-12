@@ -73,6 +73,7 @@ from wm_runtime_vault.master_key import (
 from wm_runtime_vault.models import (
     RuntimeVaultAuditError,
     RuntimeVaultCryptoError,
+    RuntimeVaultNoActiveVersionError,
     RuntimeVaultNotFoundError,
     RuntimeVaultPermissionError,
     RuntimeVaultSecretMetadata,
@@ -432,6 +433,11 @@ def create_app(
             RequestValidationError: _validation_error,
             ApiError: _api_error,
             RuntimeVaultNotFoundError: _fixed(404, "not_found", "no such secret or version"),
+            # A NotFound subclass, matched first by its own class: the path exists but has
+            # no active version, so there is nothing to switch off (deactivate).
+            RuntimeVaultNoActiveVersionError: _fixed(
+                409, "no_active_version", "this path has no active version to switch off"
+            ),
             RuntimeVaultPermissionError: _fixed(
                 403, "redis_permission_denied", "the Redis account refused this operation"
             ),
@@ -590,6 +596,31 @@ def create_app(
                 )
             )
         return {**asdict(activation), "restart_required": service == ADMIN_SERVICE_SEGMENT}
+
+    @app.post(f"{API_PREFIX}/secrets/{{env}}/{{service}}/{{name}}/deactivate")
+    async def deactivate(
+        env: str,
+        service: str,
+        name: str,
+        user: str = Depends(_current_user),
+    ) -> dict[str, Any]:
+        path = _path_from_segments(env, service, name)
+        env, service, name = path.split("/", 2)
+        # The app's own secrets reach it only at start, and a path with no active version
+        # stops that start: switching one off here would lock the app out at its next
+        # restart, with nothing left in this UI to switch it back on. Refused before the key
+        # is read or Redis is touched, so the refusal writes and records nothing.
+        if service == ADMIN_SERVICE_SEGMENT:
+            raise ApiError(
+                403,
+                "own_secret_refused",
+                "the app's own secrets are not switched off here: its next start would fail",
+            )
+        with _refused_input():
+            deactivation = await run_keyed(
+                lambda store: store.deactivate_secret(path, actor=user)
+            )
+        return asdict(deactivation)
 
     @app.post(f"{API_PREFIX}/secrets/{{env}}/{{service}}/{{name}}/reveal")
     async def reveal(

@@ -112,6 +112,7 @@ def test_every_api_and_auth_route_refuses_a_request_without_a_session(
             ("GET", OVERVIEW, None),
             ("POST", SECRETS, {"path": PATH, "value": "CANARY-unauth", "activate": True}),
             ("POST", secret_url(PATH, "/activate"), {"version": "v2"}),
+            ("POST", secret_url(PATH, "/deactivate"), None),
             ("POST", secret_url(PATH, "/reveal"), {"reason": REASON}),
             ("GET", f"{API_PREFIX}/no-such-route", None),
         ]:
@@ -277,6 +278,8 @@ def test_every_state_changing_route_requires_the_sessions_csrf_token(
             (SECRETS, {"path": PATH, "value": "CANARY-csrf-write", "activate": False}),
             (secret_url(PATH, "/activate"), {"version": "v2"}),
             (secret_url(PATH, "/reveal"), {"reason": REASON}),
+            # After reveal in the control pass below: it reads the active version.
+            (secret_url(PATH, "/deactivate"), None),
             (LOGOUT_PATH, None),
         ]
         before_entries, before = backend.entries(), backend.snapshot()
@@ -577,7 +580,7 @@ def test_secret_detail_shows_one_path_and_404s_an_absent_one(
 # --- the master-key opt-in ---------------------------------------------------------------------
 
 
-def test_without_the_key_opt_in_only_write_activate_and_reveal_are_refused(
+def test_without_the_key_opt_in_only_write_activate_deactivate_and_reveal_are_refused(
     backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes
 ) -> None:
     _seed(backend, master_key)
@@ -588,6 +591,7 @@ def test_without_the_key_opt_in_only_write_activate_and_reveal_are_refused(
         refused = [
             client.post(SECRETS, json={"path": PATH, "value": "CANARY-keyless", "activate": True}),
             client.post(secret_url(PATH, "/activate"), json={"version": "v2"}),
+            client.post(secret_url(PATH, "/deactivate")),
             client.post(secret_url(PATH, "/reveal"), json={"reason": REASON}),
         ]
         for response in refused:
@@ -602,7 +606,7 @@ def test_without_the_key_opt_in_only_write_activate_and_reveal_are_refused(
 
 
 @pytest.mark.parametrize("source", ["dev opt-in without a key file", "key file outside the credential dirs"])
-def test_a_configured_key_that_cannot_be_loaded_refuses_the_same_three(
+def test_a_configured_key_that_cannot_be_loaded_refuses_the_same_four(
     backend, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
 ) -> None:
     seed_key = secrets.token_bytes(32)
@@ -620,6 +624,7 @@ def test_a_configured_key_that_cannot_be_loaded_refuses_the_same_three(
         for response in (
             client.post(SECRETS, json={"path": PATH, "value": "CANARY-nokey", "activate": True}),
             client.post(secret_url(PATH, "/activate"), json={"version": "v2"}),
+            client.post(secret_url(PATH, "/deactivate")),
             client.post(secret_url(PATH, "/reveal"), json={"reason": REASON}),
         ):
             assert response.status_code == 503, response.text
@@ -684,6 +689,79 @@ def test_writes_to_the_apps_own_secrets_report_that_a_restart_applies_them(
     assert own.status_code == 200 and own.json()["restart_required"] is True
     assert activated.status_code == 200 and activated.json()["restart_required"] is True
     assert other.status_code == 200 and other.json()["restart_required"] is False
+
+
+# --- switching a path off (kv#90) ---------------------------------------------------------------
+
+
+def test_deactivate_switches_the_path_off_and_activate_turns_it_back_on(
+    backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes
+) -> None:
+    _seed(backend, master_key)
+    with running_app(backend, monkeypatch, **KEYED) as client:
+        client.signed_in()
+        mark = len(backend.entries())
+        response = client.post(secret_url(PATH, "/deactivate"))
+        assert response.status_code == 200, response.text
+        assert response.json() == {"path": PATH, "prior_active_version": "v1"}
+        no_plaintext(response.text, VALUE_V1, VALUE_V2)
+        detail = client.get(secret_url(PATH)).json()
+        assert detail["active_version"] is None
+        assert [v["version"] for v in detail["versions"]] == ["v1", "v2"]
+        reactivated = client.post(secret_url(PATH, "/activate"), json={"version": "v1"})
+        assert reactivated.status_code == 200, reactivated.text
+        assert client.get(secret_url(PATH)).json()["active_version"] == "v1"
+    lifecycle = [e for e in backend.entries()[mark:] if e["event_type"] != "read_access"]
+    assert [(e["event_type"], e.get("prior_active_version")) for e in lifecycle] == [
+        ("secret_deactivate", "v1"),
+        ("secret_activate", None),
+    ]
+    deactivated = lifecycle[0]
+    assert deactivated["secret_path"] == PATH
+    assert deactivated["actor"] == OPERATOR and deactivated["provenance"] == "admin_ui"
+    assert "active_version" not in deactivated
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        secret_url(OWN_PATH, "/deactivate"),
+        # Judged on the canonical segment, as restart_required is: padding is not a way past.
+        f"{API_PREFIX}/secrets/dev/%20wmah-vault-admin%20/WMAH_VAULT_ADMIN_SESSION_KEY/deactivate",
+    ],
+    ids=["own-secret", "own-secret-padded"],
+)
+def test_deactivate_refuses_the_apps_own_secrets_with_nothing_written_or_recorded(
+    backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes, url: str
+) -> None:
+    backend.seed(master_key, OWN_PATH, "CANARY-own", "o1", activate=True)
+    with running_app(backend, monkeypatch, **KEYED) as client:
+        client.signed_in()
+        before_entries, before = backend.entries(), backend.snapshot()
+        response = client.post(url)
+        assert response.status_code == 403, response.text
+        assert response.json()["error"] == "own_secret_refused"
+        assert backend.entries() == before_entries
+        assert backend.snapshot() == before
+        assert client.get(secret_url(OWN_PATH)).json()["active_version"] == "o1"
+
+
+def test_deactivate_of_a_path_with_no_active_version_or_no_path_records_nothing(
+    backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes
+) -> None:
+    _seed(backend, master_key)
+    with running_app(backend, monkeypatch, **KEYED) as client:
+        client.signed_in()
+        before_entries, before = backend.entries(), backend.snapshot()
+        # OTHER_PATH holds a version that was never activated.
+        inactive = client.post(secret_url(OTHER_PATH, "/deactivate"))
+        absent = client.post(secret_url("dev/wmah-demo/NEVER_WRITTEN", "/deactivate"))
+        assert inactive.status_code == 409, inactive.text
+        assert inactive.json()["error"] == "no_active_version"
+        assert absent.status_code == 404, absent.text
+        assert absent.json()["error"] == "not_found"
+        assert backend.entries() == before_entries
+        assert backend.snapshot() == before
 
 
 def test_write_refuses_an_empty_oversized_or_malformed_request(
@@ -832,6 +910,7 @@ def test_a_nul_in_any_text_that_reaches_the_audit_trail_is_refused_before_redis(
                 ),
                 "invalid_path",
             ),
+            (client.post(f"{API_PREFIX}/secrets/dev/wmah-demo/API%00TOKEN/deactivate"), "invalid_path"),
             (client.get(AUDIT, params={"actor": "alice\x00"}), "invalid_filter"),
             (
                 client.get(
@@ -921,7 +1000,8 @@ def test_no_route_accepts_delete(
         before = backend.snapshot()
         for path in (
             LOGIN_PATH, SESSION_PATH, LOGOUT_PATH, INVENTORY, SECRETS, secret_url(PATH),
-            secret_url(PATH, "/activate"), secret_url(PATH, "/reveal"), AUDIT, OVERVIEW,
+            secret_url(PATH, "/activate"), secret_url(PATH, "/deactivate"),
+            secret_url(PATH, "/reveal"), AUDIT, OVERVIEW,
             f"{BASE_PATH}/",
         ):
             response = client.request("DELETE", path)

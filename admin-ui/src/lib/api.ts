@@ -6,6 +6,7 @@
 import type {
   ActivateResult,
   AuditPage,
+  DeactivateResult,
   Inventory,
   Overview,
   RevealResult,
@@ -156,6 +157,18 @@ export function describeApiError(error: ApiError): ErrorDescription {
         "conflict",
         "버전 충돌",
         "같은 버전이 이미 있습니다. 다시 시도하세요."
+      )
+    case "no_active_version":
+      return make(
+        "conflict",
+        "이미 꺼져 있습니다",
+        "이 경로에는 활성 버전이 없습니다. 화면을 새로고침하세요."
+      )
+    case "own_secret_refused":
+      return make(
+        "permission",
+        "관리 앱 자신의 시크릿은 끌 수 없습니다",
+        "끄면 다음 재시작에 앱이 기동하지 못하고, 이 화면으로는 다시 켤 수 없습니다."
       )
     case "unsupported_media_type":
       return make(
@@ -444,6 +457,17 @@ export class ApiClient {
       "POST",
       secretApiPath(env, service, secretName, "/activate"),
       { version }
+    )
+  }
+
+  deactivate(
+    env: string,
+    service: string,
+    secretName: string
+  ): Promise<DeactivateResult> {
+    return this.send(
+      "POST",
+      secretApiPath(env, service, secretName, "/deactivate")
     )
   }
 
