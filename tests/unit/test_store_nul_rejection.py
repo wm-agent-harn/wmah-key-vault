@@ -108,6 +108,10 @@ CASES: list[tuple[str, str, Call]] = [
          env="prod", service="wm-lag", secret_name="DATABASE_URL", version="rv_v1", actor=v)),
     ("delete-actor", ACTOR,
      lambda s, v: s.delete_secret(PATH, actor=v)),
+    ("deactivate-actor", ACTOR,
+     lambda s, v: s.deactivate_secret(PATH, actor=v)),
+    ("deactivate-path", "DATABASE_URL",
+     lambda s, v: s.deactivate_secret(f"prod/wm-lag/{v}", actor=ACTOR)),
 ]
 
 

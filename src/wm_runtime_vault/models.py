@@ -233,6 +233,12 @@ class RuntimeVaultSecretDeletion:
 
 
 @dataclass(frozen=True)
+class RuntimeVaultDeactivation:
+    path: str
+    prior_active_version: str | None
+
+
+@dataclass(frozen=True)
 class RuntimeVaultActivation:
     path: str
     version: str

@@ -77,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--actor",
-        help="Actor recorded in write/activate/delete audit events; "
+        help="Actor recorded in write/activate/deactivate/delete audit events; "
         "defaults to the Redis ACL WHOAMI principal.",
     )
 
@@ -95,6 +95,13 @@ def build_parser() -> argparse.ArgumentParser:
     activate_parser = subparsers.add_parser("activate")
     activate_parser.add_argument("path")
     activate_parser.add_argument("--version", required=True)
+
+    deactivate_parser = subparsers.add_parser(
+        "deactivate",
+        help="Remove the path's activation pointer; versions stay. Jobs that read the "
+        "path fail from their next start; turn it back on with activate.",
+    )
+    deactivate_parser.add_argument("path")
 
     get_parser = subparsers.add_parser(
         "get",
@@ -182,6 +189,8 @@ async def run_command(args: argparse.Namespace) -> dict[str, Any]:
             return await _run_write(store, args, await _resolve_actor(redis_client, args))
         if args.command == "activate":
             return await _run_activate(store, args, await _resolve_actor(redis_client, args))
+        if args.command == "deactivate":
+            return await _run_deactivate(store, args, await _resolve_actor(redis_client, args))
         if args.command == "get":
             return await _run_get(store, args)
         if args.command == "list":
@@ -223,6 +232,11 @@ async def _run_activate(store: RuntimeVaultStore, args: argparse.Namespace, acto
         actor=actor,
     )
     return {"path": path, "activation": asdict(activation)}
+
+
+async def _run_deactivate(store: RuntimeVaultStore, args: argparse.Namespace, actor: str) -> dict[str, Any]:
+    path, _, _, _ = _split_path(args.path)
+    return asdict(await store.deactivate_secret(path, actor=actor))
 
 
 async def _run_get(store: RuntimeVaultStore, args: argparse.Namespace) -> dict[str, Any]:

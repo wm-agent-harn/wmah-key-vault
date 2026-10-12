@@ -108,7 +108,7 @@ ssh -L 18443:127.0.0.1:18443 <dev-server>
   주소다. kv#80 실측: 전에는 `http://127.0.0.1:<포트>/vault-admin/` 였다. nginx 의 `proxy_redirect` 기본값이
   이를 고쳐 주는 것은 `proxy_pass` 가 보낸 `Host` 와 같은 주소를 가리킬 때뿐이었다.
 - 개요 화면의 경고 「마스터 키 opt-in 없음」은 이 배포가 키 없이 떠 있다는 뜻이다. 조회는 되지만 쓰기·활성
-  전환·평문 보기는 `503 master_key_disabled` 다. opt-in 은 했는데 키를 못 읽으면 `503 master_key_unavailable`
+  전환·끄기·평문 보기는 `503 master_key_disabled` 다. opt-in 은 했는데 키를 못 읽으면 `503 master_key_unavailable`
   이고, 키 소스(#342 배포 문서)를 점검한다(`admin/app.py` `_request_master_key`).
 
 ### 로그인과 세션
@@ -294,7 +294,7 @@ systemctl --user restart wmah-vault-admin.service
 ```
 
 실측: CLI 활성 전환도 `secret_activate` 와 `prior_active_version` 을 남긴다. CLI 이벤트에는 provenance 가 없다.
-쓰기·전환·삭제의 actor 는 `--actor` 값이고, 주지 않으면 Redis `ACL WHOAMI` 사용자다(`cli_admin.py`
+쓰기·전환·끄기·삭제의 actor 는 `--actor` 값이고, 주지 않으면 Redis `ACL WHOAMI` 사용자다(`cli_admin.py`
 `_resolve_actor`, 실측 `actor default`). 운영자 이름을 남기려면 `--actor` 를 준다.
 
 ## 3. 회전
@@ -361,6 +361,56 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
 때도 같은 절차를 쓴다(실측: v1 → v2 → v1 전환에서 마지막 행의 `prior_active_version` = v2). 자기 시크릿을
 롤백하면 응답이 `restart_required: true` 다. 앱이 이미 기동을 거부한다면 2절 「UI 없이 복구」로 간다.
 
+### 끄기와 다시 켜기
+
+끄기는 경로의 **활성 포인터만 지운다**(kv#90). 버전·암호문·메타는 그대로 남는다. 그래서 경로는 활성화 없이
+쓴 경로와 같은 상태가 된다. `env check` 는 `no_active_version` 을 보고하고, 러너는
+`runtime vault secret has no active version` 으로 멈춘다(`store.py` `deactivate_secret`·`resolution_status`·
+`read_latest`, `tests/integration/test_real_redis_deactivate.py`).
+
+1. **효과가 나는 때.** 소비자는 기동할 때만 활성 버전을 받는다(3절 3단계). 그래서 이 경로를 읽는 잡은 **다음
+   실행부터** 실패한다. 이미 돌고 있는 프로세스는 값을 그대로 갖고 있다. 상주 서비스는 다음 재기동에서 실패한다.
+2. **끄기.** 시크릿 화면의 「끄기」 → 확인 창 → 확인. CLI 로는 아래처럼 한다. 출력은 `path` 와
+   `prior_active_version` 이다.
+
+   ```bash
+   wmah-secret --dev-key --redis-key-prefix wmah --actor <operator> deactivate <env>/<service>/<NAME>
+   ```
+
+   감사에는 `secret_deactivate` 1건이 남는다. 그 행의 `prior_active_version` 이 꺼진 버전이다. 끄기 Lua 가
+   포인터를 읽고 지우는 일을 한 번에 하므로, 동시에 활성 전환이 일어나도 이 호출이 실제로 지운 버전이 적힌다
+   (`store.py` `DEACTIVATE_SECRET_LUA`). 접근 리뷰에서 끈 기록은 `action=secret_deactivate` 로 거른다. sink 는 이
+   행을 lifecycle 로 분류해 무기한 보존한다. access 목록(`_ACCESS_EVENT_TYPES`)에 없는 타입이기 때문이다(wmah-data
+   `src/vault_audit_sink.py` `parse_stream_entry`). **ops-console 의 vault 패널로는 확인하지 않는다.**
+   wmah-ops-console#124 가 고쳐질 때까지 그 패널은 끈 경로를 active 로, 이 이벤트를 `activate` 로 보여 준다.
+   꺼졌는지는 관리 앱의 「활성 버전 없음」 배지, `wmah-secret inspect`, `env check` 로 확인한다.
+3. **거부.** 이미 꺼진 경로는 `409 no_active_version`, 없는 경로는 `404 not_found` 다. 둘 다 Redis 에 아무것도
+   쓰지 않고 감사도 남기지 않는다. CLI 도 같은 두 경우에 실패한다. 키 없이 띄운 배포에서는 쓰기·전환과 같이
+   `503 master_key_disabled` 다.
+4. **관리 앱 자신의 시크릿(`*/wmah-vault-admin/*`)은 UI 로 끌 수 없다**(`403 own_secret_refused`). 그 값은 앱이
+   기동할 때 읽으므로, 끄면 다음 재시작에서 앱이 기동을 거부한다. 그 뒤에는 UI 로 다시 켤 수 없다. CLI 로 끄는
+   것은 막지 않는다. CLI 로 끈 뒤 앱이 기동을 거부하면 2절 「UI 없이 복구」처럼 CLI `activate` 로 다시 켠다.
+   **공유 경로는 거부하지 않는다.** 거부는 서비스 세그먼트만 보고, 앱은 주입받은 DSN 이 어느 경로에서 왔는지
+   모른다. 그래서 앱이 기동할 때 함께 읽는 `prod/wmah-data/DATABASE_URL`(wmah-infra
+   `manifests/vault-admin.manifest.yaml` 의 `WMAH_VAULT_ADMIN_DATABASE_URL`)은 UI 로 끌 수 있다. 끄면 관리 앱과
+   이 경로를 읽는 모든 소비자가 다음 기동에서 실패한다. 소비자 목록은 wmah-infra 에서
+   `git grep -lF 'prod/wmah-data/DATABASE_URL' -- manifests` 로 본다(2026-10-12 기준 10개, LAG 관리 앱 포함).
+   관리 앱이 멈추면 UI 로 되돌릴 수 없다. 이때도 2절 「UI 없이 복구」처럼 CLI `activate` 로 다시 켠다.
+5. **다시 켜기.** 버전 표에서 켤 버전의 「활성화」를 누른다. 확인 창은 4절 3단계와 같고 현재 버전은 「(없음)」이다.
+   끄기 전 버전으로 되돌리려면 `secret_deactivate` 행의 `prior_active_version` 을 고른다. 4절처럼 주소창에서 본다.
+
+   ```
+   http://localhost:18443/vault-admin/api/audit?path=<env>/<service>/<NAME>&action=secret_deactivate&limit=5
+   ```
+
+   다시 켠 `secret_activate` 에는 `prior_active_version` 이 없다. 켜기 전에 활성 버전이 없었기 때문이다.
+   소비자 재기동·검증은 3절 3단계와 같다.
+
+**끄기는 원천 폐기가 아니다.** 값은 vault 에 그대로 있고 다시 켤 수 있다. 이미 그 값을 받은 프로세스나 사람이
+가진 사본도 그대로 유효하다. 유출이 의심되면 원천(DB 계정, API 제공자)에서 그 자격을 폐기해야 봉쇄다(6절
+「시크릿 유출이 의심될 때」). 경로를 통째로 지우는 것은 CLI `delete` 뿐이고 되돌릴 수 없다(3절 4단계). 끄기는
+되돌릴 수 있는 쪽이다.
+
 ## 5. 접근 리뷰
 
 ### 어디서 보나
@@ -400,7 +450,7 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 |---|---|---|
 | 평문 보기(사유가 있는 access 행) | **무기한** | i39, wmah-data#506 (V042 `reason`, prune 의 `reason IS NULL` 조건) |
 | 그 밖의 access 행(list·inspect·read·거부·복호화 실패) | 90일 (`VAULT_SINK_ACCESS_RETENTION_DAYS`) | wmah-data `src/vault_audit_sink.py` |
-| lifecycle 행(write·activate·delete) | 무기한 | 같은 파일 |
+| lifecycle 행(write·activate·deactivate·delete) | 무기한 | 같은 파일 |
 | Redis 감사 스트림 | 약 30일 버퍼 (`VAULT_SINK_STREAM_RETENTION_DAYS`) | 같은 파일 |
 
 90일보다 오래된 기간을 리뷰하면 평문 보기와 lifecycle 행만 남아 있다.
@@ -520,9 +570,10 @@ pg_dump -Fc -n vault_audit -f vault_audit-<UTC시각>.dump
 | `secret_write` | 새 버전 저장. `active_version` 은 쓰기 **후**의 활성 버전이다(활성화 안 했으면 기존 것) | `store.py` `write_secret`, 실측 |
 | `secret_write` 직후 `prior_active_version` 없는 `secret_activate` | 「바로 활성화」 쓰기 | 같은 함수, 실측 |
 | `secret_activate` + `prior_active_version` | 활성 전환·롤백. 값은 이 호출이 대체한 버전이고, 전에 활성 버전이 없었으면 비어 있다 | `store.py` `activate_secret` |
-| actor | 관리 앱 이벤트는 로그인한 운영자다. CLI 쓰기·전환·삭제는 `--actor` 값이고, 없으면 Redis `ACL WHOAMI` 사용자다. CLI `list`·`inspect`·`get` 과 러너 읽기에는 actor 가 없다. provenance 는 관리 앱 `admin_ui`, 러너 `gateway_bootstrap`/`batch_bootstrap`, CLI 없음(NULL) | `admin/app.py`, `cli_admin.py` `_resolve_actor`, README 「Bootstrap runner prerequisites」, 실측 |
+| `secret_deactivate` + `prior_active_version` | 경로 끄기(4절 「끄기와 다시 켜기」). 활성 포인터만 지웠다. 값은 이 호출이 지운 버전이다. 끄기 Lua 안에서 읽으므로 동시 전환이 있어도 그렇다. `active_version` 은 없다(끈 뒤에는 활성 버전이 없다). 그 경로를 읽는 잡은 다음 실행부터 실패한다 | `store.py` `deactivate_secret`, kv#90 |
+| actor | 관리 앱 이벤트는 로그인한 운영자다. CLI 쓰기·전환·끄기·삭제는 `--actor` 값이고, 없으면 Redis `ACL WHOAMI` 사용자다. CLI `list`·`inspect`·`get` 과 러너 읽기에는 actor 가 없다. provenance 는 관리 앱 `admin_ui`, 러너 `gateway_bootstrap`/`batch_bootstrap`, CLI 없음(NULL) | `admin/app.py`, `cli_admin.py` `_resolve_actor`, README 「Bootstrap runner prerequisites」, 실측 |
 
-**reveal 만 엄격하다.** 나머지 이벤트(쓰기·전환·list·inspect·runner 읽기)는 best-effort 다. 스트림 기록이
+**reveal 만 엄격하다.** 나머지 이벤트(쓰기·전환·끄기·list·inspect·runner 읽기)는 best-effort 다. 스트림 기록이
 실패해도 작업은 성공하고 `runtime_vault_audit_emit_failure` 가 로그에 남을 뿐이다(`store.py`
 `_emit_audit_stream`). lifecycle 행이 없다고 그 일이 없었던 것은 아니다. 무엇이 저장되고 활성인지의 기준은
 Redis(버전 표, `wmah-secret inspect`)다. 관리 앱은 요청마다 `ROLE` 로 master 를 다시 확인한다. 그래서
@@ -562,7 +613,7 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 | **`wm_user` 가 `vault_audit` 소유자 — 읽기 전용은 버그 방지일 뿐** | 감사 검색은 공유 `wm_user` DSN 을 쓰고, 모든 트랜잭션을 `BEGIN READ ONLY` 로 연다. 그러나 소유자라서 탈취된 앱은 읽기·쓰기 트랜잭션을 열어 감사 행을 지울 수 있다 | `127.0.0.1` 바인드(공개 포트도 nginx 를 거친다), 로그인·CSRF, 사고 때 `pg_dump -n vault_audit` 선보존(6절) | i38 (`wm_user` `CREATEROLE=false`, DBA 요청 안 함), 계획 v3 §2·§10 |
 | **자기 시크릿 UI 쓰기 허용** | 운영자 목록·세션 키 등 `*/wmah-vault-admin/*` 를 UI 로 바꿀 수 있다. 탈취된 세션은 자기 지속성을 심을 수 있다 | 감사 대상, 재시작 시점에만 적용, 화면 경고와 개요 「자기 시크릿 쓰기」, 2절 「재시작 전 확인」 | i40 (권고와 다른 사용자 결정), 계획 v3 §2 N8 |
 | **쿠키 포트 비격리** | 쿠키는 포트로 격리되지 않는다(RFC 6265 §8.5). 운영자 PC 의 다른 `localhost` 앱이 `/vault-admin/` 을 서빙하면 쿠키를 받는다. `Secure` 가 없으면 공개 host 이름의 어느 포트로 가는 평문 `http` 요청에도 실린다. `Secure` 는 기본값이 꺼짐이다. WebKit 이 평문 `http://localhost` 에서 버리기 때문이다(1절, kv#80 실측). `__Host-` 는 `Secure` 를 요구하고, Chrome 은 `http://localhost` 에서 이를 거부한다 | `HttpOnly`, `SameSite=Strict`, `Path=/vault-admin`, Host 허용목록, 작업 후 로그아웃(1절), 공개 포트 배포의 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1` | 계획 v3 §2 N4·N5 (httpwg/http-extensions#2605), kv#70, kv#80 |
-| **Redis 계정에 `ROLE` 필요** | 앱은 요청마다 `ROLE` 로 master 를 확인한다. `ROLE` 을 못 쓰는 계정이면 Redis 를 거치는 모든 `/api` 경로(인벤토리·상세·개요·쓰기·전환·평문 보기)가 `503 redis_unavailable` 이다. PG 만 읽는 감사 검색은 응답한다 | 배포 계정에 `ROLE` 허용(#342), 저널 `vault_admin_redis_role_probe_failure` | kv#70 리뷰(계획 v3 §3 C② N9), 실측(ACL `-role` 계정: 인벤토리·개요 503, 감사 검색 200) |
+| **Redis 계정에 `ROLE` 필요** | 앱은 요청마다 `ROLE` 로 master 를 확인한다. `ROLE` 을 못 쓰는 계정이면 Redis 를 거치는 모든 `/api` 경로(인벤토리·상세·개요·쓰기·전환·끄기·평문 보기)가 `503 redis_unavailable` 이다. PG 만 읽는 감사 검색은 응답한다 | 배포 계정에 `ROLE` 허용(#342), 저널 `vault_admin_redis_role_probe_failure` | kv#70 리뷰(계획 v3 §3 C② N9), 실측(ACL `-role` 계정: 인벤토리·개요 503, 감사 검색 200) |
 | **로그아웃 ≠ 세션 회수** | 세션은 서명 토큰이라 서버에 회수할 상태가 없다 | 세션 수명(0절 표), 운영자 제거나 세션 키 교체 + 재시작(1절) | kv#70 (README 「Risks accepted」), 실측 |
 | **운영자 ID 를 아는 누구나 그 비밀번호를 추측할 수 있다** | 로그인 실패 한도가 없다. 앞단 SNAT 과 루프백 도착 때문에 어떤 한도든 버킷 하나가 되어, 누구나 운영자를 잠글 수 있게 하므로 없앴다. 추측 속도는 scrypt 비용만큼이다(발급값보다 약한 목록은 기동 거부 — kv#85. 동시 4, 조용한 4-CPU 호스트 기준 초당 약 80회가 상한) | 비밀번호의 강도 — 무작위·충분한 길이(2절, 최소 12자), 없는 ID 도 똑같이 답함(ID 존재가 드러나지 않음), JSON 이 아닌 로그인은 비밀번호를 보기 전에 거부(415), 저널 `vault_admin_login_failure` 로 탐지 | 계획 v3 §3 C① N6, kv#70, kv#80, kv#86 (잠금 제거 — 2026-10-10 사용자 결정) |
 | **master key 를 든 프로세스의 로그인 화면이 인터넷에 열린다** | 공개 포트는 요청마다 마스터 키를 읽는 프로세스의 로그인을 누구에게나 노출한다. 앞에 IP 허용목록이 없다 | 비밀번호(scrypt)·CSRF, TLS 는 nginx 가 종단, 앱은 여전히 `127.0.0.1` 바인드 | kv#80 (2026-10-10 사용자 결정) |
@@ -585,5 +636,6 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 | `:28007` 인증서(ZeroSSL, `:28001`·LAG 와 공유)가 2026-11-12 에 만료된다. 갱신 담당이 정해지지 않았다 | 소유 이슈 없음 — 2026-10-29 이후 결정 |
 | 익명 로그인 홍수가 검증 슬롯을 채워 운영자 로그인이 503 이 된다(8절). ingress 에 속도 제한을 걸지 정해야 한다 | wmah-infra#352 (위 인증서 논의와 함께) |
 | sink 독성 항목 하나가 감사 복제 전체를 멈춤 | wmah-data#509 |
+| ops-console #vault 패널이 `secret_deactivate` 를 활성·activate 로 그린다 | wmah-ops-console#124 |
 | 마스터 키 교체·재암호화 절차 없음 | 소유 이슈 없음 — 리드 판단 |
 | 접근 리뷰 주기와 담당 | 정하지 않음 — 리드 판단 |

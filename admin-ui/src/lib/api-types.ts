@@ -48,6 +48,12 @@ export type ActivateResult = {
   restart_required: boolean
 }
 
+export type DeactivateResult = {
+  path: string
+  // The version this call switched off, as the vault recorded it.
+  prior_active_version: string | null
+}
+
 export type RevealResult = {
   path: string
   version: string

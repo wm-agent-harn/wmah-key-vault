@@ -302,8 +302,8 @@ export function OverviewView() {
           <TriangleAlertIcon />
           <AlertTitle>마스터 키 opt-in 없음</AlertTitle>
           <AlertDescription>
-            이 배포에서는 쓰기·활성 전환·평문 보기가 꺼져 있습니다. 조회는 계속
-            됩니다.
+            이 배포에서는 쓰기·활성 전환·끄기·평문 보기가 꺼져 있습니다. 조회는
+            계속 됩니다.
           </AlertDescription>
         </Alert>
       )}

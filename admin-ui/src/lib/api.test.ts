@@ -46,6 +46,8 @@ describe("describeApiError", () => {
     [403, "redis_permission_denied", "permission"],
     [404, "not_found", "not_found"],
     [409, "version_conflict", "conflict"],
+    [409, "no_active_version", "conflict"],
+    [403, "own_secret_refused", "permission"],
     [413, "body_too_large", "too_large"],
     [413, "value_too_large", "too_large"],
     [413, "http_413", "too_large"],

@@ -320,13 +320,17 @@ def test_vault_admin_runbook_audit_vocabulary_matches_the_code() -> None:
         (400, "host_not_allowed"),
         (401, "unauthenticated"),
         (500, "vault_record_unreadable"),
+        # Switching a path off (kv#90): the two refusals the runbook tells an operator about.
+        (403, "own_secret_refused"),
+        (409, "no_active_version"),
     } <= quoted_codes
 
     store_strings = _string_constants(STORE_SRC)
     quoted_values = set(re.findall(r"`(?:action|operation|outcome)=([a-z_]+)`", runbook))
     assert quoted_values <= store_strings, sorted(quoted_values - store_strings)
     assert {
-        "reveal", "authorized", "decrypt_failed", "read_access", "secret_activate"
+        "reveal", "authorized", "decrypt_failed", "read_access", "secret_activate",
+        "secret_deactivate",
     } <= quoted_values
     for field in ("prior_active_version", "reason", "can_decrypt"):
         assert field in _AUDIT_STREAM_ALLOWED_FIELDS
@@ -341,6 +345,30 @@ def test_vault_admin_runbook_audit_vocabulary_matches_the_code() -> None:
         "vault_admin_reveal_withheld",
         "runtime_vault_audit_emit_failure",
     } <= quoted_events
+
+
+def test_vault_admin_runbook_documents_switching_a_path_off() -> None:
+    """kv#90: the runbook says how to switch a path off and back on, through both the UI and
+    the CLI, and that doing so is not revocation at the source. The command it gives must
+    parse with the CLI's own parser, and the script it credits with atomicity must exist."""
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    rollback = runbook.split("## 4. 롤백", 1)[1].split("\n## ", 1)[0]
+    section = rollback.split("### 끄기와 다시 켜기", 1)[1]
+    assert "**끄기는 원천 폐기가 아니다.**" in section
+    assert "다음\n   실행부터** 실패한다" in section
+    command = "wmah-secret --dev-key --redis-key-prefix wmah --actor <operator> deactivate <env>/<service>/<NAME>"
+    assert command in section
+    args = build_admin_parser().parse_args(command.split()[1:])
+    assert (args.command, args.path, args.actor) == (
+        "deactivate", "<env>/<service>/<NAME>", "<operator>"
+    )
+    assert "`DEACTIVATE_SECRET_LUA`" in section
+    assert "DEACTIVATE_SECRET_LUA" in {
+        node.targets[0].id
+        for node in _tree(STORE_SRC).body
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+    }
+    assert "secret_deactivate" in _string_constants(STORE_SRC)
 
 
 def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_risk() -> None:

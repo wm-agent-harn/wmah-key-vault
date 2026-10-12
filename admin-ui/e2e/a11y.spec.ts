@@ -95,6 +95,13 @@ test.describe("accessibility", () => {
       await expectAccessible(page, "reveal dialog")
       await page.keyboard.press("Escape")
 
+      await page.getByRole("button", { name: "끄기", exact: true }).click()
+      await expect(
+        page.getByRole("alertdialog", { name: "경로 끄기" })
+      ).toBeVisible()
+      await expectAccessible(page, "deactivate dialog")
+      await page.keyboard.press("Escape")
+
       await page.getByRole("link", { name: "쓰기" }).click()
       await expect(page.getByLabel("값")).toBeVisible()
       await expectAccessible(page, "write")

@@ -4,6 +4,7 @@ import {
   EyeIcon,
   FilePlusIcon,
   HistoryIcon,
+  PowerOffIcon,
   Undo2Icon,
   ZapIcon,
 } from "lucide-react"
@@ -13,6 +14,10 @@ import {
   type ActivateTarget,
 } from "@/components/activate-dialog"
 import { AuditTable } from "@/components/audit-table"
+import {
+  DeactivateDialog,
+  type DeactivateTarget,
+} from "@/components/deactivate-dialog"
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
 import { RevealDialog, type RevealTarget } from "@/components/reveal-dialog"
@@ -199,6 +204,13 @@ export function SecretView({ secret }: { secret: SecretRef }) {
   const [revealTarget, setRevealTarget] = React.useState<RevealTarget | null>(
     null
   )
+  const [deactivateTarget, setDeactivateTarget] =
+    React.useState<DeactivateTarget | null>(null)
+  // Only an active path can be switched off, and never the app's own secrets: the
+  // backend refuses those (own_secret_refused), so the button is not offered.
+  const activeVersion = detail.isSuccess ? detail.data.active_version : null
+  const canDeactivate =
+    detail.isSuccess && activeVersion !== null && !detail.data.own_secret
 
   return (
     <div className="flex flex-col gap-4">
@@ -217,6 +229,18 @@ export function SecretView({ secret }: { secret: SecretRef }) {
           onRefresh={() => detail.refetch()}
           fetching={detail.isFetching}
         />
+        {canDeactivate && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              setDeactivateTarget({ secret, path, current: activeVersion })
+            }
+          >
+            <PowerOffIcon data-icon="inline-start" />
+            끄기
+          </Button>
+        )}
         <Button
           size="sm"
           render={<a href={routeHref({ name: "write", secret })} />}
@@ -229,7 +253,8 @@ export function SecretView({ secret }: { secret: SecretRef }) {
         <CardHeader>
           <CardTitle>버전</CardTitle>
           <CardDescription>
-            활성 전환·롤백은 확인 단계를 거치고, 평문 보기는 사유가 필요합니다.
+            활성 전환·롤백·끄기는 확인 단계를 거치고, 평문 보기는 사유가
+            필요합니다.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -253,6 +278,10 @@ export function SecretView({ secret }: { secret: SecretRef }) {
       <RevealDialog
         target={revealTarget}
         onClose={() => setRevealTarget(null)}
+      />
+      <DeactivateDialog
+        target={deactivateTarget}
+        onClose={() => setDeactivateTarget(null)}
       />
     </div>
   )

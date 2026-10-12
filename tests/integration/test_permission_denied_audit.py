@@ -91,6 +91,10 @@ def _delete_without_grant(store: RuntimeVaultStore) -> Awaitable[object]:
     return store.delete_secret("prod/wm-lag/DATABASE_URL")
 
 
+def _deactivate_without_grant(store: RuntimeVaultStore) -> Awaitable[object]:
+    return store.deactivate_secret("prod/wm-lag/DATABASE_URL")
+
+
 @pytest.mark.parametrize(
     ("operation", "expected_op", "expected_path", "expected_version", "expected_prefix"),
     [
@@ -99,8 +103,9 @@ def _delete_without_grant(store: RuntimeVaultStore) -> Awaitable[object]:
         (_write_without_grant, "write", "prod/wm-lag/NEW_SECRET", "rv_pd_new", ""),
         (_activate_without_grant, "activate", "prod/wm-lag/DATABASE_URL", "rv_pd_lag", ""),
         (_delete_without_grant, "delete", "prod/wm-lag/DATABASE_URL", "", ""),
+        (_deactivate_without_grant, "deactivate", "prod/wm-lag/DATABASE_URL", "", ""),
     ],
-    ids=["read", "inspect", "write", "activate", "delete"],
+    ids=["read", "inspect", "write", "activate", "delete", "deactivate"],
 )
 def test_denied_operation_raises_typed_error_and_audits_without_plaintext(
     caplog: pytest.LogCaptureFixture,
