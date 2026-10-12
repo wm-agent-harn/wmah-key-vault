@@ -24,6 +24,7 @@ from wm_runtime_vault.models import (
     RuntimeVaultActivation,
     RuntimeVaultAuditError,
     RuntimeVaultCryptoError,
+    RuntimeVaultDeactivation,
     RuntimeVaultEnvelope,
     RuntimeVaultMasterKeyRequiredError,
     RuntimeVaultNoActiveVersionError,
@@ -129,6 +130,23 @@ return {1, prior_active_version}
 """.strip()
 ACTIVATE_VERSION_LUA_SHA = hashlib.sha1(
     ACTIVATE_VERSION_LUA.encode("utf-8"),
+    usedforsecurity=False,
+).hexdigest()
+
+# Reading the pointer and deleting it are one script so that a concurrent activate cannot
+# land between them: the version it returns is the one this DEL removed, never one that a
+# racing activate had already replaced. Versions, envelopes and the path's meta are left as
+# they are — the path ends up exactly where a write without activation leaves it.
+DEACTIVATE_SECRET_LUA = """
+if redis.call("EXISTS", KEYS[1]) == 0 then
+  return 0
+end
+local prior_active_version = redis.call("HGET", KEYS[1], "version") or ""
+redis.call("DEL", KEYS[1])
+return {1, prior_active_version}
+""".strip()
+DEACTIVATE_SECRET_LUA_SHA = hashlib.sha1(
+    DEACTIVATE_SECRET_LUA.encode("utf-8"),
     usedforsecurity=False,
 ).hexdigest()
 
@@ -272,13 +290,13 @@ class RuntimeVaultStore:
         self._principal = principal
         # Metadata-only callers (wmah-secret list/inspect) construct the store without
         # a master key so operators can be granted read-only visibility without the
-        # decryption capability. Guarding is LOCAL and covers six methods, for two
+        # decryption capability. Guarding is LOCAL and covers seven methods, for two
         # different reasons: write_secret, read_latest, read_version, and reveal_version
-        # because they cannot do their work without the key at all; activate_secret and
-        # delete_secret because a keyless mutation would make "no master key" mean
-        # something other than read-only (#46). So a new method needs a top-of-method
-        # guard if EITHER it touches self._master_key — no type checker and no
-        # AttributeError will catch a miss — or it mutates stored state, even though it
+        # because they cannot do their work without the key at all; activate_secret,
+        # deactivate_secret and delete_secret because a keyless mutation would make "no
+        # master key" mean something other than read-only (#46). So a new method needs a
+        # top-of-method guard if EITHER it touches self._master_key — no type checker and
+        # no AttributeError will catch a miss — or it mutates stored state, even though it
         # will never read the key.
         self._master_key = (
             validate_runtime_vault_master_key(master_key) if master_key is not None else None
@@ -784,6 +802,60 @@ class RuntimeVaultStore:
             actor=actor,
         )
 
+    # Removes the activation pointer and nothing else, which lands the path in the state a
+    # write without activation already produces: resolution_status reports
+    # no_active_version and read_latest raises RuntimeVaultNoActiveVersionError, so a runner
+    # job that reads the path fails from its next start. Turning it back on is an ordinary
+    # activate of whichever version the operator picks.
+    #
+    # Guarded against a missing master key for the same reason as activate_secret, though
+    # nothing is decrypted: it is a state change, and "keyless means read-only" (#46).
+    #
+    # A path that has no pointer, or does not exist, is refused with nothing written and
+    # nothing recorded. The two are told apart only for the message, by the predicate
+    # resolution_status uses, so `deactivate` and `env check` agree about the same path.
+    async def deactivate_secret(
+        self,
+        path: str,
+        *,
+        actor: str | None = None,
+    ) -> RuntimeVaultDeactivation:
+        if self._master_key is None:
+            raise RuntimeVaultMasterKeyRequiredError("deactivate")
+        actor = canonical_audit_actor(actor)
+        canonical_path = canonical_runtime_vault_path(path)
+        async with self._permission_guard("deactivate", path=canonical_path, actor=actor):
+            deactivated, prior_active_version = await self._deactivate_path(
+                activation_key=self.activation_key(canonical_path),
+            )
+            if not deactivated:
+                if await self._redis.smembers(self.path_versions_key(canonical_path)):
+                    raise RuntimeVaultNoActiveVersionError(canonical_path)
+                raise RuntimeVaultNotFoundError(canonical_path)
+        _log_audit_event(
+            "runtime_vault_secret_deactivate",
+            level=logging.INFO,
+            runtime_vault_path=canonical_path,
+            runtime_vault_actor=actor or "",
+            runtime_vault_prior_active_version=prior_active_version or "",
+        )
+        await self._emit_audit_stream(
+            "secret_deactivate",
+            is_lifecycle=True,
+            secret_path=canonical_path,
+            # post-state: nothing is active, which is what NULL means downstream.
+            active_version=None,
+            # Returned by the script that deleted the pointer, so it is the version THIS
+            # call switched off even when an activate raced it.
+            prior_active_version=prior_active_version,
+            actor=actor or "",
+            outcome="ok",
+        )
+        return RuntimeVaultDeactivation(
+            path=canonical_path,
+            prior_active_version=prior_active_version,
+        )
+
     async def read_latest(self, path: str) -> RuntimeVaultResolvedSecret:
         # Guard here too, not only in read_version: a path with no activation pointer
         # raises NotFound below and never reaches read_version, so a keyless caller
@@ -1083,6 +1155,19 @@ class RuntimeVaultStore:
                 activated_at,
                 activated_by or "",
             ],
+        )
+        if not _script_result_succeeded(result):
+            return False, None
+        return True, _script_result_item(result[1]) or None
+
+    async def _deactivate_path(self, *, activation_key: str) -> tuple[bool, str | None]:
+        """Return (deactivated, prior_active_version)."""
+        result = await self._eval_pinned_script(
+            script_name="deactivate_secret",
+            script=DEACTIVATE_SECRET_LUA,
+            expected_sha=DEACTIVATE_SECRET_LUA_SHA,
+            numkeys=1,
+            keys_and_args=[activation_key],
         )
         if not _script_result_succeeded(result):
             return False, None

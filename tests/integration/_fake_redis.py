@@ -17,6 +17,7 @@ from wm_runtime_vault.bootstrap import (
 )
 from wm_runtime_vault.store import (
     ACTIVATE_VERSION_LUA_SHA,
+    DEACTIVATE_SECRET_LUA_SHA,
     DELETE_SECRET_LUA_SHA,
     WRITE_VERSION_LUA_SHA,
 )
@@ -154,6 +155,8 @@ class FakeRedis:
             return await self._eval_write_version(keys, args)
         if sha == ACTIVATE_VERSION_LUA_SHA:
             return await self._eval_activate_version(keys, args)
+        if sha == DEACTIVATE_SECRET_LUA_SHA:
+            return await self._eval_deactivate_secret(keys, args)
         if sha == DELETE_SECRET_LUA_SHA:
             return await self._eval_delete_secret(keys, args)
         raise RuntimeError(f"unexpected script sha {sha}")
@@ -260,6 +263,14 @@ class FakeRedis:
                 "secret_name": bucket["secret_name"],
             }
         )
+        return [1, prior_active_version]
+
+    async def _eval_deactivate_secret(self, keys: list[str], args: list[str]) -> int | list[Any]:
+        (activation_key,) = keys
+        await self._check("write", activation_key)
+        if activation_key not in self.state.hashes:
+            return 0
+        prior_active_version = self.state.hashes.pop(activation_key).get("version", "")
         return [1, prior_active_version]
 
     async def _eval_delete_secret(self, keys: list[str], args: list[str]) -> int | list[Any]:

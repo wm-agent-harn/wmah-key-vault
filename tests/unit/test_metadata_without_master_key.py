@@ -11,8 +11,8 @@ secret value. Two contracts matter most here:
 2. The audit stream must record whether the caller could decrypt, and can_decrypt must
    survive the _AUDIT_STREAM_ALLOWED_FIELDS gate rather than being silently dropped.
 3. Keyless means read-only at the STORE, not only at the CLI (#46). activate/delete
-   never decrypt, so nothing cryptographic stops them; the guard is policy, and these
-   tests are what keeps the policy from being a comment.
+   (and deactivate, kv#90) never decrypt, so nothing cryptographic stops them; the guard
+   is policy, and these tests are what keeps the policy from being a comment.
 """
 
 from __future__ import annotations
@@ -198,6 +198,29 @@ def test_delete_without_master_key_raises_named_error_and_changes_nothing() -> N
     asyncio.run(scenario())
 
 
+def test_deactivate_without_master_key_raises_named_error_and_changes_nothing() -> None:
+    async def scenario() -> None:
+        redis = FakeRedisWithStream()
+        await _seed(redis)
+        redis.stream.clear()
+
+        store = _metadata_store(redis)
+        with pytest.raises(RuntimeVaultMasterKeyRequiredError) as excinfo:
+            await store.deactivate_secret(PATH, actor="alice")
+
+        assert excinfo.value.operation == "deactivate"
+        assert redis.stream == [], (
+            "the guard must sit above _permission_guard: a caller who cannot perform the "
+            "operation at all should leave no audit trail for it"
+        )
+        activation = await store.get_activation(PATH)
+        assert activation is not None and activation.version == "rv_v1", (
+            "the activation pointer was removed despite the guard"
+        )
+
+    asyncio.run(scenario())
+
+
 # --- metadata reads succeed without a key ------------------------------------------
 
 
@@ -282,7 +305,7 @@ def _args(command: str, *, env_command: str | None = None) -> argparse.Namespace
     )
 
 
-@pytest.mark.parametrize("command", ["get", "write", "activate", "delete"])
+@pytest.mark.parametrize("command", ["get", "write", "activate", "deactivate", "delete"])
 def test_key_requiring_commands_fail_before_touching_redis(command: str) -> None:
     with pytest.raises(ValueError) as excinfo:
         asyncio.run(run_command(_args(command)))

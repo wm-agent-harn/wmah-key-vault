@@ -178,6 +178,10 @@ def _delete_denied(store: RuntimeVaultStore, actor: str | None) -> Awaitable[obj
     return store.delete_secret(PATH, actor=actor)
 
 
+def _deactivate_denied(store: RuntimeVaultStore, actor: str | None) -> Awaitable[object]:
+    return store.deactivate_secret(PATH, actor=actor)
+
+
 @pytest.mark.parametrize(
     ("call", "operation"),
     [
@@ -187,8 +191,9 @@ def _delete_denied(store: RuntimeVaultStore, actor: str | None) -> Awaitable[obj
         (_write_denied, "write"),
         (_activate_denied, "activate"),
         (_delete_denied, "delete"),
+        (_deactivate_denied, "deactivate"),
     ],
-    ids=["list", "inspect", "list_all", "write", "activate", "delete"],
+    ids=["list", "inspect", "list_all", "write", "activate", "delete", "deactivate"],
 )
 @pytest.mark.parametrize("actor", [ACTOR, None], ids=["with-actor", "without-actor"])
 def test_permission_denied_carries_the_actor_only_when_given(
