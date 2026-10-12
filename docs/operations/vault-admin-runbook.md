@@ -426,9 +426,9 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 | 키 여부 미기록 | `can_decrypt` 가 기록되지 않은(NULL) 이벤트. 키 없는 접근으로 세지 않는다 |
 
 실측: 관리 앱 화면만 열었을 때 `keyless_24h=0`·`keyless_admin_ui_24h=3`, 키 없이 `wmah-secret list` 를 한 번
-돌린 뒤 `keyless_24h=1`. ops-console 의 키 없는 접근 타일은 아직 `admin_ui` 를 빼지 않는다(ops-console dev 의
-`vite.config.ts` 에 `admin_ui` 0건, 2026-10-05). 그래서 관리 앱을 쓰면 그 타일이 WARN 이 된다. 정리는 F 단계
-몫이다(미결 항목).
+돌린 뒤 `keyless_24h=1`. ops-console 의 키 없는 접근 타일도 `admin_ui` 를 뺀다. wmah-ops-console `bf25bb6`(#122)
+의 `vite.config.ts` 가 `provenance is distinct from 'admin_ui'` 로 세고, 2026-10-10 부터 dev 서버에서 돈다.
+라이브 타일이 관리 앱 사용에 WARN 을 내지 않는지는 아직 관찰하지 않았다(미결 항목).
 
 ## 6. 사고 대응 기초
 
@@ -571,13 +571,17 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 
 ## 9. 미결 항목
 
-닫힌 항목은 kv#2 기록에 있다. 배포 문서(wmah-infra#342), dev 서버 기동(E′, 체크아웃 이동·`ROLE` 허용·브라우저
-로그인), ops-console 의 `admin_ui` 분리(F), `:28007` 공개 포트와 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1`(kv#80),
-방화벽이 해당한다.
+닫힌 항목과 그 기록:
+
+- 배포 문서 — wmah-infra#342 (2026-10-06 닫힘)
+- ops-console 의 `admin_ui` 분리(F) — wmah-ops-console#122 (`bf25bb6`)
+- dev 서버 기동(E′), `:28007` 공개 포트와 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1`(kv#80), 방화벽 — kv#2 의 2026-10-10
+  배포 기록. 같은 기록에서 인벤토리가 200 으로 답했으므로 배포 계정에 `ROLE` 이 허용돼 있다(없으면 503, 8절)
+- 완료 조건 대조 — kv#2 의 2026-10-12 기록
 
 | 항목 | 소유 |
 |---|---|
-| E′ 에서 재지 않은 것: 실브라우저의 비밀번호 관리자 동작, PG 에 `provenance='admin_ui'`·`reason` 실적재(`reason` 행은 평문 보기가 있어야 생긴다), 앱 연결의 INSERT 거부 | 리드 — 다음 운영 사용 때 |
+| E′ 에서 재지 않은 것: 실브라우저의 비밀번호 관리자 동작, PG 에 `provenance='admin_ui'`·`reason` 실적재(`reason` 행은 평문 보기가 있어야 생긴다), 앱 연결의 INSERT 거부, ops-console 키 없는 접근 타일의 짝 관찰(관리 앱만 쓰면 WARN 없음, 키 없이 `wmah-secret list` 를 한 번 돌리면 WARN — 5절) | 리드 — 다음 운영 사용 때 |
 | `:28007` 인증서(ZeroSSL, `:28001`·LAG 와 공유)가 2026-11-12 에 만료된다. 갱신 담당이 정해지지 않았다 | 소유 이슈 없음 — 2026-10-29 이후 결정 |
 | 익명 로그인 홍수가 검증 슬롯을 채워 운영자 로그인이 503 이 된다(8절). ingress 에 속도 제한을 걸지 정해야 한다 | wmah-infra#352 (위 인증서 논의와 함께) |
 | sink 독성 항목 하나가 감사 복제 전체를 멈춤 | wmah-data#509 |
