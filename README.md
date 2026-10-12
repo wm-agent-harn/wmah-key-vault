@@ -245,7 +245,7 @@ key-vault API, UI, auth, or startup bootstrap behavior in-process.
 
 Current Phase 1 implementation in this project now includes:
 
-- `wmah-secret` for privileged control-plane operations — `write` / `activate` / `get` / `list` / `delete` / `inspect`, plus `env validate` / `env check` for static and resolve-time manifest env-contract validation
+- `wmah-secret` for privileged control-plane operations — `write` / `activate` / `deactivate` / `get` / `list` / `delete` / `inspect`, plus `env validate` / `env check` for static and resolve-time manifest env-contract validation
 - `wmah-secret-run` for external bootstrap exec only
 - Redis-backed encrypted key-vault storage with a dedicated `runtime_vault` namespace
 - manifest-driven active-only bootstrap resolution and fail-closed runner behavior
@@ -325,8 +325,8 @@ items to close one by one gets the shape wrong.
 state only. Both therefore run when no master-key source is supplied, which lets an
 operator be given visibility into *what* the vault holds without the ability to
 reveal any value. Every other command that reaches the vault (`get`, `write`,
-`activate`, `delete`, and `env check`) still requires a key and fails naming the
-command when one is absent.
+`activate`, `deactivate`, `delete`, and `env check`) still requires a key and fails naming
+the command when one is absent.
 
 `env validate` is keyless for a different reason: it only parses a manifest file and
 never opens a Redis connection at all.
@@ -342,8 +342,8 @@ Three consequences are deliberate:
 - **A missing key is never reported as a decryption failure.** The two are distinct
   events, and conflating them would send an operator looking for a corrupt secret
   that does not exist.
-- **Read-only is enforced by the store, not only by the CLI.** `activate` and `delete`
-  move pointers without decrypting, so nothing cryptographic prevents a keyless caller
+- **Read-only is enforced by the store, not only by the CLI.** `activate`, `deactivate`
+  and `delete` move pointers without decrypting, so nothing cryptographic prevents a keyless caller
   from performing them — a keyless `RuntimeVaultStore` refuses them anyway. This is the
   one guard here that is policy rather than necessity, and it exists so that "no master
   key" can be read as "read-only" from either entry point. The CLI has always rejected
@@ -433,8 +433,9 @@ probe can never become an unbounded wait.
 `python -m wm_runtime_vault.admin` is an HTTP API for vault operators (kv#69; its UI is
 `admin-ui/`, kv#71 — see *Admin UI* below). After signing in, an operator can list every path and version without the
 master key, write a new secret or a new version, switch or roll back the active version,
-reveal a value after giving a reason, and search the PostgreSQL audit projection. There is
-no delete. Every vault audit event it causes carries `provenance=admin_ui` and the signed-in
+switch a path off (kv#90: its activation pointer only, never the app's own secrets), reveal
+a value after giving a reason, and search the PostgreSQL audit projection. There is no
+delete. Every vault audit event it causes carries `provenance=admin_ui` and the signed-in
 operator as `actor`; the runner and the CLIs are unchanged.
 
 Operating it — rotation, rollback, access review, incident response, how to read its audit
@@ -487,7 +488,7 @@ the app no longer has: `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL`, removed in 
 `WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT` and `WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS`,
 removed in kv#86 with the lock itself. A deployment that still sets one is refused at start
 rather than left believing a limit protects it. Unset them. With neither master-key opt-in set, write,
-activate and reveal answer `503 master_key_disabled`, and a set opt-in whose key cannot be
+activate, deactivate and reveal answer `503 master_key_disabled`, and a set opt-in whose key cannot be
 loaded answers `503 master_key_unavailable`; metadata reads work either way. The key is read
 from its file for each of those requests and not kept between them.
 

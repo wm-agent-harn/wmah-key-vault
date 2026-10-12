@@ -361,6 +361,46 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
 때도 같은 절차를 쓴다(실측: v1 → v2 → v1 전환에서 마지막 행의 `prior_active_version` = v2). 자기 시크릿을
 롤백하면 응답이 `restart_required: true` 다. 앱이 이미 기동을 거부한다면 2절 「UI 없이 복구」로 간다.
 
+### 끄기와 다시 켜기
+
+끄기는 경로의 **활성 포인터만 지운다**(kv#90). 버전·암호문·메타는 그대로 남는다. 그래서 경로는 활성화 없이
+쓴 경로와 같은 상태가 된다. `env check` 는 `no_active_version` 을 보고하고, 러너는
+`runtime vault secret has no active version` 으로 멈춘다(`store.py` `deactivate_secret`·`resolution_status`·
+`read_latest`, `tests/integration/test_real_redis_deactivate.py`).
+
+1. **효과가 나는 때.** 소비자는 기동할 때만 활성 버전을 받는다(3절 3단계). 그래서 이 경로를 읽는 잡은 **다음
+   실행부터** 실패한다. 이미 돌고 있는 프로세스는 값을 그대로 갖고 있다. 상주 서비스는 다음 재기동에서 실패한다.
+2. **끄기.** 시크릿 화면의 「끄기」 → 확인 창 → 확인. CLI 로는 아래처럼 한다. 출력은 `path` 와
+   `prior_active_version` 이다.
+
+   ```bash
+   wmah-secret --dev-key --redis-key-prefix wmah --actor <operator> deactivate <env>/<service>/<NAME>
+   ```
+
+   감사에는 `secret_deactivate` 1건이 남는다. 그 행의 `prior_active_version` 이 꺼진 버전이다. 끄기 Lua 가
+   포인터를 읽고 지우는 일을 한 번에 하므로, 동시에 활성 전환이 일어나도 이 호출이 실제로 지운 버전이 적힌다
+   (`store.py` `DEACTIVATE_SECRET_LUA`).
+3. **거부.** 이미 꺼진 경로는 `409 no_active_version`, 없는 경로는 `404 not_found` 다. 둘 다 Redis 에 아무것도
+   쓰지 않고 감사도 남기지 않는다. CLI 도 같은 두 경우에 실패한다. 키 없이 띄운 배포에서는 쓰기·전환과 같이
+   `503 master_key_disabled` 다.
+4. **관리 앱 자신의 시크릿(`*/wmah-vault-admin/*`)은 UI 로 끌 수 없다**(`403 own_secret_refused`). 그 값은 앱이
+   기동할 때 읽으므로, 끄면 다음 재시작에서 앱이 기동을 거부한다. 그 뒤에는 UI 로 다시 켤 수 없다. CLI 로 끄는
+   것은 막지 않는다. CLI 로 끈 뒤 앱이 기동을 거부하면 2절 「UI 없이 복구」처럼 CLI `activate` 로 다시 켠다.
+5. **다시 켜기.** 버전 표에서 켤 버전의 「활성화」를 누른다. 확인 창은 4절 3단계와 같고 현재 버전은 「(없음)」이다.
+   끄기 전 버전으로 되돌리려면 `secret_deactivate` 행의 `prior_active_version` 을 고른다. 4절처럼 주소창에서 본다.
+
+   ```
+   http://localhost:18443/vault-admin/api/audit?path=<env>/<service>/<NAME>&action=secret_deactivate&limit=5
+   ```
+
+   다시 켠 `secret_activate` 에는 `prior_active_version` 이 없다. 켜기 전에 활성 버전이 없었기 때문이다.
+   소비자 재기동·검증은 3절 3단계와 같다.
+
+**끄기는 원천 폐기가 아니다.** 값은 vault 에 그대로 있고 다시 켤 수 있다. 이미 그 값을 받은 프로세스나 사람이
+가진 사본도 그대로 유효하다. 유출이 의심되면 원천(DB 계정, API 제공자)에서 그 자격을 폐기해야 봉쇄다(6절
+「시크릿 유출이 의심될 때」). 경로를 통째로 지우는 것은 CLI `delete` 뿐이고 되돌릴 수 없다(3절 4단계). 끄기는
+되돌릴 수 있는 쪽이다.
+
 ## 5. 접근 리뷰
 
 ### 어디서 보나
@@ -387,7 +427,7 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 | 기간 중 평문 보기 전부 | `action=read_access` + `operation=reveal` + 기간 |
 | 한 운영자가 한 일 | `actor=<operator>` (+ `operation=reveal`) |
 | 한 시크릿을 누가 봤나 | `path=<경로>` + `operation=reveal` |
-| 바뀐 것 | `action=secret_write` / `action=secret_activate` |
+| 바뀐 것 | `action=secret_write` / `action=secret_activate` / `action=secret_deactivate` |
 | 관리 앱 자기 시크릿 변경 | `service=wmah-vault-admin` 또는 개요 「자기 시크릿 쓰기」 |
 | 이상 신호 | `action=permission_denied`, `action=decrypt_failure`, 개요 「거부·실패 (전체)」 |
 
@@ -400,7 +440,7 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 |---|---|---|
 | 평문 보기(사유가 있는 access 행) | **무기한** | i39, wmah-data#506 (V042 `reason`, prune 의 `reason IS NULL` 조건) |
 | 그 밖의 access 행(list·inspect·read·거부·복호화 실패) | 90일 (`VAULT_SINK_ACCESS_RETENTION_DAYS`) | wmah-data `src/vault_audit_sink.py` |
-| lifecycle 행(write·activate·delete) | 무기한 | 같은 파일 |
+| lifecycle 행(write·activate·deactivate·delete) | 무기한 | 같은 파일. `secret_deactivate` 는 sink 의 access 목록(`_ACCESS_EVENT_TYPES`)에 없어서 lifecycle 로 분류된다(`parse_stream_entry`) |
 | Redis 감사 스트림 | 약 30일 버퍼 (`VAULT_SINK_STREAM_RETENTION_DAYS`) | 같은 파일 |
 
 90일보다 오래된 기간을 리뷰하면 평문 보기와 lifecycle 행만 남아 있다.
@@ -520,9 +560,10 @@ pg_dump -Fc -n vault_audit -f vault_audit-<UTC시각>.dump
 | `secret_write` | 새 버전 저장. `active_version` 은 쓰기 **후**의 활성 버전이다(활성화 안 했으면 기존 것) | `store.py` `write_secret`, 실측 |
 | `secret_write` 직후 `prior_active_version` 없는 `secret_activate` | 「바로 활성화」 쓰기 | 같은 함수, 실측 |
 | `secret_activate` + `prior_active_version` | 활성 전환·롤백. 값은 이 호출이 대체한 버전이고, 전에 활성 버전이 없었으면 비어 있다 | `store.py` `activate_secret` |
-| actor | 관리 앱 이벤트는 로그인한 운영자다. CLI 쓰기·전환·삭제는 `--actor` 값이고, 없으면 Redis `ACL WHOAMI` 사용자다. CLI `list`·`inspect`·`get` 과 러너 읽기에는 actor 가 없다. provenance 는 관리 앱 `admin_ui`, 러너 `gateway_bootstrap`/`batch_bootstrap`, CLI 없음(NULL) | `admin/app.py`, `cli_admin.py` `_resolve_actor`, README 「Bootstrap runner prerequisites」, 실측 |
+| `secret_deactivate` + `prior_active_version` | 경로 끄기(4절 「끄기와 다시 켜기」). 활성 포인터만 지웠다. 값은 이 호출이 지운 버전이다. 끄기 Lua 안에서 읽으므로 동시 전환이 있어도 그렇다. `active_version` 은 없다(끈 뒤에는 활성 버전이 없다). 그 경로를 읽는 잡은 다음 실행부터 실패한다 | `store.py` `deactivate_secret`, kv#90 |
+| actor | 관리 앱 이벤트는 로그인한 운영자다. CLI 쓰기·전환·끄기·삭제는 `--actor` 값이고, 없으면 Redis `ACL WHOAMI` 사용자다. CLI `list`·`inspect`·`get` 과 러너 읽기에는 actor 가 없다. provenance 는 관리 앱 `admin_ui`, 러너 `gateway_bootstrap`/`batch_bootstrap`, CLI 없음(NULL) | `admin/app.py`, `cli_admin.py` `_resolve_actor`, README 「Bootstrap runner prerequisites」, 실측 |
 
-**reveal 만 엄격하다.** 나머지 이벤트(쓰기·전환·list·inspect·runner 읽기)는 best-effort 다. 스트림 기록이
+**reveal 만 엄격하다.** 나머지 이벤트(쓰기·전환·끄기·list·inspect·runner 읽기)는 best-effort 다. 스트림 기록이
 실패해도 작업은 성공하고 `runtime_vault_audit_emit_failure` 가 로그에 남을 뿐이다(`store.py`
 `_emit_audit_stream`). lifecycle 행이 없다고 그 일이 없었던 것은 아니다. 무엇이 저장되고 활성인지의 기준은
 Redis(버전 표, `wmah-secret inspect`)다. 관리 앱은 요청마다 `ROLE` 로 master 를 다시 확인한다. 그래서
