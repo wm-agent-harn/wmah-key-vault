@@ -379,7 +379,9 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
 
    감사에는 `secret_deactivate` 1건이 남는다. 그 행의 `prior_active_version` 이 꺼진 버전이다. 끄기 Lua 가
    포인터를 읽고 지우는 일을 한 번에 하므로, 동시에 활성 전환이 일어나도 이 호출이 실제로 지운 버전이 적힌다
-   (`store.py` `DEACTIVATE_SECRET_LUA`).
+   (`store.py` `DEACTIVATE_SECRET_LUA`). 접근 리뷰에서 끈 기록은 `action=secret_deactivate` 로 거른다. sink 는 이
+   행을 lifecycle 로 분류해 무기한 보존한다. access 목록(`_ACCESS_EVENT_TYPES`)에 없는 타입이기 때문이다(wmah-data
+   `src/vault_audit_sink.py` `parse_stream_entry`).
 3. **거부.** 이미 꺼진 경로는 `409 no_active_version`, 없는 경로는 `404 not_found` 다. 둘 다 Redis 에 아무것도
    쓰지 않고 감사도 남기지 않는다. CLI 도 같은 두 경우에 실패한다. 키 없이 띄운 배포에서는 쓰기·전환과 같이
    `503 master_key_disabled` 다.
@@ -427,7 +429,7 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 | 기간 중 평문 보기 전부 | `action=read_access` + `operation=reveal` + 기간 |
 | 한 운영자가 한 일 | `actor=<operator>` (+ `operation=reveal`) |
 | 한 시크릿을 누가 봤나 | `path=<경로>` + `operation=reveal` |
-| 바뀐 것 | `action=secret_write` / `action=secret_activate` / `action=secret_deactivate` |
+| 바뀐 것 | `action=secret_write` / `action=secret_activate` |
 | 관리 앱 자기 시크릿 변경 | `service=wmah-vault-admin` 또는 개요 「자기 시크릿 쓰기」 |
 | 이상 신호 | `action=permission_denied`, `action=decrypt_failure`, 개요 「거부·실패 (전체)」 |
 
@@ -440,7 +442,7 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 |---|---|---|
 | 평문 보기(사유가 있는 access 행) | **무기한** | i39, wmah-data#506 (V042 `reason`, prune 의 `reason IS NULL` 조건) |
 | 그 밖의 access 행(list·inspect·read·거부·복호화 실패) | 90일 (`VAULT_SINK_ACCESS_RETENTION_DAYS`) | wmah-data `src/vault_audit_sink.py` |
-| lifecycle 행(write·activate·deactivate·delete) | 무기한 | 같은 파일. `secret_deactivate` 는 sink 의 access 목록(`_ACCESS_EVENT_TYPES`)에 없어서 lifecycle 로 분류된다(`parse_stream_entry`) |
+| lifecycle 행(write·activate·delete) | 무기한 | 같은 파일 |
 | Redis 감사 스트림 | 약 30일 버퍼 (`VAULT_SINK_STREAM_RETENTION_DAYS`) | 같은 파일 |
 
 90일보다 오래된 기간을 리뷰하면 평문 보기와 lifecycle 행만 남아 있다.
