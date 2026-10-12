@@ -186,13 +186,13 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "master_key",
         "마스터 키 없이 운영 중입니다",
-        "이 배포는 마스터 키 opt-in 이 없어 쓰기·활성 전환·평문 보기가 꺼져 있습니다. 조회는 계속 됩니다."
+        "이 배포는 마스터 키 opt-in 이 없어 쓰기·활성 전환·끄기·평문 보기가 꺼져 있습니다. 조회는 계속 됩니다."
       )
     case "master_key_unavailable":
       return make(
         "master_key",
         "마스터 키를 읽을 수 없습니다",
-        "설정된 마스터 키를 불러오지 못해 쓰기·활성 전환·평문 보기가 거부되었습니다. 조회는 계속 됩니다."
+        "설정된 마스터 키를 불러오지 못해 쓰기·활성 전환·끄기·평문 보기가 거부되었습니다. 조회는 계속 됩니다."
       )
     case "redis_unavailable":
       return make(

@@ -767,7 +767,8 @@ def _request_master_key(config: AdminConfig) -> bytes:
         raise ApiError(
             503,
             "master_key_disabled",
-            "this deployment runs without the master key: writes, activation and reveal are off",
+            "this deployment runs without the master key: writes, activation, deactivation and"
+            " reveal are off",
         )
     try:
         return load_master_key(

@@ -843,7 +843,12 @@ class RuntimeVaultStore:
             "secret_deactivate",
             is_lifecycle=True,
             secret_path=canonical_path,
-            # post-state: nothing is active, which is what NULL means downstream.
+            # post-state: nothing is active, so the field is omitted (None is skipped, and the
+            # sink stores the missing field as NULL). Do not read that NULL as "inactive"
+            # downstream: this repo's readers decide from the activation pointer, but the
+            # ops-console vault panel treats a NULL active_version as no evidence, falls
+            # back to the last read's is_active_read, and so still shows a switched-off path
+            # as active (wmah-ops-console#124).
             active_version=None,
             # Returned by the script that deleted the pointer, so it is the version THIS
             # call switched off even when an activate raced it.
