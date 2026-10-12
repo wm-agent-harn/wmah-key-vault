@@ -388,6 +388,11 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
 4. **관리 앱 자신의 시크릿(`*/wmah-vault-admin/*`)은 UI 로 끌 수 없다**(`403 own_secret_refused`). 그 값은 앱이
    기동할 때 읽으므로, 끄면 다음 재시작에서 앱이 기동을 거부한다. 그 뒤에는 UI 로 다시 켤 수 없다. CLI 로 끄는
    것은 막지 않는다. CLI 로 끈 뒤 앱이 기동을 거부하면 2절 「UI 없이 복구」처럼 CLI `activate` 로 다시 켠다.
+   **공유 경로는 거부하지 않는다.** 거부는 서비스 세그먼트만 보고, 앱은 주입받은 DSN 이 어느 경로에서 왔는지
+   모른다. 그래서 앱이 기동할 때 함께 읽는 `prod/wmah-data/DATABASE_URL`(wmah-infra
+   `manifests/vault-admin.manifest.yaml` 의 `WMAH_VAULT_ADMIN_DATABASE_URL`)은 UI 로 끌 수 있다. 끄면 관리 앱과
+   이 경로를 읽는 배치 잡·콘솔·감사 sink 가 모두 다음 기동에서 실패하고, 관리 앱은 UI 로 되돌릴 수 없다. 이때도
+   2절 「UI 없이 복구」처럼 CLI `activate` 로 다시 켠다.
 5. **다시 켜기.** 버전 표에서 켤 버전의 「활성화」를 누른다. 확인 창은 4절 3단계와 같고 현재 버전은 「(없음)」이다.
    끄기 전 버전으로 되돌리려면 `secret_deactivate` 행의 `prior_active_version` 을 고른다. 4절처럼 주소창에서 본다.
 
