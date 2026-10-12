@@ -426,9 +426,9 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 | 키 여부 미기록 | `can_decrypt` 가 기록되지 않은(NULL) 이벤트. 키 없는 접근으로 세지 않는다 |
 
 실측: 관리 앱 화면만 열었을 때 `keyless_24h=0`·`keyless_admin_ui_24h=3`, 키 없이 `wmah-secret list` 를 한 번
-돌린 뒤 `keyless_24h=1`. ops-console 의 키 없는 접근 타일은 아직 `admin_ui` 를 빼지 않는다(ops-console dev 의
-`vite.config.ts` 에 `admin_ui` 0건, 2026-10-05). 그래서 관리 앱을 쓰면 그 타일이 WARN 이 된다. 정리는 F 단계
-몫이다(미결 항목).
+돌린 뒤 `keyless_24h=1`. ops-console 의 키 없는 접근 타일도 `admin_ui` 를 뺀다. wmah-ops-console `bf25bb6`(#122)
+의 `vite.config.ts` 가 `provenance is distinct from 'admin_ui'` 로 세고, 2026-10-10 부터 dev 서버에서 돈다.
+라이브 타일이 관리 앱 사용에 WARN 을 내지 않는지는 아직 관찰하지 않았다(미결 항목).
 
 ## 6. 사고 대응 기초
 
@@ -571,13 +571,19 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 
 ## 9. 미결 항목
 
+닫힌 항목과 그 기록:
+
+- 배포 문서 — wmah-infra#342 (2026-10-06 닫힘)
+- ops-console 의 `admin_ui` 분리(F) — wmah-ops-console#122 (`bf25bb6`)
+- dev 서버 기동(E′), `:28007` 공개 포트와 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1`(kv#80), 방화벽 — kv#2 의 2026-10-10
+  배포 기록. 같은 기록에서 인벤토리가 200 으로 답했으므로 배포 계정에 `ROLE` 이 허용돼 있다(없으면 503, 8절)
+- 완료 조건 대조 — kv#2 의 2026-10-12 기록
+
 | 항목 | 소유 |
 |---|---|
-| 앱 전용 conda env 이름과 설치 절차, 서비스 계정, 시크릿 seed 순서, 마스터 키 opt-in 방식(`WMAH_VAULT_ADMIN_MASTER_KEY_FILE` 또는 `WMAH_VAULT_ADMIN_DEV_KEY`), 유닛의 재시작 정책과 로그 위치 | wmah-infra `docs/operations/` 배포 문서 (#342) |
-| **선행 조건:** 서버의 `/app/wmah-key-vault` 체크아웃이 `5982cf5`(2026-08-24)에 있다(#342 작업 중 확인). 이 커밋에는 `src/wm_runtime_vault/admin/` 도 `admin-ui/` 도 없다(git 으로 확인). 그래서 기동 전에 승인된 SHA 로 먼저 올려야 한다. 그다음: 실제 배포 계정의 `ROLE` 허용, 실브라우저 동작(비밀번호 관리자 포함), PG 에 `provenance='admin_ui'`·`reason` 실적재, 앱 연결의 INSERT 거부 실측 | E′ (dev 서버 기동, 별도 승인) |
-| ops-console 키 없는 접근 타일이 `admin_ui` 를 함께 센다 | F (ops-console) |
-| `:28007` server 블록과 ZeroSSL 인증서. 이 변경이 머지된 뒤 유닛에 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1` 을 넣는다. 그 전까지 공개 포트를 열지 않는다 | wmah-infra (kv#80) |
-| 방화벽·OCI 인바운드 28007 | 사용자 (kv#80) |
+| E′ 에서 재지 않은 것: 실브라우저의 비밀번호 관리자 동작, PG 에 `provenance='admin_ui'`·`reason` 실적재(`reason` 행은 평문 보기가 있어야 생긴다), 앱 연결의 INSERT 거부, ops-console 키 없는 접근 타일의 짝 관찰(관리 앱만 쓰면 WARN 없음, 키 없이 `wmah-secret list` 를 한 번 돌리면 WARN — 5절) | 리드 — 다음 운영 사용 때 |
+| `:28007` 인증서(ZeroSSL, `:28001`·LAG 와 공유)가 2026-11-12 에 만료된다. 갱신 담당이 정해지지 않았다 | 소유 이슈 없음 — 2026-10-29 이후 결정 |
+| 익명 로그인 홍수가 검증 슬롯을 채워 운영자 로그인이 503 이 된다(8절). ingress 에 속도 제한을 걸지 정해야 한다 | wmah-infra#352 (위 인증서 논의와 함께) |
 | sink 독성 항목 하나가 감사 복제 전체를 멈춤 | wmah-data#509 |
 | 마스터 키 교체·재암호화 절차 없음 | 소유 이슈 없음 — 리드 판단 |
 | 접근 리뷰 주기와 담당 | 정하지 않음 — 리드 판단 |
