@@ -846,9 +846,10 @@ class RuntimeVaultStore:
             # post-state: nothing is active, so the field is omitted (None is skipped, and the
             # sink stores the missing field as NULL). Do not read that NULL as "inactive"
             # downstream: this repo's readers decide from the activation pointer, but the
-            # ops-console vault panel treats a NULL active_version as no evidence, falls
-            # back to the last read's is_active_read, and so still shows a switched-off path
-            # as active (wmah-ops-console#124).
+            # ops-console vault read-model treats a NULL active_version as no evidence, falls
+            # back to the last read's is_active_read, and so reconstructs a switched-off path
+            # as active. No screen has rendered that field since wmah-ops-console#122, which
+            # is why wmah-ops-console#124 was closed rather than fixed.
             active_version=None,
             # Returned by the script that deleted the pointer, so it is the version THIS
             # call switched off even when an activate raced it.
