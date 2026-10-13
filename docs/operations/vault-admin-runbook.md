@@ -382,7 +382,7 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
    (`store.py` `DEACTIVATE_SECRET_LUA`). 접근 리뷰에서 끈 기록은 `action=secret_deactivate` 로 거른다. sink 는 이
    행을 lifecycle 로 분류해 무기한 보존한다. access 목록(`_ACCESS_EVENT_TYPES`)에 없는 타입이기 때문이다(wmah-data
    `src/vault_audit_sink.py` `parse_stream_entry`). ops-console 에는 이것을 확인할 화면이 없다. `#vault` 는
-   관리 앱 안내만 그리고(wmah-ops-console#122), 현관 타일은 시크릿 수와 키 없는 접근만 보인다.
+   관리 앱 안내만 그리고(wmah-ops-console#122), 현관 타일은 개수만 보이고 경로별 활성 상태는 보이지 않는다.
    꺼졌는지는 관리 앱의 「활성 버전 없음」 배지, `wmah-secret inspect`, `env check` 로 확인한다.
 3. **거부.** 이미 꺼진 경로는 `409 no_active_version`, 없는 경로는 `404 not_found` 다. 둘 다 Redis 에 아무것도
    쓰지 않고 감사도 남기지 않는다. CLI 도 같은 두 경우에 실패한다. 키 없이 띄운 배포에서는 쓰기·전환과 같이
