@@ -381,8 +381,8 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
    포인터를 읽고 지우는 일을 한 번에 하므로, 동시에 활성 전환이 일어나도 이 호출이 실제로 지운 버전이 적힌다
    (`store.py` `DEACTIVATE_SECRET_LUA`). 접근 리뷰에서 끈 기록은 `action=secret_deactivate` 로 거른다. sink 는 이
    행을 lifecycle 로 분류해 무기한 보존한다. access 목록(`_ACCESS_EVENT_TYPES`)에 없는 타입이기 때문이다(wmah-data
-   `src/vault_audit_sink.py` `parse_stream_entry`). **ops-console 의 vault 패널로는 확인하지 않는다.**
-   wmah-ops-console#124 가 고쳐질 때까지 그 패널은 끈 경로를 active 로, 이 이벤트를 `activate` 로 보여 준다.
+   `src/vault_audit_sink.py` `parse_stream_entry`). ops-console 에는 이것을 확인할 화면이 없다. `#vault` 는
+   관리 앱 안내만 그리고(wmah-ops-console#122), 현관 타일은 시크릿 수와 키 없는 접근만 보인다.
    꺼졌는지는 관리 앱의 「활성 버전 없음」 배지, `wmah-secret inspect`, `env check` 로 확인한다.
 3. **거부.** 이미 꺼진 경로는 `409 no_active_version`, 없는 경로는 `404 not_found` 다. 둘 다 Redis 에 아무것도
    쓰지 않고 감사도 남기지 않는다. CLI 도 같은 두 경우에 실패한다. 키 없이 띄운 배포에서는 쓰기·전환과 같이
@@ -629,6 +629,8 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 - dev 서버 기동(E′), `:28007` 공개 포트와 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1`(kv#80), 방화벽 — kv#2 의 2026-10-10
   배포 기록. 같은 기록에서 인벤토리가 200 으로 답했으므로 배포 계정에 `ROLE` 이 허용돼 있다(없으면 503, 8절)
 - 완료 조건 대조 — kv#2 의 2026-10-12 기록
+- ops-console 이 끈 경로를 활성으로 재구성하는 것 — wmah-ops-console#124 (2026-10-13 닫힘). 그 값을 그리는
+  화면이 #122 이후 없다
 
 | 항목 | 소유 |
 |---|---|
@@ -636,6 +638,5 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 | `:28007` 인증서(ZeroSSL, `:28001`·LAG 와 공유)가 2026-11-12 에 만료된다. 갱신 담당이 정해지지 않았다 | 소유 이슈 없음 — 2026-10-29 이후 결정 |
 | 익명 로그인 홍수가 검증 슬롯을 채워 운영자 로그인이 503 이 된다(8절). ingress 에 속도 제한을 걸지 정해야 한다 | wmah-infra#352 (위 인증서 논의와 함께) |
 | sink 독성 항목 하나가 감사 복제 전체를 멈춤 | wmah-data#509 |
-| ops-console #vault 패널이 `secret_deactivate` 를 활성·activate 로 그린다 | wmah-ops-console#124 |
 | 마스터 키 교체·재암호화 절차 없음 | 소유 이슈 없음 — 리드 판단 |
 | 접근 리뷰 주기와 담당 | 정하지 않음 — 리드 판단 |
