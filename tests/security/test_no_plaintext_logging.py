@@ -373,7 +373,7 @@ def test_admin_app_requests_leak_no_value_reason_or_password(
         else:
             require_docker(require_env=REQUIRE_REDIS_ENV, purpose="the admin log-leak test")
             container_id = harness.start_redis_container(tmp_path / "redis")
-            cleanup.callback(harness.docker, "rm", "-f", container_id)
+            cleanup.callback(harness.docker, "rm", "-f", "-v", container_id)
             urls = harness.redis_urls_for(container_id)
             _wait_for_redis_ready(urls["root"])
             backend = harness.RealBackend(urls)

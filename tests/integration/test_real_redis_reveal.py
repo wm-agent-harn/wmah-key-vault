@@ -124,7 +124,7 @@ def reveal_redis(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str,
         _wait_for_redis_ready(urls["rv_root"])
         yield {"container_id": container_id, "urls": urls}
     finally:
-        _docker("rm", "-f", container_id)
+        _docker("rm", "-f", "-v", container_id)
 
 
 @pytest.fixture
@@ -376,7 +376,7 @@ def test_real_redis_reveal_on_a_read_only_replica_withholds_the_value(
 
         asyncio.run(scenario())
     finally:
-        _docker("rm", "-f", replica_id)
+        _docker("rm", "-f", "-v", replica_id)
 
 
 # --- decrypt failure and ACL denial on a real server ---------------------------------

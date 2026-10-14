@@ -135,7 +135,7 @@ def pair(tmp_path: Path) -> Iterator[dict[str, dict[str, str]]]:
         for container_id in started:
             # A paused container cannot be removed until it is unpaused.
             docker("unpause", container_id)
-            docker("rm", "-f", container_id)
+            docker("rm", "-f", "-v", container_id)
 
 
 async def command(node: dict[str, str], *args: str) -> Any:

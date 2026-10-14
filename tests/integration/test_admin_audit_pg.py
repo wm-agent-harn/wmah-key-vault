@@ -163,7 +163,7 @@ def audit_db() -> Iterator[dict[str, Any]]:
                 )
         yield {"dsn": dsn, "container_id": container_id, "migrations": migrations}
     finally:
-        docker("rm", "-f", container_id)
+        docker("rm", "-f", "-v", container_id)
 
 
 def _app_client(audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch):

@@ -65,7 +65,7 @@ def two_nodes(tmp_path: Path) -> Iterator[dict[str, Any]]:
     finally:
         for container_id in (first, second):
             if container_id is not None:
-                docker("rm", "-f", container_id)
+                docker("rm", "-f", "-v", container_id)
 
 
 async def _root(node: dict[str, Any]) -> Any:

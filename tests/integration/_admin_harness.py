@@ -457,7 +457,7 @@ def real_redis_urls(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[s
         _wait_for_redis_ready(urls["root"])
         yield urls
     finally:
-        docker("rm", "-f", container_id)
+        docker("rm", "-f", "-v", container_id)
 
 
 @pytest.fixture(params=["fake", "real"])
