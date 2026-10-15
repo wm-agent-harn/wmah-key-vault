@@ -194,7 +194,7 @@ class FakeRedis:
         if not any(path == prefix or path.startswith(f"{prefix.rstrip('/')}/") for prefix in prefixes):
             raise PermissionError(f"acl denied for {key}")
 
-    async def _eval_write_version(self, keys: list[str], args: list[str]) -> int:
+    async def _eval_write_version(self, keys: list[str], args: list[str]) -> int | list[Any]:
         version_key, path_versions_key, path_key, all_paths_key, activation_key = keys
         path, version, key_id, created_at, env, service, secret_name, activated_at, activated_by, envelope, activate = args
         await self._check("write", version_key)
@@ -227,8 +227,12 @@ class FakeRedis:
         )
         await self._check("write", all_paths_key)
         self.state.sets[all_paths_key].add(path)
+        prior_active_version = ""
         if activate == "1":
             await self._check("write", activation_key)
+            # No await between this read and the update below, so a racing coroutine cannot
+            # move the pointer in between — the script's atomicity, as far as the fake has it.
+            prior_active_version = self.state.hashes.get(activation_key, {}).get("version", "")
             self.state.hashes[activation_key].update(
                 {
                     "path": path,
@@ -240,7 +244,7 @@ class FakeRedis:
                     "secret_name": secret_name,
                 }
             )
-        return 1
+        return [1, prior_active_version]
 
     async def _eval_activate_version(self, keys: list[str], args: list[str]) -> int | list[Any]:
         version_key, activation_key = keys

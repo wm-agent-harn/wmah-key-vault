@@ -302,3 +302,37 @@ def test_a_failed_activation_records_nothing() -> None:
     asyncio.run(scenario())
 
     assert redis.stream == []
+
+
+# --- write(activate=True): prior_active_version (#77) --------------------------------
+
+
+def test_an_activating_write_records_the_version_it_replaced() -> None:
+    redis = FakeRedisWithStream()
+    store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+
+    async def scenario() -> None:
+        await _write(store, PATH, "rv_v1", activate=True)  # nothing was active
+        await _write(store, PATH, "rv_v2", activate=True)  # rotate in one step
+        await store.activate_secret(PATH, "rv_v1", actor=ACTOR)  # roll back
+        await _write(store, PATH, "rv_v3", activate=True)  # rotate again
+
+    asyncio.run(scenario())
+
+    events = _activations(redis)
+    assert [e["version"] for e in events] == ["rv_v1", "rv_v2", "rv_v1", "rv_v3"]
+    assert "prior_active_version" not in events[0], "nothing was active: omit, not ''"
+    assert [e["prior_active_version"] for e in events[1:]] == ["rv_v1", "rv_v2", "rv_v1"]
+    # The write's own entry keeps its shape: the prior belongs to the activation only.
+    assert all("prior_active_version" not in e for e in redis.stream if e["event_type"] == "secret_write")
+
+
+def test_a_write_without_activation_records_no_activation() -> None:
+    redis = _seeded()
+    store = RuntimeVaultStore(redis, key_prefix="wmah", master_key=RAW_MASTER_KEY)
+
+    asyncio.run(_write(store, PATH, "rv_v2", activate=False))
+
+    assert [e["event_type"] for e in redis.stream] == ["secret_write"]
+    assert redis.stream[0]["active_version"] == "rv_v1"
+    assert "prior_active_version" not in redis.stream[0]
