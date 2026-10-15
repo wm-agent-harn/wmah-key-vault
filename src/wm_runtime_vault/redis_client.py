@@ -362,13 +362,23 @@ def _coerce_candidate_urls(redis_url: str | list[str]) -> list[str]:
     raw = [redis_url] if isinstance(redis_url, str) else list(redis_url)
     urls: list[str] = []
     seen: set[str] = set()
-    for item in raw:
+    for position, item in enumerate(raw, start=1):
         candidate = item.strip()
         if not candidate or candidate in seen:
             # Drop blanks and exact duplicates (an operator typo like
             # `--redis-url X --redis-url X` must not read as a second master and
             # trip the split-brain guard); order of first occurrence is kept.
             continue
+        # The same shape check redis_urls_from_env applies, for a --redis-url flag or a
+        # direct caller: a comma-joined pair given as one flag otherwise opens DB 0 on the
+        # first host. Refused before any client is built, by position, never quoting it.
+        if _malformed_redis_candidate(candidate):
+            raise RuntimeVaultRedisUrlError(
+                f"Redis URL candidate #{position} is not a well-formed redis:// URL "
+                "(the scheme must be redis://, rediss:// or unix://, the path empty or "
+                "/<db number>, and the port a number); give each candidate its own "
+                "--redis-url rather than joining them with commas or spaces"
+            )
         seen.add(candidate)
         urls.append(candidate)
     if not urls:

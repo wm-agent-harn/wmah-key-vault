@@ -19,7 +19,8 @@ stderr, so a message that leaked on one channel and not the other would still go
 Every family of failure that reaches the record is run here: Redis unreachable (one candidate
 and two), Redis auth rejected, no master, split-brain, a missing secret after another was
 decrypted, a decrypt failure, and bad configuration or argv (runner identity missing or
-wrong, a master key file that does not parse, a manifest that does not parse, no command).
+wrong, a master key file that does not parse, a manifest that does not parse, no command,
+a --redis-url flag of the wrong shape).
 argparse's own refusals — no Redis URL at all, a malformed WM_RUNTIME_VAULT_REDIS_URL —
 exit 2 through parser.error and never reach the record; they stay stderr-only, as before.
 """
@@ -124,11 +125,37 @@ def test_a_rejected_redis_password_is_not_in_the_record(vault: RunnerVault, jour
 def test_a_password_with_an_unencoded_slash_is_not_in_the_record(
     vault: RunnerVault, journal: None
 ) -> None:
-    """The source fix in mask_redis_url. A '/' in the password ends the URL's authority there,
-    so the rest of the password, the '@' and the host parse as the path, and the front parses
-    as host:port. The mask used to return such a URL verbatim — password included — into
-    the no-master message, and so into stderr and this record."""
+    """A '/' in the password ends the URL's authority there, so the rest of the password, the
+    '@' and the host parse as the path. That path fails the shape check, which since kv#79
+    holds for a --redis-url flag too: the run stops before any client is built, on the fixed
+    text, and no candidate reaches master selection or its message. The same spill through a
+    '?' still does — the next test."""
     spilled = f"redis://{BATCH_USER}:9/{SPILLED_PASSWORD_TAIL}@127.0.0.1:{vault.nodes['first']['port']}/0"
+    run = RunnerProcess(
+        vault.argv(redis_urls=[spilled, vault.nodes["second"]["url"]]), _env(vault)
+    )
+    record = _failure_record(vault, run)
+    assert record == "failed to initialize runtime vault redis client"
+    _assert_carries_none(
+        vault,
+        run,
+        record,
+        **{
+            "the tail of the password": SPILLED_PASSWORD_TAIL,
+            "the front of the password, as host:port": f"{BATCH_USER}:9",
+        },
+    )
+
+
+def test_a_password_with_an_unencoded_question_mark_is_not_in_the_record(
+    vault: RunnerVault, journal: None
+) -> None:
+    """The source fix in mask_redis_url. A '?' in the password ends the URL's authority like a
+    '/', but the rest of the password, the '@' and the host land in the query, which the shape
+    check does not read, and the front parses as host:port. So this candidate reaches master
+    selection, and the mask used to return it verbatim — password included — into the
+    no-master message, and so into stderr and this record."""
+    spilled = f"redis://{BATCH_USER}:9?{SPILLED_PASSWORD_TAIL}@127.0.0.1:{vault.nodes['first']['port']}/0"
     run = RunnerProcess(
         vault.argv(redis_urls=[spilled, vault.nodes["second"]["url"]]), _env(vault)
     )
@@ -305,8 +332,9 @@ def test_a_single_replica_candidate_is_masked_in_the_record(
 def test_a_client_that_cannot_be_built_is_reported_without_its_exception(
     vault: RunnerVault, journal: None
 ) -> None:
-    """kv#81 1R info 5b. A single candidate whose port does not parse fails in redis-py's
-    from_url, and that ValueError quotes the text: here the front of the password. The
+    """kv#81 1R info 5b. A single candidate whose port does not parse failed in redis-py's
+    from_url, and that ValueError quotes the text: here the front of the password. Since
+    kv#79 the shape check refuses it first, before any client is built. Either way the
     record is the fixed text, never the exception's."""
     port = vault.nodes["first"]["port"]
     url = f"redis://{BATCH_USER}:{ALPHA_PASSWORD_FRONT}/{PASSWORD_TAIL}@127.0.0.1:{port}/0"
