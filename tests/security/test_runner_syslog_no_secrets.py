@@ -51,7 +51,12 @@ from tests.integration._runner_harness import (  # noqa: F401 - pytest fixtures
     vault,
 )
 from wm_runtime_vault.bootstrap import BATCH_BOOTSTRAP_PRINCIPAL_ENV, RUNNER_PROVENANCE_ENV
-from wm_runtime_vault.redis_client import REDIS_URL_ENV, mask_redis_url
+from wm_runtime_vault.redis_client import (
+    REDIS_URL_ENV,
+    _malformed_redis_candidate,
+    default_redis_client_factory,
+    mask_redis_url,
+)
 
 # Test-only values, generated for this module and used nowhere else.
 INHERITED_CREDENTIAL_ENV = "KV81_FIXTURE_DB_PASSWORD"
@@ -65,6 +70,8 @@ UNPARSEABLE_KEY_MATERIAL = "dev-key-fixture-material-31byte"
 NUMERIC_PASSWORD_FRONT = "48213"
 ALPHA_PASSWORD_FRONT = "MKa7Q"
 PASSWORD_TAIL = "kv81-password-tail-after-the-split"
+# The shape check's refusal of the first --redis-url (kv#79): the position, never the value.
+MALFORMED_FIRST_CANDIDATE = "Redis URL candidate #1 is not a well-formed redis:// URL ("
 
 
 def _failure_record(vault: RunnerVault, run: RunnerProcess) -> str:
@@ -127,15 +134,15 @@ def test_a_password_with_an_unencoded_slash_is_not_in_the_record(
 ) -> None:
     """A '/' in the password ends the URL's authority there, so the rest of the password, the
     '@' and the host parse as the path. That path fails the shape check, which since kv#79
-    holds for a --redis-url flag too: the run stops before any client is built, on the fixed
-    text, and no candidate reaches master selection or its message. The same spill through a
-    '?' still does — the next test."""
+    holds for a --redis-url flag too: the run stops before any client is built, naming the
+    candidate by position, and no candidate reaches master selection or its message. The
+    same spill through a '?' still does — the next test."""
     spilled = f"redis://{BATCH_USER}:9/{SPILLED_PASSWORD_TAIL}@127.0.0.1:{vault.nodes['first']['port']}/0"
     run = RunnerProcess(
         vault.argv(redis_urls=[spilled, vault.nodes["second"]["url"]]), _env(vault)
     )
     record = _failure_record(vault, run)
-    assert record == "failed to initialize runtime vault redis client"
+    assert record.startswith(MALFORMED_FIRST_CANDIDATE), record
     _assert_carries_none(
         vault,
         run,
@@ -332,15 +339,35 @@ def test_a_single_replica_candidate_is_masked_in_the_record(
 def test_a_client_that_cannot_be_built_is_reported_without_its_exception(
     vault: RunnerVault, journal: None
 ) -> None:
-    """kv#81 1R info 5b. A single candidate whose port does not parse failed in redis-py's
-    from_url, and that ValueError quotes the text: here the front of the password. Since
-    kv#79 the shape check refuses it first, before any client is built. Either way the
-    record is the fixed text, never the exception's."""
+    """kv#81 1R info 5b: when redis-py cannot build the client, the record is the fixed text,
+    never the exception's. This candidate passes the shape check (kv#79 does not read the
+    query) and fails in from_url on its db value. The input 5b was written for, a port that
+    does not parse, failed there too — with a ValueError quoting the front of the password —
+    but is now refused by the shape check first: the next test."""
+    port = vault.nodes["first"]["port"]
+    url = f"redis://{BATCH_USER}:{BATCH_PASSWORD}@127.0.0.1:{port}/0?db={PASSWORD_TAIL}"
+    # Not vacuous: the shape check lets it through, and building the client really raises.
+    assert not _malformed_redis_candidate(url)
+    with pytest.raises(ValueError) as built:
+        default_redis_client_factory(url)
+    run = RunnerProcess(vault.argv(redis_urls=[url]), _env(vault))
+    record = _failure_record(vault, run)
+    assert record == "failed to initialize runtime vault redis client"
+    assert str(built.value) not in record
+    _assert_carries_none(vault, run, record, **{"the tail of the password": PASSWORD_TAIL})
+
+
+def test_a_candidate_whose_port_does_not_parse_is_refused_by_position(
+    vault: RunnerVault, journal: None
+) -> None:
+    """The input kv#81 1R info 5b was written for. redis-py's from_url would fail on its port
+    with a ValueError quoting the front of the password; since kv#79 the shape check refuses
+    it before from_url is reached, and the record names the candidate by position only."""
     port = vault.nodes["first"]["port"]
     url = f"redis://{BATCH_USER}:{ALPHA_PASSWORD_FRONT}/{PASSWORD_TAIL}@127.0.0.1:{port}/0"
     run = RunnerProcess(vault.argv(redis_urls=[url]), _env(vault))
     record = _failure_record(vault, run)
-    assert record == "failed to initialize runtime vault redis client"
+    assert record.startswith(MALFORMED_FIRST_CANDIDATE), record
     _assert_carries_none(
         vault,
         run,

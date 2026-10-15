@@ -22,6 +22,7 @@ from wm_runtime_vault.redis_client import (
     RedisClientFactory,
     RuntimeVaultRedisMasterError,
     RuntimeVaultRedisNoMasterError,
+    RuntimeVaultRedisUrlError,
     open_vault_redis_client,
 )
 from wm_runtime_vault.store import RuntimeVaultStore
@@ -119,7 +120,9 @@ async def prepare_runtime_vault_command(
             redis_url,
             redis_client_factory=redis_client_factory,
         )
-    except RuntimeVaultRedisMasterError as exc:
+    # These two are written never to quote a candidate (masked, or by position only), so
+    # their text is the reason; any other construction failure keeps the fixed text.
+    except (RuntimeVaultRedisMasterError, RuntimeVaultRedisUrlError) as exc:
         raise RuntimeVaultRunnerError(str(exc)) from exc
     except Exception as exc:
         raise RuntimeVaultRunnerError("failed to initialize runtime vault redis client") from exc

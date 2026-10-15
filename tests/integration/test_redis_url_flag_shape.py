@@ -178,9 +178,8 @@ def test_wmah_secret_run_refuses_a_comma_joined_flag_before_connecting(
             ]
         )
     assert isinstance(excinfo.value.code, str)
-    assert PASSWORD not in excinfo.value.code
-    # The runner reports it as a client it could not initialize; the cause is the shape check.
-    refusal = excinfo.value.__cause__.__cause__
-    assert isinstance(refusal, RuntimeVaultRedisUrlError)
-    _assert_names_only_the_position(str(refusal), position)
+    # The runner exits with the shape check's own words, as it does for the env variable,
+    # not with the fixed text it keeps for a client that fails to build.
+    _assert_names_only_the_position(excinfo.value.code, position)
+    assert isinstance(excinfo.value.__cause__.__cause__, RuntimeVaultRedisUrlError)
     assert factory.urls == []
