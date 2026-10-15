@@ -79,7 +79,9 @@ redis.call(
   "updated_at", ARGV[4]
 )
 redis.call("SADD", KEYS[4], ARGV[1])
+local prior_active_version = ""
 if ARGV[11] == "1" then
+  prior_active_version = redis.call("HGET", KEYS[5], "version") or ""
   redis.call(
     "HSET",
     KEYS[5],
@@ -92,7 +94,7 @@ if ARGV[11] == "1" then
     "secret_name", ARGV[7]
   )
 end
-return 1
+return {1, prior_active_version}
 """.strip()
 WRITE_VERSION_LUA_SHA = hashlib.sha1(
     WRITE_VERSION_LUA.encode("utf-8"),
@@ -520,7 +522,7 @@ class RuntimeVaultStore:
             async with self._permission_guard(
                 "write", path=canonical_path, version=resolved_version, actor=actor
             ):
-                wrote = await self._write_version(
+                wrote, prior_active_version = await self._write_version(
                     version_key=version_key,
                     path_versions_key=path_versions_key,
                     path_key=path_key,
@@ -588,6 +590,10 @@ class RuntimeVaultStore:
                 version=resolved_version,
                 key_id=aad.key_id,
                 active_version=resolved_version,
+                # Read inside the write script, before it moves the pointer, so it is the
+                # version THIS write replaced even under a concurrent activate. None
+                # (nothing was active) is omitted, as on activate_secret.
+                prior_active_version=prior_active_version,
                 actor=actor or "",
                 outcome="ok",
             )
@@ -1113,7 +1119,8 @@ class RuntimeVaultStore:
         activation_key: str,
         version_record: RuntimeVaultSecretVersion,
         activate: bool,
-    ) -> bool:
+    ) -> tuple[bool, str | None]:
+        """Return (wrote, prior_active_version); the prior is read only when activating."""
         record_mapping = self._record_mapping(version_record)
         result = await self._eval_pinned_script(
             script_name="write_version",
@@ -1139,7 +1146,9 @@ class RuntimeVaultStore:
                 "1" if activate else "0",
             ],
         )
-        return _script_result_succeeded(result)
+        if not _script_result_succeeded(result):
+            return False, None
+        return True, _script_result_item(result[1]) or None
 
     async def _activate_version(
         self,

@@ -305,8 +305,12 @@ systemctl --user restart wmah-vault-admin.service
    `rv_<UTC 시각>` 으로 붙인다(`store.py` `canonical_runtime_vault_version`). 「바로 활성화」를 끄면 버전만
    저장되고 활성 버전은 그대로다. 감사에는 `secret_write` 가 남는다. 값은 비어 있으면 안 되고 UTF-8 텍스트로
    최대 크기(0절 표)까지다(`400 value_required`, `413 value_too_large`).
-   - **두 단계로 하라.** 「바로 활성화」로 한 번에 하면 그때 남는 `secret_activate` 에
-     `prior_active_version` 이 없다(`store.py` `write_secret`, 실측). 롤백 대상을 찾을 때 한 단계가 더 든다(4절).
+   - **그래도 두 단계로 하라.** 「바로 활성화」로 한 번에 해도 그때 남는 `secret_activate` 에
+     `prior_active_version`(이 쓰기가 대체한 버전)이 남는다. 쓰기 Lua 가 활성 포인터를 읽고 바꾸는 일을 한 번에
+     하므로 동시 전환이 있어도 그렇다(`store.py` `WRITE_VERSION_LUA`, kv#77,
+     `tests/integration/test_real_redis_write_activate.py`). 두 단계를 권하는 까닭은 이제 확인 창이다. 「바로
+     활성화」에는 2단계의 확인 창(현재 → 대상)이 없어서, 바꾸기 전에 현재 버전(롤백 대상)을 보고 적어 둘 수 없다
+     (`admin-ui/src/views/write.tsx`). kv#77 이전 코드가 남긴 행에는 이 필드가 여전히 없다(4절 2단계).
 2. **활성 전환.** 버전 표에서 새 버전의 「활성화」 → 확인 창(현재 → 대상) → 확인. 감사의 `secret_activate` 에
    `prior_active_version`(이 전환이 대체한 버전)이 남는다. 확인 창의 현재 버전을 적어 둔다. 그 버전이 롤백 대상이다.
 3. **소비자 재기동·검증.** 소비자는 기동할 때만 `wmah-secret-run` 이 manifest 를 풀어 **활성 버전**을 주입받는다
@@ -347,8 +351,8 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
    공개 포트로 들어왔으면 주소 앞부분만 `https://private-cloud.kro.kr:28007` 로 바꾼다. 5절의 주소도 같다.
 
    최신 순이다. 첫 행이 마지막 전환이고, 그 행의 `prior_active_version` 이 바로 앞의 활성 버전이다.
-2. **`prior_active_version` 이 없을 때.** 원인은 둘이다. 그 전환이 「바로 활성화」 쓰기에서 나왔거나, 전에
-   활성 버전이 없었다(`store.py` `write_secret` / `activate_secret`). 앞의 경우에는 **바로 다음 행**(그 앞의
+2. **`prior_active_version` 이 없을 때.** 원인은 둘이다. 전에 활성 버전이 없었거나, 그 행을 kv#77 이전 코드가
+   「바로 활성화」 쓰기로 남겼다(`store.py` `activate_secret` / `write_secret`). 뒤의 경우에는 **바로 다음 행**(그 앞의
    `secret_activate`)의 `version` 이 이전 활성 버전이다. lifecycle 감사는 best-effort 라 행이 빠질 수 있다
    (7절). 그래서 버전 표의 「활성화 시각」으로 교차 확인한다. 활성 전환은 대상 버전에 활성화 시각을 찍고
    지우지 않는다. 따라서 현재 버전을 뺀 나머지 중 활성화 시각이 가장 늦은 버전이 직전 활성 버전이다
@@ -568,7 +572,7 @@ pg_dump -Fc -n vault_audit -f vault_audit-<UTC시각>.dump
 | 평문 보기 행 없음 + `404 not_found` | 그 경로나 버전이 없다. 감사도 평문도 없다 | `store.py` `reveal_version` 1단계 |
 | `read_access` · `operation=list`(prefix 없음) + 경로별 `operation=inspect`, provenance `admin_ui`, `can_decrypt=false` | 관리 앱 화면을 연 것 — 값에 대한 접근이 아니다 | `admin/app.py` `_inventory` |
 | `secret_write` | 새 버전 저장. `active_version` 은 쓰기 **후**의 활성 버전이다(활성화 안 했으면 기존 것) | `store.py` `write_secret`, 실측 |
-| `secret_write` 직후 `prior_active_version` 없는 `secret_activate` | 「바로 활성화」 쓰기 | 같은 함수, 실측 |
+| `secret_write` 직후 같은 `version` 의 `secret_activate` | 「바로 활성화」 쓰기. `prior_active_version` 은 이 쓰기가 대체한 버전이고, 전에 활성 버전이 없었으면 비어 있다. kv#77 이전 코드가 남긴 행에는 늘 없다 | 같은 함수, kv#77 |
 | `secret_activate` + `prior_active_version` | 활성 전환·롤백. 값은 이 호출이 대체한 버전이고, 전에 활성 버전이 없었으면 비어 있다 | `store.py` `activate_secret` |
 | `secret_deactivate` + `prior_active_version` | 경로 끄기(4절 「끄기와 다시 켜기」). 활성 포인터만 지웠다. 값은 이 호출이 지운 버전이다. 끄기 Lua 안에서 읽으므로 동시 전환이 있어도 그렇다. `active_version` 은 없다(끈 뒤에는 활성 버전이 없다). 그 경로를 읽는 잡은 다음 실행부터 실패한다 | `store.py` `deactivate_secret`, kv#90 |
 | actor | 관리 앱 이벤트는 로그인한 운영자다. CLI 쓰기·전환·끄기·삭제는 `--actor` 값이고, 없으면 Redis `ACL WHOAMI` 사용자다. CLI `list`·`inspect`·`get` 과 러너 읽기에는 actor 가 없다. provenance 는 관리 앱 `admin_ui`, 러너 `gateway_bootstrap`/`batch_bootstrap`, CLI 없음(NULL) | `admin/app.py`, `cli_admin.py` `_resolve_actor`, README 「Bootstrap runner prerequisites」, 실측 |
