@@ -476,7 +476,7 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 | 칸 | 뜻 |
 |---|---|
 | 키 없는 접근 (`admin_ui` 제외) | 마스터 키 없이 누가 vault 를 읽었다 — 대개 키 없이 실행한 `wmah-secret list`/`inspect`. 0 이 아니면 누가 왜 했는지 본다 |
-| `admin_ui` 조회 (별도) | 관리 앱 자신의 키 없는 인벤토리 읽기. 개요·인벤토리를 열 때마다 `list` 1건 + 경로별 `inspect`, 시크릿 상세는 `inspect` 1건이 생긴다(`admin/app.py` `_inventory`·`secret_detail`). 정상 소음이다 |
+| `admin_ui` 조회 (별도) | 관리 앱 자신의 키 없는 인벤토리 읽기. 개요나 인벤토리를 한 번 읽으면 `list` 1건 + 경로별 `inspect` 묶음(경로 N개면 N+1건)이 생긴다. 이 묶음은 화면마다 세션에서 처음 열 때 한 번, 그 뒤로는 *새로고침*을 누를 때와 관리 앱에서 쓰기·전환·끄기를 한 뒤 그 화면을 다시 열 때만 생긴다. 시크릿 상세는 열 때마다 `inspect` 1건이다(`admin/app.py` `_inventory`·`secret_detail`, kv#73). 정상 소음이다. 그 사이 다른 운영자나 CLI 가 바꾼 것은 목록에 새로고침 전까지 보이지 않는다 |
 | 키 여부 미기록 | `can_decrypt` 가 기록되지 않은(NULL) 이벤트. 키 없는 접근으로 세지 않는다 |
 
 실측: 관리 앱 화면만 열었을 때 `keyless_24h=0`·`keyless_admin_ui_24h=3`, 키 없이 `wmah-secret list` 를 한 번

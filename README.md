@@ -628,8 +628,13 @@ For UI work, `WMAH_VAULT_ADMIN_DEV_BACKEND=http://127.0.0.1:<WMAH_VAULT_ADMIN_PO
 proxies `/vault-admin/api` and `/vault-admin/auth` to a running app; open
 `http://localhost:5173/vault-admin/`. Without the variable the dev server has no backend.
 
-Every inventory or detail read is an audit event, so the UI reads only when a screen is
-opened or *새로고침* is pressed — no focus refetch, polling or retry. A revealed value needs a
+Every inventory or detail read is an audit event, so the UI reads sparingly (kv#73). The
+overview and the inventory — one `list` plus one `inspect` per path each — are read the first
+time each is opened in a session, then only when *새로고침* is pressed or after a write,
+activation or switch-off made in the UI. Until then they can lag a change another operator or
+the CLI made, and both screens say so. A secret's page — one `inspect` — is read every time it
+is opened, so a switch or rollback is decided on current versions. There is no focus refetch,
+polling or retry. A revealed value needs a
 reason, is held in component state only and is dropped after `REVEAL_AUTO_HIDE_SECONDS`
 (`admin-ui/src/lib/constants.ts`, with every other path, timing and limit). There is no
 delete anywhere.

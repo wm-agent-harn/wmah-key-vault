@@ -195,6 +195,8 @@ function RecentAudit({ path }: { path: string }) {
 export function SecretView({ secret }: { secret: SecretRef }) {
   const api = useApi()
   const path = pathOf(secret)
+  // Read every time the page opens — unlike the lists, never kept for the session — so a
+  // switch or rollback is decided on current versions (lib/query.ts).
   const detail = useQuery({
     queryKey: queryKeys.secret(path),
     queryFn: () => api.secret(secret.env, secret.service, secret.secretName),
