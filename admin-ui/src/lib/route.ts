@@ -16,8 +16,15 @@ export type Route =
 function secretFrom(segments: string[]): SecretRef | null {
   if (segments.length !== 3 || segments.some((segment) => segment === ""))
     return null
-  const [env, service, secretName] = segments.map(decodeURIComponent)
-  return { env, service, secretName }
+  try {
+    const [env, service, secretName] = segments.map(decodeURIComponent)
+    return { env, service, secretName }
+  } catch (error) {
+    // A malformed escape (`%E0%A4%A`) names no path either: refused like a partial one,
+    // rather than thrown out of render, which left the whole app blank (kv#73).
+    if (!(error instanceof URIError)) throw error
+    return null
+  }
 }
 
 export function parseRoute(hash: string): Route {

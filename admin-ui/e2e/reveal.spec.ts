@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test"
 
 import {
   ADMIN_PROVENANCE,
+  JSON_MEDIA_TYPE,
   REVEAL_AUTO_HIDE_SECONDS,
 } from "../src/lib/constants.ts"
 import {
@@ -21,6 +22,18 @@ const value = uniqueValue("reveal")
 const otherValue = uniqueValue("reveal-other")
 let written: Written
 let other: Written
+
+// The backend's refusal when a reveal cannot be recorded (src/wm_runtime_vault/admin/app.py,
+// `reveal`). The late-failure test answers with it in the browser, as kv#73 specifies: the
+// request never reaches the backend, so nothing is revealed or recorded.
+const AUDIT_UNAVAILABLE = {
+  status: 503,
+  contentType: JSON_MEDIA_TYPE,
+  body: JSON.stringify({
+    error: "audit_unavailable",
+    message: "the reveal could not be recorded, so nothing was disclosed",
+  }),
+}
 
 /** Everywhere a browser could keep the value after it is hidden. */
 async function traces(page: Page): Promise<string> {
@@ -193,5 +206,62 @@ test.describe("reveal", () => {
     await dialog.getByLabel("사유").fill("E2E control reveal")
     await dialog.getByRole("button", { name: "평문 보기" }).click()
     await expect(dialog.getByTestId("revealed-value")).toHaveText(otherValue)
+  })
+
+  test("a failure that arrives after the dialog closed is dropped, not shown under the next version", async ({
+    page,
+    lane,
+    stream,
+  }) => {
+    // The test above with a refusal for the answer (review G3: the failure path's own
+    // generation check was not pinned).
+    const dialog = await openReveal(page, lane)
+    await dialog.getByLabel("사유").fill("E2E slow refusal")
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let requested!: () => void
+    const arrived = new Promise<void>((resolve) => {
+      requested = resolve
+    })
+    let delivered!: () => void
+    const answered = new Promise<void>((resolve) => {
+      delivered = resolve
+    })
+    const revealRoute = `**/secrets/${path}/reveal`
+    await page.route(revealRoute, async (route) => {
+      requested()
+      await held
+      await route.fulfill(AUDIT_UNAVAILABLE)
+      delivered()
+    })
+    const mark = await stream.mark()
+    await dialog.getByRole("button", { name: "평문 보기" }).click()
+    await arrived
+
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    await page
+      .getByRole("button", { name: `${other.version} 평문 보기` })
+      .click()
+    await expect(dialog).toContainText(other.version)
+    release()
+    await answered
+    await settle(page)
+
+    const refusal = dialog.locator('[data-error-code="audit_unavailable"]')
+    await expect(refusal).toHaveCount(0)
+    await expect(dialog.getByLabel("사유")).toBeVisible()
+    expect(await stream.since(mark)).toHaveLength(0)
+    await page.unroute(revealRoute)
+
+    // Control: the same refusal, unheld, is shown — in the dialog that asked for it.
+    await page.route(revealRoute, (route) => route.fulfill(AUDIT_UNAVAILABLE))
+    await dialog.getByLabel("사유").fill("E2E control refusal")
+    await dialog.getByRole("button", { name: "평문 보기" }).click()
+    await expect(refusal).toContainText("값을 보여주지 않았습니다")
+    await expect(dialog).toContainText(other.version)
+    await page.unroute(revealRoute)
   })
 })

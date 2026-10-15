@@ -40,6 +40,16 @@ describe("routes", () => {
     expect(parseRoute("#/secrets/dev/only-two")).toEqual({ name: "inventory" })
   })
 
+  it("does not accept a secret path with a malformed escape, and does not throw", () => {
+    expect(parseRoute("#/secrets/%E0%A4%A/svc/NAME")).toEqual({
+      name: "inventory",
+    })
+    expect(parseRoute("#/write/dev/%/NAME")).toEqual({
+      name: "write",
+      secret: null,
+    })
+  })
+
   it("splits a vault path into its three parts", () => {
     expect(secretRefFromPath("dev/svc/NAME")).toEqual({
       env: "dev",

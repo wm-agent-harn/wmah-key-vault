@@ -280,15 +280,18 @@ function OverviewBody({ data }: { data: Overview }) {
 
 export function OverviewView() {
   const api = useApi()
+  // Read once per session, then on 새로고침 or after a change made here (lib/query.ts).
   const overview = useQuery({
     queryKey: queryKeys.overview,
     queryFn: () => api.overview(),
+    staleTime: Infinity,
+    gcTime: Infinity,
   })
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
         title="개요"
-        description="열 때와 새로고침할 때만 읽습니다 — 읽기마다 감사 스트림에 기록됩니다."
+        description="세션에서 처음 열 때와 새로고침·쓰기·전환·끄기 뒤에만 읽습니다 — 읽기마다 감사 스트림에 기록됩니다. 다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
       >
         <RefreshButton
           onRefresh={() => overview.refetch()}
