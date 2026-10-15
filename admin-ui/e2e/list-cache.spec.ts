@@ -29,6 +29,10 @@ let active: Written
 // The cue that the lists may lag a change made elsewhere (overview and inventory headers).
 const LAG_NOTICE = "다른 운영자나 CLI 의 변경은 새로고침해야 보입니다"
 
+// Longer than TanStack Query's default gcTime in the browser (five minutes, query-core
+// removable.js), after which a query no component observes is dropped from the cache.
+const PAST_DEFAULT_GC_TIME_MS = 6 * 60 * 1000
+
 /** Exactly one list read: a `list` and an `inspect` for every path, all as alice. */
 async function expectOneListRead(stream: AuditStream, mark: string) {
   const events = await stream.since(mark)
@@ -117,7 +121,67 @@ test.describe("list reads are kept for the session", () => {
       await settle(page)
       await expectOneListRead(stream, mark)
     })
+
+    test(`${screen.name}: still kept after the default cache lifetime away from it`, async ({
+      page,
+      lane,
+      stream,
+    }) => {
+      // PR #97 review R1: with the default gcTime the list was dropped five minutes after
+      // its screen was left, and the next entry read it again. Nothing else observes it
+      // meanwhile — the write screen reads nothing and the closed palette observes nothing.
+      await page.clock.install()
+      await signIn(page, lane.keyedUrl, "alice", "#/write")
+      await go(page, screen.nav)
+      await expect(page.locator(screen.ready)).toBeVisible()
+      await go(page, "쓰기")
+      await expect(
+        page.getByRole("heading", { name: "새 시크릿 쓰기" })
+      ).toBeVisible()
+      await settle(page)
+      const mark = await stream.mark()
+
+      await page.clock.fastForward(PAST_DEFAULT_GC_TIME_MS)
+      await go(page, screen.nav)
+      await expect(page.locator(screen.ready)).toBeVisible()
+      await settle(page)
+      expect(await stream.since(mark)).toEqual([])
+    })
   }
+
+  test("the palette's own inventory read is kept for the session too", async ({
+    page,
+    lane,
+    stream,
+  }) => {
+    // The palette observes the inventory only while it is open, so a read it made first is
+    // kept by the same session-long options rather than by a component staying mounted.
+    await page.clock.install()
+    await signIn(page, lane.keyedUrl, "alice", "#/write")
+    await settle(page)
+    let mark = await stream.mark()
+    const palette = page.getByRole("dialog", { name: "경로 검색" })
+    const option = palette.getByRole("option", { name: detailPath })
+    await page.keyboard.press("Control+K")
+    await expect(option).toBeVisible()
+    await settle(page)
+    await expectOneListRead(stream, mark)
+    await page.keyboard.press("Escape")
+    await expect(palette).toBeHidden()
+    await settle(page)
+
+    mark = await stream.mark()
+    await page.clock.fastForward(PAST_DEFAULT_GC_TIME_MS)
+    await page.keyboard.press("Control+K")
+    await expect(option).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(palette).toBeHidden()
+    // …and it is the inventory screen's list as well.
+    await go(page, "인벤토리")
+    await expect(page.locator(`tr[data-path="${detailPath}"]`)).toBeVisible()
+    await settle(page)
+    expect(await stream.since(mark)).toEqual([])
+  })
 
   test("a write in this UI shows on both lists at their next entry", async ({
     page,

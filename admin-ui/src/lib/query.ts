@@ -7,7 +7,12 @@ import type { AuditFilters } from "@/lib/api"
 // list plus one inspect per path each — are read the first time each is opened in a
 // session, then only on a refresh button or after this UI's own write, activation or
 // switch-off invalidates them (kv#73); until then they can lag a change made elsewhere,
-// and both screens say so. A secret's detail — one inspect — is read every time its page
+// and both screens say so. Every query of those lists therefore sets two options:
+// `staleTime: Infinity`, so opening a screen does not refetch, and `gcTime: Infinity`, so
+// a list no screen is showing is not evicted either (TanStack's browser default drops it
+// five minutes after the last observer leaves, and the next entry would read it again).
+// Signing out and a 401 still empty the cache (session.tsx). A secret's detail — one
+// inspect — is read every time its page
 // opens, so a switch or rollback is decided on current versions. Nothing re-reads on its
 // own: no focus or reconnect refetch, no interval, and no retry — a retried read is a
 // second audit event.

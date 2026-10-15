@@ -285,6 +285,7 @@ export function OverviewView() {
     queryKey: queryKeys.overview,
     queryFn: () => api.overview(),
     staleTime: Infinity,
+    gcTime: Infinity,
   })
   return (
     <div className="flex flex-col gap-4">

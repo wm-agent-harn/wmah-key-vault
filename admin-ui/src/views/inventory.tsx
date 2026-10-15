@@ -34,6 +34,7 @@ export function InventoryView() {
     queryKey: queryKeys.inventory,
     queryFn: () => api.inventory(),
     staleTime: Infinity,
+    gcTime: Infinity,
   })
 
   return (
