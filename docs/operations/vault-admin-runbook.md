@@ -168,14 +168,21 @@ ssh -L 18443:127.0.0.1:18443 <dev-server>
 에서는 `ModuleNotFoundError: No module named 'psycopg'` 로 끝난다(실측).
 
 ```bash
-read -rs PW     # 비밀번호 입력 — 화면에 나오지 않는다
-printf '%s' "$PW" | <admin-env>/bin/python -m wm_runtime_vault.admin.credential <operator>
-unset PW
-# 출력 한 줄: <operator>:scrypt$16384$8$1$<salt>$<hash>
+{ wmah_read_secret PW 'operator password: ' &&     # 비밀번호 입력 — 화면에 나오지 않는다
+  printf '%s' "$PW" | <admin-env>/bin/python -m wm_runtime_vault.admin.credential <operator>
+  unset PW
+  # 출력 한 줄: <operator>:scrypt$16384$8$1$<salt>$<hash>
+}
 ```
 
 - 비밀번호는 stdin 으로만 받는다. 인자로 넘기면 셸 히스토리와 `/proc/<pid>/cmdline` 에 남기 때문이다
-  (`admin/credential.py`). `read -rs` 와 `printf` 는 bash 내장이라 argv 에 비밀번호가 실리지 않는다.
+  (`admin/credential.py`). `wmah_read_secret`(안에서 `read -rsp`)과 `printf` 는 bash 함수·내장이라 argv 에
+  비밀번호가 실리지 않는다.
+- **비밀번호는 `wmah_read_secret` 으로 읽는다.** 정의와 이유는 `wmah-infra/docs/operations/secret-loading.md`
+  §0-1 이다 — 셸마다 한 번 그 정의를 붙여넣는다(정의가 없으면 `command not found` 로 끝나고 아무것도 하지
+  않는다). 서버의 bash 4.4 셸(`enable-bracketed-paste off`)에 `read -rs` 블록을 통째로 붙여넣으면 `read` 가
+  키보드 대신 **블록의 나머지 줄**을 비밀번호로 읽는다(wmah-infra#351 실측). 이 함수는 그때 값을 받지 않고
+  멈춘다. 위 블록은 통째로 한 명령이라 블록 하나를 통째로 붙여넣으면 된다.
 - 운영자 이름은 `[A-Za-z0-9._-]+` 만 된다. 아니면 rc 2. 비밀번호가 최소 길이(0절 표)보다 짧으면 rc 1 이다(실측).
 - **비밀번호는 무작위로, 최소 길이보다 길게 만든다.** 로그인 실패 한도가 없어서, 이름을 아는 사람은 비밀번호를
   초당 약 80회 추측할 수 있다(1절, 8절, kv#86). 예를 들어 `python3 -c 'import secrets; print(secrets.token_urlsafe(24))'`
@@ -243,7 +250,8 @@ Redis URL (`prod/wmah-vault-admin/WM_RUNTIME_VAULT_REDIS_URL`):
   rc 가 0 이 아니면 활성화하지 않는다.
 
   ```bash
-  read -rs WM_RUNTIME_VAULT_REDIS_URL && export WM_RUNTIME_VAULT_REDIS_URL   # 새 값 — 비밀번호 포함, 화면·argv 에 안 남김
+  {   # 블록 전체가 한 명령 — 숨김 입력 뒤에 붙여넣은 줄이 대기열에 남지 않는다(wmah_read_secret 은 위 「발급」)
+  wmah_read_secret WM_RUNTIME_VAULT_REDIS_URL 'new Redis URL: ' && export WM_RUNTIME_VAULT_REDIS_URL &&   # 새 값 — 비밀번호 포함, 화면·argv 에 안 남김
   <admin-env>/bin/python -c '
   import asyncio, redis
   from wm_runtime_vault.redis_client import redis_urls_from_env
@@ -267,6 +275,7 @@ Redis URL (`prod/wmah-vault-admin/WM_RUNTIME_VAULT_REDIS_URL`):
   #                          (kv#76 이전: 후보 1개, "db None", "master confirmed", rc 0)
   #       DB 번호 없는 후보 → 거부되지 않고 "db None" 으로 찍힌다. 공용 파서는 db 를 요구하지 않으니 여기서 본다
   #       ROLE 없는 계정   → RuntimeVaultRedisMasterError, rc 1
+  }
   ```
 
 세션 키 (`prod/wmah-vault-admin/WMAH_VAULT_ADMIN_SESSION_KEY`):
