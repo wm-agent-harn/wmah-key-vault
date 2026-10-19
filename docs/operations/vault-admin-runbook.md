@@ -30,7 +30,7 @@ dev-key, wmah-data `vault_audit_sink` 실행)에서 이 문서의 명령을 돌�
 | 감사 provenance | `admin_ui` | `admin/config.py` `ADMIN_PROVENANCE` |
 | URL 경로 | `/vault-admin/` (API `/vault-admin/api/`, 로그인 `/vault-admin/auth/`) | `admin/config.py` `BASE_PATH` |
 | 루프백 포트 (`WMAH_VAULT_ADMIN_PORT`) | `18443` | wmah-infra#342 |
-| 공개 주소 | `https://private-cloud.kro.kr:28007/vault-admin/` — wmah-infra ingress nginx 가 TLS 를 종단한다 | kv#80 (2026-10-10 결정), server 블록·인증서는 wmah-infra |
+| 공개 주소 | `https://<TLS_DOMAIN>:28007/vault-admin/` — wmah-infra ingress nginx 가 TLS 를 종단한다. `<TLS_DOMAIN>` 자리에는 그 ingress 가 서빙하는 TLS 이름을 넣는다. 호스트에 렌더된 wmah-infra `nginx/wmah-ingress.conf` 의 `server_name` 이다(wmah-infra `docs/operations/ingress-deploy.md` Step 3). 이 문서는 그 이름을 적지 않는다 | kv#80 (2026-10-10 결정), server 블록·인증서는 wmah-infra |
 
 앱이 읽는 시크릿은 넷이다. 셋은 새로 만든 자기 시크릿이고, 하나는 기존 시크릿을 같이 쓴다(wmah-infra#342).
 
@@ -81,7 +81,7 @@ journalctl _SYSTEMD_USER_UNIT=wmah-vault-admin.service -n 50 --no-pager
 
 | 길 | 주소 | 비고 |
 |---|---|---|
-| 공개 포트 (주) | `https://private-cloud.kro.kr:28007/vault-admin/` | wmah-infra ingress nginx 가 TLS 를 종단하고 `127.0.0.1:18443` 으로 넘긴다. `Host` 는 그 루프백 값으로 재작성한다(ops-console 과 같은 모양). 이 배포는 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1` 이어야 한다 |
+| 공개 포트 (주) | `https://<TLS_DOMAIN>:28007/vault-admin/` | wmah-infra ingress nginx 가 TLS 를 종단하고 `127.0.0.1:18443` 으로 넘긴다. `Host` 는 그 루프백 값으로 재작성한다(ops-console 과 같은 모양). 이 배포는 `WMAH_VAULT_ADMIN_COOKIE_SECURE=1` 이어야 한다 |
 | SSH 터널 (대체) | `http://localhost:18443/vault-admin/` | nginx·인증서·방화벽 쪽이 막혀도 쓸 수 있다. 명령은 아래 |
 
 ```bash
@@ -357,7 +357,7 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
    http://localhost:18443/vault-admin/api/audit?path=<env>/<service>/<NAME>&action=secret_activate&limit=5
    ```
 
-   공개 포트로 들어왔으면 주소 앞부분만 `https://private-cloud.kro.kr:28007` 로 바꾼다. 5절의 주소도 같다.
+   공개 포트로 들어왔으면 주소 앞부분만 `https://<TLS_DOMAIN>:28007` 로 바꾼다. 5절의 주소도 같다.
 
    최신 순이다. 첫 행이 마지막 전환이고, 그 행의 `prior_active_version` 이 바로 앞의 활성 버전이다.
 2. **`prior_active_version` 이 없을 때.** 원인은 둘이다. 전에 활성 버전이 없었거나, 그 행을 kv#77 이전 코드가

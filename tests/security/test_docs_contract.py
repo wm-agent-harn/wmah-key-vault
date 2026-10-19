@@ -441,11 +441,17 @@ def test_vault_admin_docs_state_the_public_port_exposure_model() -> None:
     def value(name: str) -> object:
         return _config_value(name, config)
 
-    public_url = "https://private-cloud.kro.kr:28007/vault-admin/"
+    # The public port is wmah-infra's ingress, so no config here owns it. Its host is the
+    # `<TLS_DOMAIN>` placeholder, never a real name (kv#100); each document says what it
+    # stands for.
+    public_port = "28007"
+    public_url = f"https://<TLS_DOMAIN>:{public_port}{value('BASE_PATH')}/"
     cookie_env = value("COOKIE_SECURE_ENV")
     default = "1" if value("DEFAULT_COOKIE_SECURE") else "0"
     for doc in (readme, runbook):
         assert public_url in doc
+        assert set(re.findall(rf"https://([^/\s`:]+):{public_port}", doc)) == {"<TLS_DOMAIN>"}
+        assert "`server_name`" in doc and "docs/operations/ingress-deploy.md" in doc
         # The public-port deployment's one setting, stated as the command it is.
         assert f"`{cookie_env}=1`" in doc
         # Why not a path under :28001: the same origin would hand an XSS there the CSRF

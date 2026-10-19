@@ -497,11 +497,13 @@ from its file for each of those requests and not kept between them.
 The app binds `127.0.0.1` only, and nothing changes that. There are two ways in, and both
 arrive on loopback (kv#80):
 
-- **The public port**, `https://private-cloud.kro.kr:28007/vault-admin/`. The wmah-infra
+- **The public port**, `https://<TLS_DOMAIN>:28007/vault-admin/`. The wmah-infra
   ingress nginx terminates TLS there and proxies to `127.0.0.1:<WMAH_VAULT_ADMIN_PORT>`,
   rewriting `Host` to that loopback address — the shape it already uses for ops-console. The
   server block, certificate and firewall are wmah-infra's. This deployment must set
-  `WMAH_VAULT_ADMIN_COOKIE_SECURE=1`.
+  `WMAH_VAULT_ADMIN_COOKIE_SECURE=1`. `<TLS_DOMAIN>` stands for the TLS name that ingress
+  serves — the `server_name` wmah-infra's `nginx/wmah-ingress.conf` is rendered with on the
+  host (wmah-infra `docs/operations/ingress-deploy.md`, Step 3). No document here names it.
 - **The SSH tunnel**, which still works as a fallback:
 
   ```bash
@@ -620,7 +622,7 @@ origin. Build it and point `WMAH_VAULT_ADMIN_UI_DIST` at the output:
 ```bash
 cd admin-ui && npm ci && npm run build          # -> admin-ui/dist, built for /vault-admin/
 WMAH_VAULT_ADMIN_UI_DIST=/path/to/admin-ui/dist python -m wm_runtime_vault.admin
-# https://private-cloud.kro.kr:28007/vault-admin/, or http://localhost:18443/vault-admin/
+# https://<TLS_DOMAIN>:28007/vault-admin/, or http://localhost:18443/vault-admin/
 # through the tunnel (see *Reaching it*)
 ```
 
