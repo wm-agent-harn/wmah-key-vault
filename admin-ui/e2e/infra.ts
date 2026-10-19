@@ -404,5 +404,5 @@ export async function stopBackend(backend: Backend): Promise<void> {
 }
 
 export function removeContainer(container: string): void {
-  docker(["rm", "-f", container])
+  docker(["rm", "-f", "-v", container])
 }

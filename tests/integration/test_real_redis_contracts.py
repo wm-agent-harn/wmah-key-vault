@@ -116,7 +116,7 @@ def real_redis_urls(tmp_path: Path) -> Iterator[dict[str, str]]:
         yield urls
     finally:
         subprocess.run(
-            ["docker", "rm", "-f", container_id],
+            ["docker", "rm", "-f", "-v", container_id],
             capture_output=True,
             text=True,
             check=False,

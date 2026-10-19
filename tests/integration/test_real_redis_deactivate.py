@@ -102,7 +102,7 @@ def deactivate_redis(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[
         _wait_for_redis_ready(urls["rv_root"])
         yield urls
     finally:
-        _docker("rm", "-f", container_id)
+        _docker("rm", "-f", "-v", container_id)
 
 
 @pytest.fixture
