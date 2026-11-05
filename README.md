@@ -523,7 +523,11 @@ Grafana (`/grafana/`), and a script running in either — an XSS there — could
 `GET /vault-admin/auth/session`, read the `csrf` from its body, and go on to reveal and
 write. The cookie's `Path` does not prevent that: path scoping is not a security boundary
 (RFC 6265 §4.1.2.4). There is no IP allow-list and no limit on failed sign-ins (kv#86); the
-operator's password, checked with scrypt, and CSRF are the defences.
+operator's password, checked with scrypt, and CSRF are the defences. On the public port the
+ingress nginx passes sign-ins on at one a second (wmah-infra#352). That limits how fast
+sign-ins arrive from everyone together; it counts no failures and locks nobody out. Its cost
+is that a flood of sign-ins shuts the public port, and the tunnel is the way in until it stops
+(*Risks accepted*).
 
 No forwarded header is trusted (`proxy_headers=False`): the app logs every request as coming
 from `127.0.0.1`. The front host in front of the public port SNATs every client to one address
@@ -561,11 +565,14 @@ Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the sessi
 - **Read-only PostgreSQL is bug prevention, not attack defence.** Every transaction is
   `BEGIN READ ONLY`, but the shared `wm_user` owns `vault_audit`: a compromised app could open
   a read-write transaction and delete audit rows.
-- **Anyone who knows an operator's name can guess its password** as fast as the app checks
-  them (kv#86). Failed sign-ins are not limited. Every request arrives from `127.0.0.1` and
+- **Anyone who knows an operator's name can guess its password** (kv#86). Failed sign-ins
+  are not counted, so nothing locks. Every request arrives from `127.0.0.1` and
   the front host SNATs every client to one address, so any limit — per account, across
   accounts or per address — is one that anyone on the internet could fill to lock operators
-  out; the lock was removed rather than kept as that. What bounds guessing is the scrypt
+  out; the lock was removed rather than kept as that. Through the public port the ingress
+  nginx passes one sign-in a second (wmah-infra#352), so guessing there runs at about one a
+  second. Where a guesser reaches the app directly — the tunnel, or a local account on this
+  host — what bounds guessing is the scrypt
   cost, and a roster weaker than the issued parameters refuses to start (kv#85), so with
   4 checks at once (`MAX_INFLIGHT_VERIFY`) it is at most about 80 a second on a quiet
   4-CPU host (60 measured over HTTP at load 6, kv#86). The password's own
@@ -582,9 +589,15 @@ Every request under `/vault-admin/api/` and `/vault-admin/auth/` needs the sessi
   password checks run at once (`MAX_INFLIGHT_VERIFY`); a sign-in beyond that answers
   `503 busy` with `Retry-After: 1`. Anonymous attempts under any name can keep those slots
   full — the 1R review measured an operator getting through 5 times in 48 against 8 such
-  connections on loopback — and nothing in front limits their rate (behind the SNAT a
-  per-address limit would be one bucket again). Nothing is locked, and it ends when the
-  attempts stop; a rate limit at the ingress nginx is a wmah-infra follow-up.
+  connections on loopback. Since wmah-infra#352 the ingress nginx passes public-port sign-ins
+  on at one a second (burst 5) and refuses the rest itself, in the same shape (`503`,
+  `{"error":"busy", …}`, `Retry-After: 1`), so a flood through the public port no longer
+  fills the slots. Behind the SNAT that limit is one bucket for everyone, though, so the
+  flood shuts the public port instead: in wmah-infra's measurement (8 connections flooding
+  nginx, an operator signing in 40 times a run) the operator got in through the public port
+  2 times in 200 and through the tunnel 200 times in 200, against 41 in 120 and 26 in 120
+  with no limit (wmah-infra `docs/operations/vault-admin-deploy.md` §6-1). During a flood,
+  use the tunnel. Nothing is locked, and it ends when the attempts stop.
 - **No log on this host names the client** (kv#80). With no forwarded header trusted, the
   app logs every request — failed sign-ins included — as coming from `127.0.0.1`, and behind
   the front host's SNAT nginx's access log carries one address for everyone. Failed sign-ins
