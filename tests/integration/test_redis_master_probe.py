@@ -475,7 +475,7 @@ def test_probe_timeout_clamps_absurd_value_and_warns(
     assert records[-1].runtime_vault_effective_seconds == redis_client.MAX_REDIS_PROBE_TIMEOUT_SECONDS
 
 
-# --- bootstrap integration (wm-secret-run path) -------------------------------
+# --- bootstrap integration (wmah-secret-run path) -----------------------------
 
 
 def _seed_secret(state: SharedRedisState) -> None:
@@ -554,7 +554,7 @@ def test_prepare_runtime_vault_command_fails_closed_when_no_master(
     assert replica_b.closed is True
 
 
-# --- admin CLI integration (wm-secret path) -----------------------------------
+# --- admin CLI integration (wmah-secret path) ---------------------------------
 
 
 def test_cli_admin_selects_master_among_candidates(

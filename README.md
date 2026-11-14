@@ -232,10 +232,10 @@ binary: `wmah-vault init` generates the local development master key under
 `~/.wmah-key-vault/`, which the shared binaries load only with an explicit dev
 opt-in and never in production.
 
-The legacy `wm-secret` / `wm-secret-run` / `wm-vault` command names remain
-installed as aliases of the same entry points until downstream references
-(systemd units, runbooks) migrate to the `wmah-*` names; alias removal is
-tracked as a separate follow-up.
+The legacy `wm-secret` / `wm-secret-run` / `wm-vault` command names were
+aliases of the same entry points. They were removed in wmah-key-vault#66 once
+every downstream caller (systemd units, Prefect deployments, runbooks) had moved
+to the `wmah-*` names, so only the three names above are installed.
 
 The Phase 1 key-vault surface stays outside consuming services.
 `wmah-llm-auth-gateway` remains an env-only consumer and must not host

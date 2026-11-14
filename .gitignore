@@ -14,7 +14,7 @@ Thumbs.db
 
 # Environment and secret files
 # Never commit env files (including .env.example). Production secret bootstrap
-# is provided by this repository's wm-secret-run manifest; local dev uses a
+# is provided by this repository's wmah-secret-run manifest; local dev uses a
 # gitignored .env. The required env-var contract lives in the key-vault manifest.
 .env
 .env.*

@@ -510,19 +510,17 @@ def test_a_runner_fails_on_a_deactivated_path_and_reads_the_same_value_once_reac
 
 
 @pytest.mark.parametrize(
-    ("script", "actor_args", "expected_actor"),
+    ("actor_args", "expected_actor"),
     [
-        ("wmah-secret", ("--actor", "carol"), "carol"),
-        # The legacy name runs the same entry point; without --actor the actor is the
-        # Redis account (ACL WHOAMI), as for activate.
-        ("wm-secret", (), "rv_admin"),
+        (("--actor", "carol"), "carol"),
+        # Without --actor the actor is the Redis account (ACL WHOAMI), as for activate.
+        ((), "rv_admin"),
     ],
 )
-def test_the_cli_deactivates_through_both_names_and_refuses_a_second_time(
+def test_the_cli_deactivates_with_and_without_an_actor_and_refuses_a_second_time(
     urls: dict[str, str],
     master_key: bytes,
     tmp_path: Path,
-    script: str,
     actor_args: tuple[str, ...],
     expected_actor: str,
 ) -> None:
@@ -538,7 +536,7 @@ def test_the_cli_deactivates_through_both_names_and_refuses_a_second_time(
             await root.aclose()
 
     _, entries_before = asyncio.run(read())
-    done = _console(script, *args, env=env)
+    done = _console("wmah-secret", *args, env=env)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == {"path": PATH, "prior_active_version": "rv_v1"}
     after, entries = asyncio.run(read())
@@ -549,7 +547,7 @@ def test_the_cli_deactivates_through_both_names_and_refuses_a_second_time(
     # The CLI stamps no provenance, as for its other mutations.
     assert "provenance" not in new[0]
 
-    refused = _console(script, *args, env=env)
+    refused = _console("wmah-secret", *args, env=env)
     assert refused.returncode != 0
     assert f"runtime vault secret has no active version: {PATH}" in refused.stderr
     assert asyncio.run(read())[0] == after

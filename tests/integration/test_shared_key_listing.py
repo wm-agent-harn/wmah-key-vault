@@ -85,7 +85,7 @@ def test_scoped_principal_cannot_list_paths_and_audits_without_plaintext(
         assert excinfo.value.operation == "list"
         assert excinfo.value.path is None
         # Compat: denying enumeration must not break the scoped principal's own
-        # active-secret read (the Phase-1 wm-secret-run path).
+        # active-secret read (the Phase-1 wmah-secret-run path).
         resolved = await store.read_latest("prod/wm-lag/DATABASE_URL")
         assert resolved.value == LAG_SECRET
 

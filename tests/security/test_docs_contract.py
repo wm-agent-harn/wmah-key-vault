@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.metadata
 import re
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -103,6 +104,7 @@ def test_key_vault_readme_states_shared_boundary() -> None:
     assert "wmah-secret-run" in readme
     assert "wmah-vault" in readme
     assert "`wm-secret` / `wm-secret-run` / `wm-vault`" in readme
+    assert "removed in wmah-key-vault#66" in readme
     assert "external bootstrap" in readme
     assert "Phase 1 implemented surface" in readme
     assert "must not host\nkey-vault API, UI, auth, or startup bootstrap behavior in-process" in readme
@@ -110,6 +112,18 @@ def test_key_vault_readme_states_shared_boundary() -> None:
     assert "WM_RUNTIME_VAULT_RUNNER_PROVENANCE" in readme
     assert "ACL WHOAMI" in readme
     assert "application-enforced" in readme
+
+
+def test_only_the_wmah_command_names_are_installed() -> None:
+    # wmah-key-vault#66 removed the legacy wm-* aliases once no downstream caller used them.
+    # Read from the installed metadata, since that is what puts a name on PATH.
+    dist = importlib.metadata.distribution("wmah-key-vault")
+    scripts = {ep.name: ep.value for ep in dist.entry_points if ep.group == "console_scripts"}
+    assert scripts == {
+        "wmah-secret": "wm_runtime_vault.cli_admin:main",
+        "wmah-secret-run": "wm_runtime_vault.cli_run:main",
+        "wmah-vault": "wm_runtime_vault.cli_vault:main",
+    }
 
 
 def test_vault_init_help_matches_dev_key_behavior() -> None:
