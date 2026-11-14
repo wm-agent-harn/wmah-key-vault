@@ -36,7 +36,7 @@ dev-key, wmah-data `vault_audit_sink` 실행)에서 이 문서의 명령을 돌�
 
 | 앱이 읽는 env | vault 경로 | 비고 |
 |---|---|---|
-| `WM_RUNTIME_VAULT_REDIS_URL` | `prod/wmah-vault-admin/WM_RUNTIME_VAULT_REDIS_URL` | 신규. Redis 후보를 **공백**으로 잇는다. `prod/wmah-data/VAULT_SINK_REDIS_CANDIDATES` 는 쉼표로 이어서 재사용할 수 없다. `wm-secret-run` 이 자식 env 에서 이 변수를 지우므로(README 「What the child inherits」) manifest 가 다시 주입한다 |
+| `WM_RUNTIME_VAULT_REDIS_URL` | `prod/wmah-vault-admin/WM_RUNTIME_VAULT_REDIS_URL` | 신규. Redis 후보를 **공백**으로 잇는다. `prod/wmah-data/VAULT_SINK_REDIS_CANDIDATES` 는 쉼표로 이어서 재사용할 수 없다. `wmah-secret-run` 이 자식 env 에서 이 변수를 지우므로(README 「What the child inherits」) manifest 가 다시 주입한다 |
 | `WMAH_VAULT_ADMIN_OPERATORS` | `prod/wmah-vault-admin/WMAH_VAULT_ADMIN_OPERATORS` | 신규. 운영자 목록(2절) |
 | `WMAH_VAULT_ADMIN_SESSION_KEY` | `prod/wmah-vault-admin/WMAH_VAULT_ADMIN_SESSION_KEY` | 신규. 세션·CSRF 서명 키(6절) |
 | `WMAH_VAULT_ADMIN_DATABASE_URL` | `prod/wmah-data/DATABASE_URL` | 재사용. ops-console 과 감사 sink 가 쓰는 그 시크릿이다. 자기 시크릿이 아니다(3절) |
@@ -294,7 +294,7 @@ Redis URL (`prod/wmah-vault-admin/WM_RUNTIME_VAULT_REDIS_URL`):
 
 ### 앱이 기동을 거부할 때 (UI 없이 복구)
 
-러너 env 의 `wmah-secret`(별칭 `wm-secret`)으로 문제의 자기 시크릿을 직전 버전으로 다시 활성화한 뒤
+러너 env 의 `wmah-secret` 으로 문제의 자기 시크릿을 직전 버전으로 다시 활성화한 뒤
 재시작한다. Redis URL 이 엉뚱한 곳을 가리켜도 같은 방법으로 되돌린다. Redis 후보는
 `WM_RUNTIME_VAULT_REDIS_URL` 로 넘긴다. 키 소스 플래그는 그 호스트의 관례를 따른다. 현재 wmah-infra 유닛
 템플릿은 `--dev-key` 다.
@@ -330,7 +330,7 @@ systemctl --user restart wmah-vault-admin.service
 3. **소비자 재기동·검증.** 소비자는 기동할 때만 `wmah-secret-run` 이 manifest 를 풀어 **활성 버전**을 주입받는다
    (README 「Manifest format」). 그래서 전환만으로는 아무것도 바뀌지 않는다.
    - 상주 서비스는 각자의 wmah-infra 배포 문서대로 재기동한다.
-   - Prefect 배치는 매 실행이 `wm-secret-run` 을 거친다(`wmah-infra/prefect/prefect.yaml.template` 의
+   - Prefect 배치는 매 실행이 `wmah-secret-run` 을 거친다(`wmah-infra/prefect/prefect.yaml.template` 의
      `secret_run_bin`·`manifest_path`). 다음 실행부터 새 버전을 쓴다.
    - manifest 에서 `version:` 으로 고정한 바인딩은 활성 전환을 따르지 않는다. 그 manifest 를 고쳐야 한다.
    - 검증: `wmah-secret --dev-key --redis-key-prefix wmah env check <manifest> --env <env>` 로 필수 바인딩이
