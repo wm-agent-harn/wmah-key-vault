@@ -6,6 +6,7 @@ import {
   buildRequestInit,
   describeApiError,
   EMPTY_AUDIT_FILTERS,
+  keyBannerFrom,
   localInputToIso,
   NETWORK_ERROR_CODE,
   parseRetryAfter,
@@ -101,6 +102,22 @@ describe("describeApiError", () => {
   it("falls back to the status for a code it does not know", () => {
     expect(described(503, "something_new").kind).toBe("unavailable")
     expect(described(418, "something_new").kind).toBe("server")
+  })
+})
+
+describe("keyBannerFrom", () => {
+  // A deployment without the opt-in is a choice; a configured key that fails to load is
+  // a fault. The text is describeApiError's, so the banner and the ErrorAlert agree.
+  it.each([
+    ["master_key_disabled", "warning", "마스터 키 없이 운영 중입니다"],
+    ["master_key_unavailable", "destructive", "마스터 키를 읽을 수 없습니다"],
+  ] as const)("%s is a %s banner", (code, variant, title) => {
+    const error = new ApiError(503, code, "server text", null)
+    const banner = keyBannerFrom(error)
+    expect(banner.variant).toBe(variant)
+    expect(banner.title).toBe(title)
+    expect(banner.detail).toBe(describeApiError(error).detail)
+    expect(banner.detail).toContain("조회는 계속")
   })
 })
 

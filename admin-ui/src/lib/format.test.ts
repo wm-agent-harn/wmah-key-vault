@@ -2,7 +2,15 @@ import { describe, expect, it } from "vitest"
 
 import { keylessKind } from "@/components/audit-table"
 import { isPaletteShortcut } from "@/components/command-palette"
-import { isOwnSecretPath, isOwnSecretService, isRollback } from "@/lib/format"
+import {
+  formatClock,
+  formatReadStamp,
+  isOwnSecretPath,
+  isOwnSecretService,
+  isRollback,
+  timeHeadLabel,
+  timeZoneLabel,
+} from "@/lib/format"
 import { createQueryClient } from "@/lib/query"
 
 describe("own secrets", () => {
@@ -75,5 +83,81 @@ describe("createQueryClient", () => {
     expect(queries?.refetchOnReconnect).toBe(false)
     expect(queries?.refetchInterval).toBe(false)
     expect(queries?.retry).toBe(false)
+  })
+})
+
+describe("formatClock", () => {
+  it("is the browser-local time of day, 24-hour, to the second", () => {
+    const at = new Date(2026, 11, 3, 9, 4, 7).getTime()
+    expect(formatClock(at)).toBe("09:04:07")
+    const evening = new Date(2026, 11, 3, 21, 30, 0).getTime()
+    expect(formatClock(evening)).toBe("21:30:00")
+  })
+})
+
+describe("formatReadStamp", () => {
+  // Browser-local instants: the day boundary is the local midnight.
+  const at = (day: number, hour: number, minute: number, second: number) =>
+    new Date(2026, 11, day, hour, minute, second).getTime()
+
+  it("is the time alone on the day of the read", () => {
+    expect(formatReadStamp(at(3, 9, 4, 7), at(3, 23, 59, 59))).toBe("09:04:07")
+    expect(formatReadStamp(at(4, 0, 0, 1), at(4, 0, 0, 2))).toBe("00:00:01")
+  })
+
+  it("adds the date once the day of the read is over", () => {
+    // Read at 23:59:59, shown two seconds later — across midnight.
+    expect(formatReadStamp(at(3, 23, 59, 59), at(4, 0, 0, 1))).toBe(
+      "2026. 12. 03. 23:59:59"
+    )
+    // Read the previous day, less than 24 hours before.
+    expect(formatReadStamp(at(3, 9, 4, 7), at(4, 8, 0, 0))).toBe(
+      "2026. 12. 03. 09:04:07"
+    )
+  })
+
+  it("adds the date across a year boundary", () => {
+    const read = new Date(2026, 11, 31, 23, 30, 0).getTime()
+    const now = new Date(2027, 0, 1, 0, 10, 0).getTime()
+    expect(formatReadStamp(read, now)).toBe("2026. 12. 31. 23:30:00")
+  })
+})
+
+describe("timeZoneLabel", () => {
+  const at = new Date("2026-12-03T00:00:00Z")
+
+  it("names a given zone as the screen shows it", () => {
+    expect(timeZoneLabel(at, "UTC")).toBe("UTC")
+    expect(timeZoneLabel(at, "Asia/Seoul")).toBe("GMT+9")
+  })
+
+  it("names the offset in force at the instant", () => {
+    expect(
+      timeZoneLabel(new Date("2026-07-01T00:00:00Z"), "America/New_York")
+    ).toBe("GMT-4")
+    expect(
+      timeZoneLabel(new Date("2026-01-01T00:00:00Z"), "America/New_York")
+    ).toBe("GMT-5")
+  })
+})
+
+describe("timeHeadLabel", () => {
+  it("labels a column by its newest instant", () => {
+    // Winter, then summer: the column is labelled with the summer offset.
+    const instants = [
+      "2026-01-01T00:00:00Z",
+      null,
+      "2026-07-01T00:00:00Z",
+      "2026-03-01T00:00:00Z",
+    ]
+    expect(timeHeadLabel(instants, "America/New_York")).toBe("GMT-4")
+    expect(timeHeadLabel(instants.slice(0, 2), "America/New_York")).toBe(
+      "GMT-5"
+    )
+  })
+
+  it("skips empty and unreadable times", () => {
+    expect(timeHeadLabel([null, "not a time"], "UTC")).toBe("UTC")
+    expect(timeHeadLabel([], "Asia/Seoul")).toBe("GMT+9")
   })
 })

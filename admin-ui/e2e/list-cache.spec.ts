@@ -102,7 +102,7 @@ test.describe("list reads are kept for the session", () => {
 
       // Away and back: the list from the first read is shown, and nothing is read.
       mark = await stream.mark()
-      await go(page, "쓰기")
+      await go(page, "새 시크릿")
       await expect(
         page.getByRole("heading", { name: "새 시크릿 쓰기" })
       ).toBeVisible()
@@ -134,7 +134,7 @@ test.describe("list reads are kept for the session", () => {
       await signIn(page, lane.keyedUrl, "alice", "#/write")
       await go(page, screen.nav)
       await expect(page.locator(screen.ready)).toBeVisible()
-      await go(page, "쓰기")
+      await go(page, "새 시크릿")
       await expect(
         page.getByRole("heading", { name: "새 시크릿 쓰기" })
       ).toBeVisible()
@@ -194,7 +194,7 @@ test.describe("list reads are kept for the session", () => {
     await expect(page.getByTestId("inventory-count")).toBeVisible()
     await expect(page.locator(`tr[data-path="${path}"]`)).toHaveCount(0)
 
-    await go(page, "쓰기")
+    await go(page, "새 시크릿")
     const [env, service, name] = path.split("/")
     await page.getByLabel("env").fill(env)
     await page.getByLabel("service").fill(service)

@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  FilePlusIcon,
   KeyRoundIcon,
   LogOutIcon,
   SearchIcon,
@@ -12,24 +13,27 @@ import {
 } from "@/components/command-palette"
 import { ErrorAlert } from "@/components/error-alert"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
-import { Separator } from "@/components/ui/separator"
 import { routeHref, type Route } from "@/lib/route"
 import { cn } from "@/lib/utils"
 import { useSession, useSessionContext } from "@/session"
 
+// Places only. Writing a secret is an action, so it is the primary button above these.
 const NAV: { label: string; route: Route }[] = [
   { label: "개요", route: { name: "overview" } },
   { label: "인벤토리", route: { name: "inventory" } },
-  { label: "쓰기", route: { name: "write", secret: null } },
   { label: "감사", route: { name: "audit" } },
 ]
 
 function navActive(current: Route, item: Route): boolean {
+  // A secret's page and a new version of it are both inside the inventory.
   if (item.name === "inventory")
-    return current.name === "inventory" || current.name === "secret"
+    return (
+      current.name === "inventory" ||
+      current.name === "secret" ||
+      (current.name === "write" && current.secret !== null)
+    )
   return current.name === item.name
 }
 
@@ -56,26 +60,56 @@ export function AppShell({
     }
   }
 
+  const writingNew = route.name === "write" && route.secret === null
   return (
-    <div className="flex min-h-svh flex-col">
-      <header className="border-b bg-background">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-4 py-3">
-          <a
-            href={routeHref({ name: "overview" })}
-            className="flex items-center gap-2 font-medium"
-          >
-            <KeyRoundIcon aria-hidden="true" />
-            Vault 관리
-          </a>
-          <Badge
-            variant="outline"
-            data-testid="key-prefix"
-            title="Redis key prefix"
-          >
-            prefix <span className="font-mono">{session.key_prefix}</span>
-          </Badge>
-          <Separator orientation="vertical" className="h-5" />
-          <nav aria-label="주 메뉴" className="flex items-center gap-1">
+    <div className="flex min-h-svh flex-col md:flex-row">
+      <header className="border-b bg-sidebar text-sidebar-foreground md:sticky md:top-0 md:h-svh md:w-56 md:shrink-0 md:overflow-y-auto md:border-r md:border-b-0">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 md:h-full md:flex-col md:flex-nowrap md:items-stretch md:gap-3 md:px-0 md:py-5">
+          <div className="flex items-baseline gap-3 md:flex-col md:gap-1 md:px-4">
+            <a
+              href={routeHref({ name: "overview" })}
+              className="flex items-center gap-2 font-medium"
+            >
+              <KeyRoundIcon aria-hidden="true" className="size-4" />
+              Vault 관리
+            </a>
+            <span
+              className="text-xs text-muted-foreground"
+              data-testid="key-prefix"
+              title="Redis key prefix"
+            >
+              prefix <span className="font-mono">{session.key_prefix}</span>
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2 md:flex-col md:px-4">
+            {/* A link that looks like the primary button: it goes to a screen, so it keeps
+                the link role (Base UI's Button would announce it as a button). */}
+            <a
+              href={routeHref({ name: "write", secret: null })}
+              aria-current={writingNew ? "page" : undefined}
+              className={cn(
+                buttonVariants({ size: "sm" }),
+                "aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-4 md:justify-start"
+              )}
+            >
+              <FilePlusIcon data-icon="inline-start" />새 시크릿
+            </a>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={openPalette}
+              aria-keyshortcuts="Meta+K Control+K"
+              className="md:justify-start"
+            >
+              <SearchIcon data-icon="inline-start" />
+              경로 검색
+              <KbdGroup className="md:ml-auto">
+                <Kbd>⌘</Kbd>
+                <Kbd>K</Kbd>
+              </KbdGroup>
+            </Button>
+          </div>
+          <nav aria-label="주 메뉴" className="flex md:flex-col">
             {NAV.map((item) => {
               const active = navActive(route, item.route)
               return (
@@ -84,9 +118,9 @@ export function AppShell({
                   href={routeHref(item.route)}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "rounded-md px-2 py-1 text-sm hover:bg-muted",
+                    "border-b-2 border-transparent px-3 py-2 text-sm hover:bg-sidebar-accent md:border-b-0 md:border-l-3 md:px-4",
                     active
-                      ? "bg-muted font-medium text-foreground"
+                      ? "border-primary bg-background font-medium text-foreground"
                       : "text-muted-foreground"
                   )}
                 >
@@ -95,33 +129,29 @@ export function AppShell({
               )
             })}
           </nav>
-          <div className="ml-auto flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={openPalette}
-              aria-keyshortcuts="Meta+K Control+K"
-            >
-              <SearchIcon data-icon="inline-start" />
-              경로 검색
-              <KbdGroup>
-                <Kbd>⌘</Kbd>
-                <Kbd>K</Kbd>
-              </KbdGroup>
-            </Button>
+          <div className="ml-auto flex items-center gap-2 md:mt-auto md:ml-0 md:flex-col md:items-stretch md:px-4">
             <span className="text-sm" data-testid="signed-in-user">
               {session.user}
             </span>
-            <Button variant="ghost" size="sm" onClick={handleSignOut}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleSignOut}
+              className="md:justify-start"
+            >
               <LogOutIcon data-icon="inline-start" />
               로그아웃
             </Button>
           </div>
         </div>
       </header>
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 p-4">
+      <main className="flex w-full max-w-6xl min-w-0 flex-1 flex-col gap-5 p-4 md:p-8">
         {keyBanner && (
-          <Alert variant="destructive" role="alert" data-testid="key-banner">
+          <Alert
+            variant={keyBanner.variant}
+            role="alert"
+            data-testid="key-banner"
+          >
             <TriangleAlertIcon />
             <AlertTitle>{keyBanner.title}</AlertTitle>
             <AlertDescription>{keyBanner.detail}</AlertDescription>

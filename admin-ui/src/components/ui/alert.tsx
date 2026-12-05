@@ -10,6 +10,9 @@ const alertVariants = cva(
         default: "bg-card text-card-foreground",
         destructive:
           "bg-card text-destructive *:data-[slot=alert-description]:text-destructive/90 *:[svg]:text-current",
+        // Full-strength text: at /90 the light warning colour drops below 4.5:1 on white.
+        warning:
+          "bg-card text-warning *:data-[slot=alert-description]:text-warning *:[svg]:text-current",
       },
     },
     defaultVariants: {
@@ -26,6 +29,7 @@ function Alert({
   return (
     <div
       data-slot="alert"
+      data-variant={variant}
       role="alert"
       className={cn(alertVariants({ variant }), className)}
       {...props}

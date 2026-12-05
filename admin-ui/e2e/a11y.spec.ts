@@ -1,6 +1,4 @@
-import { AxeBuilder } from "@axe-core/playwright"
-import type { Page } from "@playwright/test"
-
+import { expectAccessible } from "./accessibility.ts"
 import {
   apiSignIn,
   apiWrite,
@@ -19,26 +17,6 @@ import {
 const path = uniquePath("wmah-a11y")
 let older: Written
 let newer: Written
-
-async function expectAccessible(page: Page, scope: string) {
-  // Contrast is judged on the settled screen: mid-fade (a dialog opening, a button leaving
-  // its disabled state) every colour is a blend, and the verdict would be the animation's.
-  await page.waitForFunction(() =>
-    document
-      .getAnimations()
-      .every((animation) => animation.playState !== "running")
-  )
-  const result = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa"])
-    .analyze()
-  const violations = result.violations.map((violation) => ({
-    rule: violation.id,
-    nodes: violation.nodes.map(
-      (node) => `${node.target.join(" ")} — ${node.failureSummary ?? ""}`
-    ),
-  }))
-  expect(violations, scope).toEqual([])
-}
 
 test.describe("accessibility", () => {
   test.beforeAll(async ({ lane }) => {
@@ -102,7 +80,7 @@ test.describe("accessibility", () => {
       await expectAccessible(page, "deactivate dialog")
       await page.keyboard.press("Escape")
 
-      await page.getByRole("link", { name: "쓰기" }).click()
+      await page.getByRole("link", { name: "새 시크릿" }).click()
       await expect(page.getByLabel("값")).toBeVisible()
       await expectAccessible(page, "write")
 

@@ -236,6 +236,31 @@ export function describeApiError(error: ApiError): ErrorDescription {
   return make("server", `서버 오류 (${status})`, "서버 로그를 확인하세요.")
 }
 
+export type MasterKeyCode = (typeof MASTER_KEY_CODES)[number]
+
+export type KeyBanner = {
+  variant: "warning" | "destructive"
+  title: string
+  detail: string
+}
+
+/**
+ * The shell's banner after a refusal for want of the master key — only for the codes in
+ * MASTER_KEY_CODES, the ones the client reports through onMasterKeyUnavailable. Running
+ * without the opt-in is a deployment's choice (warning); a configured key that fails to
+ * load is a fault (destructive).
+ */
+export function keyBannerFrom(error: ApiError): KeyBanner {
+  const { title, detail } = describeApiError(error)
+  const code = error.code as MasterKeyCode
+  switch (code) {
+    case "master_key_disabled":
+      return { variant: "warning", title, detail }
+    case "master_key_unavailable":
+      return { variant: "destructive", title, detail }
+  }
+}
+
 // --- requests -------------------------------------------------------------------------
 
 /** The fetch options for one request. Every non-GET carries the CSRF token. */

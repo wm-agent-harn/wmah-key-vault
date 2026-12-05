@@ -27,6 +27,89 @@ export function formatTimestamp(iso: string | null): string {
     : TIMESTAMP_FORMAT.format(instant)
 }
 
+const CLOCK_FORMAT = new Intl.DateTimeFormat("ko-KR", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+})
+
+/** `09:14:27` — the time of day an epoch-milliseconds instant falls on, browser-local. */
+export function formatClock(epochMs: number): string {
+  return CLOCK_FORMAT.format(new Date(epochMs))
+}
+
+const STAMP_FORMAT = new Intl.DateTimeFormat("ko-KR", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+})
+
+function sameLocalDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  )
+}
+
+/**
+ * When a screen was read: `09:14:27` on the day it is shown, `2026. 12. 03. 09:14:27`
+ * once that day is over — a tab left open past midnight must not pass yesterday's read
+ * off as today's. Browser-local, like every time on screen.
+ */
+export function formatReadStamp(readAt: number, now: number): string {
+  const read = new Date(readAt)
+  return sameLocalDay(read, new Date(now))
+    ? formatClock(readAt)
+    : STAMP_FORMAT.format(read)
+}
+
+const ZONE_FORMAT = new Intl.DateTimeFormat("ko-KR", { timeZoneName: "short" })
+
+/**
+ * The time zone as the screen names it (`GMT+9`, `UTC`) at the instant `at`. Times are
+ * shown in the browser's zone, so the label is read from it rather than assumed;
+ * `timeZone` (IANA) names another zone instead.
+ */
+export function timeZoneLabel(
+  at: Date = new Date(),
+  timeZone?: string
+): string {
+  const format =
+    timeZone === undefined
+      ? ZONE_FORMAT
+      : new Intl.DateTimeFormat("ko-KR", { timeZoneName: "short", timeZone })
+  return (
+    format.formatToParts(at).find((part) => part.type === "timeZoneName")
+      ?.value ?? ""
+  )
+}
+
+/**
+ * The zone label for a column of times: the zone of the newest instant shown (a zone's
+ * offset can change across the rows, e.g. at a DST switch), or of now when none is.
+ */
+export function timeHeadLabel(
+  instants: readonly (string | null)[],
+  timeZone?: string
+): string {
+  let newest: number | null = null
+  for (const iso of instants) {
+    if (iso === null) continue
+    const at = new Date(iso).getTime()
+    if (!Number.isNaN(at) && (newest === null || at > newest)) newest = at
+  }
+  return timeZoneLabel(
+    newest === null ? new Date() : new Date(newest),
+    timeZone
+  )
+}
+
 /** Whether activating `target` goes back to a version created before the active one. */
 export function isRollback(
   versions: { version: string; created_at: string }[],

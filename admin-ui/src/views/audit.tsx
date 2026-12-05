@@ -148,6 +148,7 @@ export function AuditView() {
         <RefreshButton
           onRefresh={() => search.refetch()}
           fetching={search.isFetching}
+          readAt={search.dataUpdatedAt}
         />
       </PageHeader>
       <Card>

@@ -22,7 +22,7 @@ import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
 import { RevealDialog, type RevealTarget } from "@/components/reveal-dialog"
 import { ActiveBadge, OwnSecretBadge } from "@/components/secret-badges"
-import { Badge } from "@/components/ui/badge"
+import { Status } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -44,7 +44,7 @@ import {
 import type { SecretView as SecretData } from "@/lib/api-types"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import { SECRET_RECENT_AUDIT_LIMIT } from "@/lib/constants"
-import { formatTimestamp, isRollback } from "@/lib/format"
+import { formatTimestamp, isRollback, timeHeadLabel } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
 import { routeHref, type SecretRef } from "@/lib/route"
 import { useApi } from "@/session"
@@ -66,6 +66,8 @@ function Versions({
 }) {
   // Newest first; the API returns them oldest first.
   const versions = [...data.versions].reverse()
+  const createdZone = timeHeadLabel(versions.map((item) => item.created_at))
+  const activatedZone = timeHeadLabel(versions.map((item) => item.activated_at))
   return (
     <Table scrollLabel="버전 표">
       <TableHeader>
@@ -73,8 +75,8 @@ function Versions({
           <TableHead>버전</TableHead>
           <TableHead>상태</TableHead>
           <TableHead>key_id</TableHead>
-          <TableHead>생성</TableHead>
-          <TableHead>활성화</TableHead>
+          <TableHead>생성 ({createdZone})</TableHead>
+          <TableHead>활성화 ({activatedZone})</TableHead>
           <TableHead>활성화한 사람</TableHead>
           <TableHead className="text-right">동작</TableHead>
         </TableRow>
@@ -93,7 +95,9 @@ function Versions({
               data-active={version.is_active}
             >
               <TableCell className="font-mono">{version.version}</TableCell>
-              <TableCell>{version.is_active && <Badge>활성</Badge>}</TableCell>
+              <TableCell>
+                {version.is_active && <Status kind="active">활성</Status>}
+              </TableCell>
               <TableCell className="font-mono">{version.key_id}</TableCell>
               <TableCell>{formatTimestamp(version.created_at)}</TableCell>
               <TableCell>{formatTimestamp(version.activated_at)}</TableCell>
@@ -173,6 +177,7 @@ function RecentAudit({ path }: { path: string }) {
           <RefreshButton
             onRefresh={() => recent.refetch()}
             fetching={recent.isFetching}
+            readAt={recent.dataUpdatedAt}
           />
         </CardAction>
       </CardHeader>
@@ -230,6 +235,7 @@ export function SecretView({ secret }: { secret: SecretRef }) {
         <RefreshButton
           onRefresh={() => detail.refetch()}
           fetching={detail.isFetching}
+          readAt={detail.dataUpdatedAt}
         />
         {canDeactivate && (
           <Button

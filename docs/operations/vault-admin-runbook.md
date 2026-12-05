@@ -315,7 +315,7 @@ systemctl --user restart wmah-vault-admin.service
 
 회전은 **새 버전 쓰기 → 활성 전환 → 소비자 재기동·검증 → 이전 버전 유지** 순서다(i27). UI 에는 삭제가 없다(i23).
 
-1. **새 버전 쓰기.** 「쓰기」(새 시크릿) 또는 시크릿 화면의 「새 버전 쓰기」. 버전 이름은 앱이
+1. **새 버전 쓰기.** 메뉴의 「새 시크릿」 또는 시크릿 화면의 「새 버전 쓰기」. 버전 이름은 앱이
    `rv_<UTC 시각>` 으로 붙인다(`store.py` `canonical_runtime_vault_version`). 「바로 활성화」를 끄면 버전만
    저장되고 활성 버전은 그대로다. 감사에는 `secret_write` 가 남는다. 값은 비어 있으면 안 되고 UTF-8 텍스트로
    최대 크기(0절 표)까지다(`400 value_required`, `413 value_too_large`).
