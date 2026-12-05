@@ -110,7 +110,7 @@ class AuditFilters:
 
 @dataclass(frozen=True)
 class AuditBucketsQuery:
-    """The audit search's filters over a closed window `[since, until)`, counted per
+    """The audit search's filters over a half-open window `[since, until)`, counted per
     `bucket_seconds` from `since`."""
 
     since: datetime

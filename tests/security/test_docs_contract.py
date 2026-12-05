@@ -110,6 +110,20 @@ def test_key_vault_readme_states_shared_boundary() -> None:
     assert "must not host\nkey-vault API, UI, auth, or startup bootstrap behavior in-process" in readme
     assert "EVALSHA-only" in readme
     assert "WM_RUNTIME_VAULT_RUNNER_PROVENANCE" in readme
+
+
+def test_readme_states_that_the_admin_charts_read_postgresql_only() -> None:
+    """The README promises that the admin UI's charts add no vault reads (#107): a claim about
+    what an operator's screen records, pinned like the boundary text above, with the route it
+    names taken from the code."""
+    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    api_prefix = _config_value("API_PREFIX", _config_assignments())
+    assert "/audit/buckets" in _string_constants(ADMIN_SRC / "app.py")
+    assert "search the PostgreSQL audit projection and chart its counts over time" in readme
+    assert (
+        f"Charts read PostgreSQL only (`GET {api_prefix}/audit/buckets` and the audit search), "
+        "together with their screen's own read — no extra vault reads."
+    ) in readme
     assert "ACL WHOAMI" in readme
     assert "application-enforced" in readme
 
