@@ -37,6 +37,7 @@ import {
 import { formatTimestamp, rotationAgeDays, rotationAgeWarn } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
+import { cn } from "@/lib/utils"
 import { useApi } from "@/session"
 
 // 활성 후 경과일's sort: none → descending (oldest activation first) → ascending.
@@ -81,21 +82,22 @@ function PathText({ path }: { path: string }) {
 
 function RotationAge({ days }: { days: number | null }) {
   if (days === null) return <span className="text-muted-foreground">—</span>
+  const warn = rotationAgeWarn(days)
   return (
     <div className="flex items-center gap-2">
-      {/* Full at the warning threshold; the number beside it is the figure. */}
+      {/* Full at the warning threshold, and in the warning colour past it; the number
+          and the status beside it say the same in words. */}
       <span aria-hidden="true" className="h-2 w-16 shrink-0 bg-muted">
         <span
-          className="block h-full bg-chart-1"
+          className={cn("block h-full", warn ? "bg-warning" : "bg-chart-1")}
+          data-testid="rotation-age-bar"
           style={{
             width: `${Math.min(1, days / ROTATION_AGE_WARN_DAYS) * 100}%`,
           }}
         />
       </span>
       <span className="tabular-nums">{days}일</span>
-      {rotationAgeWarn(days) && (
-        <Status kind="warning">{ROTATION_AGE_WARN_DAYS}일 넘음</Status>
-      )}
+      {warn && <Status kind="warning">{ROTATION_AGE_WARN_DAYS}일 넘음</Status>}
     </div>
   )
 }

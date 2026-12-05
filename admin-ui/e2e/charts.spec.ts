@@ -82,6 +82,18 @@ function contrast(a: string, b: string): number {
   return (light + 0.05) / (dark + 0.05)
 }
 
+/** A colour token as the page resolves it (e.g. `rgb(142, 106, 0)`). */
+async function tokenColor(page: Page, token: string): Promise<string> {
+  return await page.evaluate((name) => {
+    const probe = document.createElement("span")
+    probe.style.backgroundColor = `var(${name})`
+    document.body.append(probe)
+    const color = getComputedStyle(probe).backgroundColor
+    probe.remove()
+    return color
+  }, token)
+}
+
 /** The instant as formatTimestamp shows it: in KST, whatever the browser's zone. */
 function shownAs(iso: string): string {
   return new Intl.DateTimeFormat("ko-KR", {
@@ -500,6 +512,11 @@ test.describe("rotation age", () => {
     await expect(row.locator('[data-status="warning"]')).toHaveText(
       `${ROTATION_AGE_WARN_DAYS}일 넘음`
     )
+    // The bar itself turns to the warning colour, full at the threshold.
+    await expect(row.getByTestId("rotation-age-bar")).toHaveCSS(
+      "background-color",
+      await tokenColor(page, "--warning")
+    )
   })
 
   test("shows no warning for a path activated today", async ({
@@ -514,5 +531,9 @@ test.describe("rotation age", () => {
     const row = page.locator(`tr[data-path="${path}"]`)
     await expect(row).toContainText("0일")
     await expect(row.locator('[data-status="warning"]')).toHaveCount(0)
+    await expect(row.getByTestId("rotation-age-bar")).toHaveCSS(
+      "background-color",
+      await tokenColor(page, "--chart-1")
+    )
   })
 })
