@@ -24,6 +24,9 @@ const HEIGHT = 800
 const SHORT_VIEWPORT = { width: 1280, height: 300 }
 // Tailwind gap-2: the space between the last-read stamp and 새로고침.
 const MIN_GAP_PX = 8
+// Common rule 9 and the A direction's density line: a table row is 40 px, an audit row
+// (the compact density) 32 px.
+const ROW_PX = { default: 40, compact: 32 } as const
 
 const path = uniquePath("wmah-layout")
 
@@ -284,6 +287,82 @@ test.describe("layout", () => {
       await header.evaluate((element) => element.scrollTop)
     ).toBeGreaterThan(0)
     expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  })
+
+  test("tables keep the ledger density, no centred cell, square corners (rule 9)", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    const densities = new Set<string>()
+    for (const screen of SCREENS) {
+      await goTo(page, screen.hash)
+      await expect(page.locator(screen.ready).first()).toBeVisible()
+      const { tables, rounded } = await page.evaluate(() => {
+        const height = (element: Element) =>
+          element.getBoundingClientRect().height
+        return {
+          tables: [...document.querySelectorAll("table")]
+            .filter((table) => table.getClientRects().length > 0)
+            .map((table) => {
+              // A row's height follows its content, so a copy of the first row with one
+              // character per cell measures the height the table gives a one-line row.
+              const first = table.querySelector("tbody tr")
+              let oneLine: number | null = null
+              if (first !== null) {
+                const copy = first.cloneNode(true) as HTMLTableRowElement
+                for (const cell of copy.children) cell.textContent = "x"
+                first.parentElement?.append(copy)
+                oneLine = height(copy)
+                copy.remove()
+              }
+              return {
+                density:
+                  table.closest("[data-density=compact]") === null
+                    ? ("default" as const)
+                    : ("compact" as const),
+                heads: [...table.querySelectorAll("thead tr")].map(height),
+                oneLine,
+                centred: [...table.querySelectorAll("th, td")]
+                  .filter((cell) =>
+                    getComputedStyle(cell).textAlign.includes("center")
+                  )
+                  .map((cell) => cell.textContent),
+              }
+            }),
+          rounded: [
+            ...document.querySelectorAll(
+              "button, input, select, textarea, [data-slot=card], [data-slot=badge], [data-slot=alert]"
+            ),
+          ]
+            .filter((element) => {
+              const style = getComputedStyle(element)
+              return [
+                style.borderTopLeftRadius,
+                style.borderTopRightRadius,
+                style.borderBottomRightRadius,
+                style.borderBottomLeftRadius,
+              ].some((radius) => radius !== "0px")
+            })
+            .map((element) => element.outerHTML.slice(0, 120)),
+        }
+      })
+      expect(rounded, screen.name).toEqual([])
+      for (const table of tables) {
+        densities.add(table.density)
+        const rowPx = ROW_PX[table.density]
+        expect(table.centred, screen.name).toEqual([])
+        expect(table.heads.length, screen.name).toBeGreaterThan(0)
+        for (const head of table.heads) {
+          expect(head, `${screen.name} header row`).toBeCloseTo(rowPx, 1)
+        }
+        if (table.oneLine !== null) {
+          expect(table.oneLine, `${screen.name} row`).toBeCloseTo(rowPx, 1)
+        }
+      }
+    }
+    // Both densities were measured: the audit table is the compact one.
+    expect([...densities].sort()).toEqual(["compact", "default"])
   })
 })
 
