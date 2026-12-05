@@ -41,39 +41,6 @@ const DESTRUCTIVE_ALLOWED: { file: string; reason: string }[] = [
     file: "/src/views/write.tsx",
     reason: "own-secret write alert — before the write",
   },
-  // Deferred to #106 (P3), which rewrites the overview as the ledger and removes these.
-  {
-    file: "/src/views/overview.tsx",
-    reason: "P3: keyless (24h) figure ring",
-  },
-  {
-    file: "/src/views/overview.tsx",
-    reason: "P3: keyless (24h) figure text",
-  },
-  {
-    file: "/src/views/overview.tsx",
-    reason: "P3: master-key source badge (#104 review #5)",
-  },
-  {
-    file: "/src/views/overview.tsx",
-    reason: "P3: own-secret writes card ring (#104 review #5)",
-  },
-  {
-    file: "/src/views/overview.tsx",
-    reason: "P3: own-secret writes card icon",
-  },
-  {
-    file: "/src/views/overview.tsx",
-    reason: "P3: own-secret writes count badge (#104 review #5)",
-  },
-  {
-    file: "/src/views/overview.tsx",
-    reason: "P3: own-secret writes row tint (#104 review #5)",
-  },
-  {
-    file: "/src/views/overview.tsx",
-    reason: "P3: master key opt-in alert (becomes warning, A14)",
-  },
 ]
 
 // Times on screen are absolute (마지막 읽음 HH:MM:SS); nothing ages a time in words.

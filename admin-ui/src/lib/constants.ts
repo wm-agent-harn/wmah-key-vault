@@ -44,7 +44,23 @@ export const SECRET_RECENT_AUDIT_LIMIT = 20
 // gives env no meaning, so this is a UI choice.
 export const PROD_ENV = "prod"
 
-// The window behind the overview's "(24h)" figures, as the backend counts it.
+// The window behind the overview's "최근 24시간" column, as the backend counts it.
 export const OVERVIEW_WINDOW_HOURS = 24
+
+// How long wmah-data's audit sink keeps access rows in PostgreSQL (its default,
+// `VAULT_SINK_ACCESS_RETENTION_DAYS`); reveals and lifecycle rows are kept for good.
+export const ACCESS_RETENTION_DAYS = 90
+
+// The audit screen's windows. Each resolves to [floor(now − seconds, step), ceil(now, step))
+// on UTC multiples of the step, so the whole rolling span is covered (lib/audit-range.ts).
+export const AUDIT_PRESETS = [
+  { id: "1h", label: "1시간", seconds: 3600, stepSeconds: 300 },
+  { id: "24h", label: "24시간", seconds: 86400, stepSeconds: 3600 },
+  { id: "7d", label: "7일", seconds: 604800, stepSeconds: 21600 },
+] as const
+export type AuditPresetId = (typeof AUDIT_PRESETS)[number]["id"]
+export const AUDIT_DEFAULT_PRESET: AuditPresetId = "24h"
+// 직접 지정 with no `until` ends at the end of the minute it was applied in.
+export const AUDIT_OPEN_UNTIL_STEP_SECONDS = 60
 
 export const TOAST_TIMEOUT_MS = 5000

@@ -108,6 +108,26 @@ test.describe("accessibility", () => {
       await page.getByRole("link", { name: "감사" }).click()
       await expect(page.getByTestId("audit-row-count")).toBeVisible()
       await expectAccessible(page, "audit")
+
+      // Both editors open: 직접 지정 and 필터 추가.
+      await page.getByRole("button", { name: "직접 지정" }).click()
+      await page.getByRole("button", { name: "필터 추가" }).click()
+      const editor = page.getByRole("form", { name: "필터 추가" })
+      await expect(editor).toBeVisible()
+      await expect(page.getByLabel("since")).toBeVisible()
+      await expectAccessible(page, "audit editors")
+
+      // A chip, and a row opened to its raw event.
+      await editor.getByLabel("actor", { exact: true }).fill("alice")
+      await editor.getByRole("button", { name: "검색", exact: true }).click()
+      await expect(page.getByTestId("audit-chip")).toBeVisible()
+      await page
+        .locator("tr[data-entry-id]")
+        .first()
+        .getByRole("button", { name: "원본 보기" })
+        .click()
+      await expect(page.getByTestId("audit-raw")).toBeVisible()
+      await expectAccessible(page, "audit chip and raw row")
     })
   }
 })

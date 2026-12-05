@@ -1,11 +1,10 @@
-import type * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { TriangleAlertIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
+import { Status, type StatusKind } from "@/components/status"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
 import {
   Card,
   CardContent,
@@ -23,8 +22,9 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import type { MasterKeySource, Overview } from "@/lib/api-types"
-import { ADMIN_PROVENANCE, OVERVIEW_WINDOW_HOURS } from "@/lib/constants"
+import { ACCESS_RETENTION_DAYS, OVERVIEW_WINDOW_HOURS } from "@/lib/constants"
 import { formatTimestamp, timeHeadLabel } from "@/lib/format"
+import { LEDGER_ROWS, ledgerVerdict } from "@/lib/ledger"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
 import { useApi } from "@/session"
@@ -35,251 +35,272 @@ const KEY_SOURCE_LABEL: Record<MasterKeySource, string> = {
   disabled: "없음 — 조회 전용",
 }
 
-function Figure({
-  kpi,
-  value,
-  label,
-}: {
-  kpi: string
-  value: number
-  label: string
-}) {
+// Running without the opt-in is the deployment's choice, not an attack: a warning (A14).
+const KEY_SOURCE_STATUS: Record<MasterKeySource, StatusKind> = {
+  file: "ok",
+  dev: "neutral",
+  disabled: "warning",
+}
+
+function InventoryFigures({ inventory }: { inventory: Overview["inventory"] }) {
+  const figures = [
+    { kpi: "secrets", value: inventory.secrets, label: "경로" },
+    { kpi: "services", value: inventory.services, label: "서비스" },
+    { kpi: "versions", value: inventory.versions, label: "버전" },
+    {
+      kpi: "without-active",
+      value: inventory.without_active_version,
+      label: "활성 버전 없음",
+    },
+    { kpi: "own-secrets", value: inventory.own_secrets, label: "자기 시크릿" },
+  ]
   return (
-    <div className="flex flex-col">
-      <span className="text-2xl font-semibold tabular-nums" data-kpi={kpi}>
-        {value}
-      </span>
-      <span className="text-xs text-muted-foreground">{label}</span>
-    </div>
+    <dl
+      data-testid="inventory-figures"
+      className="flex flex-wrap gap-x-8 gap-y-3"
+    >
+      {figures.map((figure) => (
+        // The label is first for a screen reader, under the number on screen.
+        <div key={figure.kpi} className="flex flex-col-reverse">
+          <dt className="text-xs text-muted-foreground">{figure.label}</dt>
+          <dd
+            className="text-2xl font-semibold tabular-nums"
+            data-kpi={figure.kpi}
+          >
+            {figure.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 
-function KpiCard({
-  title,
-  description,
-  children,
-  ...props
-}: React.ComponentProps<typeof Card> & {
-  title: string
-  description?: string
+function Ledger({ data }: { data: Overview }) {
+  return (
+    <Table scrollLabel="점검 원장 표">
+      <TableHeader>
+        <TableRow>
+          <TableHead>항목</TableHead>
+          <TableHead className="text-right">
+            최근 {OVERVIEW_WINDOW_HOURS}시간
+          </TableHead>
+          <TableHead className="text-right">
+            전체{" "}
+            <span className="font-normal text-muted-foreground">
+              (access 행은 {ACCESS_RETENTION_DAYS}일 보존)
+            </span>
+          </TableHead>
+          <TableHead>판정</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {LEDGER_ROWS.map((row) => {
+          const verdict = ledgerVerdict(row.id, data)
+          return (
+            <TableRow
+              key={row.id}
+              data-ledger={row.id}
+              data-verdict={verdict.kind}
+            >
+              <TableCell className="whitespace-normal">
+                {row.label}
+                {row.id === "audit-total" && (
+                  <span className="ml-2 text-xs text-muted-foreground">
+                    lifecycle{" "}
+                    <span className="tabular-nums" data-kpi="lifecycle">
+                      {data.audit.lifecycle}
+                    </span>{" "}
+                    · access{" "}
+                    <span className="tabular-nums" data-kpi="access">
+                      {data.audit.access}
+                    </span>
+                  </span>
+                )}
+              </TableCell>
+              <TableCell className="text-right">
+                {row.recent ? (
+                  <span data-kpi={row.recent.kpi}>
+                    {data.audit[row.recent.count]}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">—</span>
+                )}
+              </TableCell>
+              <TableCell className="text-right">
+                <span data-kpi={row.total.kpi}>
+                  {data.audit[row.total.count]}
+                </span>
+              </TableCell>
+              <TableCell>
+                <Status kind={verdict.kind}>{verdict.label}</Status>
+              </TableCell>
+            </TableRow>
+          )
+        })}
+      </TableBody>
+    </Table>
+  )
+}
+
+function ReadsByProvenance({
+  rows,
+}: {
+  rows: Overview["read_access_by_provenance"]
+}) {
+  if (rows.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        기록된 읽기 접근이 없습니다.
+      </p>
+    )
+  }
+  const most = Math.max(...rows.map((row) => row.events))
+  return (
+    <ul data-testid="reads-by-provenance" className="flex flex-col gap-2">
+      {rows.map((row) => (
+        <li
+          key={row.provenance ?? "(none)"}
+          className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-3"
+        >
+          <span className="truncate font-mono">
+            {row.provenance ?? "(없음 — CLI)"}
+          </span>
+          <span aria-hidden="true" className="h-3 bg-muted">
+            <span
+              className="block h-full bg-chart-1"
+              style={{ width: `${most > 0 ? (row.events / most) * 100 : 0}%` }}
+            />
+          </span>
+          <span className="text-right tabular-nums">{row.events}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function OwnSecretWrites({
+  writes,
+}: {
+  writes: Overview["own_secret_writes"]
 }) {
   return (
-    <Card size="sm" {...props}>
+    <Card data-testid="own-secret-writes">
       <CardHeader>
-        <CardTitle>{title}</CardTitle>
-        {description && <CardDescription>{description}</CardDescription>}
+        <CardTitle>
+          <Status kind="warning">
+            자기 시크릿 쓰기{" "}
+            <span className="tabular-nums" data-kpi="own-secret-writes">
+              {writes.total}
+            </span>
+            건
+          </Status>
+        </CardTitle>
+        <CardDescription>
+          관리 앱 자신의 시크릿(*/wmah-vault-admin/*) 변경 — 앱이 재시작할 때
+          로그인·연결 설정이 바뀝니다.
+        </CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-wrap gap-6">{children}</CardContent>
+      <CardContent>
+        {writes.recent.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            기록된 변경이 없습니다.
+          </p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>
+                  시각 (
+                  {timeHeadLabel(writes.recent.map((row) => row.occurred_at))})
+                </TableHead>
+                <TableHead>이벤트</TableHead>
+                <TableHead>경로</TableHead>
+                <TableHead>버전</TableHead>
+                <TableHead>actor</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {writes.recent.map((row) => (
+                <TableRow
+                  key={`${row.occurred_at}-${row.secret_path}-${row.version}`}
+                  data-own-secret="true"
+                  className="bg-warning/10"
+                >
+                  <TableCell>{formatTimestamp(row.occurred_at)}</TableCell>
+                  <TableCell>{row.event_type}</TableCell>
+                  <TableCell className="font-mono">
+                    <a
+                      className="underline-offset-4 hover:underline"
+                      href={routeHref({
+                        name: "secret",
+                        secret: secretRefFromPath(row.secret_path),
+                      })}
+                    >
+                      {row.secret_path}
+                    </a>
+                  </TableCell>
+                  <TableCell className="font-mono">
+                    {row.version ?? "—"}
+                  </TableCell>
+                  <TableCell>{row.actor ?? "—"}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
     </Card>
   )
 }
 
 function OverviewBody({ data }: { data: Overview }) {
-  const windowLabel = `${OVERVIEW_WINDOW_HOURS}h`
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-        <KpiCard
-          title="시크릿"
-          description="Redis 인벤토리 기준 — 감사 로그 재구성이 아님"
-        >
-          <Figure kpi="secrets" value={data.inventory.secrets} label="경로" />
-          <Figure
-            kpi="services"
-            value={data.inventory.services}
-            label="서비스"
-          />
-          <Figure kpi="versions" value={data.inventory.versions} label="버전" />
-          <Figure
-            kpi="without-active"
-            value={data.inventory.without_active_version}
-            label="활성 버전 없음"
-          />
-          <Figure
-            kpi="own-secrets"
-            value={data.inventory.own_secrets}
-            label="자기 시크릿"
-          />
-        </KpiCard>
-        <KpiCard
-          title={`키 없는 접근 (${windowLabel})`}
-          description="마스터 키 없이 일어난 접근"
-        >
-          <div
-            className="group/kpi flex flex-col rounded-md data-[alert=true]:px-2 data-[alert=true]:ring-2 data-[alert=true]:ring-destructive"
-            data-alert={data.audit.keyless_24h > 0}
-          >
-            <span
-              className="text-2xl font-semibold tabular-nums group-data-[alert=true]/kpi:text-destructive"
-              data-kpi="keyless"
-            >
-              {data.audit.keyless_24h}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {ADMIN_PROVENANCE} 제외
-            </span>
-          </div>
-          <Figure
-            kpi="keyless-admin-ui"
-            value={data.audit.keyless_admin_ui_24h}
-            label={`${ADMIN_PROVENANCE} 조회 (별도)`}
-          />
-        </KpiCard>
-        <KpiCard title={`읽기 접근 (${windowLabel})`}>
-          <Figure
-            kpi="read-access"
-            value={data.audit.read_access_24h}
-            label="read_access"
-          />
-          <Figure
-            kpi="keyed"
-            value={data.audit.keyed_24h}
-            label="키 있는 접근"
-          />
-          <Figure
-            kpi="unobserved"
-            value={data.audit.unobserved_24h}
-            label="키 여부 미기록"
-          />
-        </KpiCard>
-        <KpiCard title="마스터 키">
-          <div className="flex flex-col gap-1">
-            <Badge
-              variant={
-                data.master_key_source === "disabled"
-                  ? "destructive"
-                  : "secondary"
-              }
-              data-kpi="master-key-source"
-            >
-              {data.master_key_source}
-            </Badge>
-            <span className="text-xs text-muted-foreground">
-              {KEY_SOURCE_LABEL[data.master_key_source]}
-            </span>
-          </div>
-        </KpiCard>
-        <KpiCard title="거부·실패 (전체)">
-          <Figure
-            kpi="denied"
-            value={data.audit.denied}
-            label="permission_denied"
-          />
-          <Figure
-            kpi="decrypt-failures"
-            value={data.audit.decrypt_failures}
-            label="decrypt_failure"
-          />
-        </KpiCard>
-        <KpiCard title="감사 이벤트 (전체)">
-          <Figure kpi="audit-total" value={data.audit.total} label="전체" />
-          <Figure
-            kpi="lifecycle"
-            value={data.audit.lifecycle}
-            label="lifecycle"
-          />
-          <Figure kpi="access" value={data.audit.access} label="access" />
-        </KpiCard>
-      </div>
+      <p className="flex flex-wrap items-center gap-2 text-sm">
+        <Status kind={KEY_SOURCE_STATUS[data.master_key_source]}>
+          마스터 키
+        </Status>
+        <span className="font-mono" data-kpi="master-key-source">
+          {data.master_key_source}
+        </span>
+        <span className="text-muted-foreground">
+          {KEY_SOURCE_LABEL[data.master_key_source]}
+        </span>
+      </p>
 
-      <Card data-testid="own-secret-writes" className="ring-destructive/40">
+      <Card size="sm">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <TriangleAlertIcon
-              aria-hidden="true"
-              className="text-destructive"
-            />
-            자기 시크릿 쓰기{" "}
-            <Badge variant="destructive" data-kpi="own-secret-writes">
-              {data.own_secret_writes.total}
-            </Badge>
-          </CardTitle>
+          <CardTitle>인벤토리</CardTitle>
           <CardDescription>
-            관리 앱 자신의 시크릿(*/wmah-vault-admin/*) 변경 — 앱이 재시작할 때
-            로그인·연결 설정이 바뀝니다.
+            Redis 인벤토리 기준 — 감사 로그 재구성이 아님
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {data.own_secret_writes.recent.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              기록된 변경이 없습니다.
-            </p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>
-                    시각 (
-                    {timeHeadLabel(
-                      data.own_secret_writes.recent.map(
-                        (row) => row.occurred_at
-                      )
-                    )}
-                    )
-                  </TableHead>
-                  <TableHead>이벤트</TableHead>
-                  <TableHead>경로</TableHead>
-                  <TableHead>버전</TableHead>
-                  <TableHead>actor</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.own_secret_writes.recent.map((row) => (
-                  <TableRow
-                    key={`${row.occurred_at}-${row.secret_path}-${row.version}`}
-                    data-own-secret="true"
-                    className="bg-destructive/5"
-                  >
-                    <TableCell>{formatTimestamp(row.occurred_at)}</TableCell>
-                    <TableCell>{row.event_type}</TableCell>
-                    <TableCell className="font-mono">
-                      <a
-                        className="underline-offset-4 hover:underline"
-                        href={routeHref({
-                          name: "secret",
-                          secret: secretRefFromPath(row.secret_path),
-                        })}
-                      >
-                        {row.secret_path}
-                      </a>
-                    </TableCell>
-                    <TableCell className="font-mono">
-                      {row.version ?? "—"}
-                    </TableCell>
-                    <TableCell>{row.actor ?? "—"}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
+          <InventoryFigures inventory={data.inventory} />
         </CardContent>
       </Card>
+
+      <Card size="sm">
+        <CardHeader>
+          <CardTitle>점검 원장</CardTitle>
+          <CardDescription>
+            판정은 최근 {OVERVIEW_WINDOW_HOURS}시간 수치로 내립니다. 전체는
+            PostgreSQL 감사 투영에 남은 모든 행입니다.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Ledger data={data} />
+        </CardContent>
+      </Card>
+
+      <OwnSecretWrites writes={data.own_secret_writes} />
 
       <Card size="sm">
         <CardHeader>
           <CardTitle>출처별 읽기 접근 (전체)</CardTitle>
         </CardHeader>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>provenance</TableHead>
-                <TableHead className="text-right">이벤트</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.read_access_by_provenance.map((row) => (
-                <TableRow key={row.provenance ?? "(none)"}>
-                  <TableCell className="font-mono">
-                    {row.provenance ?? "(없음 — CLI)"}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {row.events}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <ReadsByProvenance rows={data.read_access_by_provenance} />
         </CardContent>
       </Card>
     </div>
@@ -299,7 +320,7 @@ export function OverviewView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="개요"
-        description="세션에서 처음 열 때와 새로고침·쓰기·전환·끄기 뒤에만 읽습니다 — 읽기마다 감사 스트림에 기록됩니다. 다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
+        description="다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
       >
         <RefreshButton
           onRefresh={() => overview.refetch()}
@@ -310,7 +331,7 @@ export function OverviewView() {
       {overview.isPending && <Skeleton className="h-48 w-full" />}
       {overview.isError && <ErrorAlert error={overview.error} />}
       {overview.isSuccess && overview.data.master_key_source === "disabled" && (
-        <Alert variant="destructive">
+        <Alert variant="warning" data-testid="master-key-optin">
           <TriangleAlertIcon />
           <AlertTitle>마스터 키 opt-in 없음</AlertTitle>
           <AlertDescription>

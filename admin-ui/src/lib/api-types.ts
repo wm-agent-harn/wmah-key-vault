@@ -115,6 +115,14 @@ export type Overview = {
     unobserved_24h: number
     denied: number
     decrypt_failures: number
+    // The same signals over every row kept (access rows are pruned, lifecycle rows are not).
+    keyless: number
+    keyless_admin_ui: number
+    read_access: number
+    keyed: number
+    unobserved: number
+    denied_24h: number
+    decrypt_failures_24h: number
   }
   read_access_by_provenance: { provenance: string | null; events: number }[]
   own_secret_writes: {

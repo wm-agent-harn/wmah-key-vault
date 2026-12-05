@@ -40,7 +40,7 @@ export function InventoryView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="인벤토리"
-        description="Redis 의 모든 경로와 버전. 세션에서 처음 열 때와 새로고침·쓰기·전환·끄기 뒤에만 읽고, 읽을 때마다 list 1건과 경로별 inspect 가 감사 스트림에 기록됩니다. 다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
+        description="다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
       >
         <RefreshButton
           onRefresh={() => inventory.refetch()}

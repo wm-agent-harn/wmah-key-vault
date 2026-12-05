@@ -184,16 +184,41 @@ describe("auditSearchParams", () => {
     })
   })
 
-  it("sends times with an explicit offset", () => {
+  it("passes resolved instants through unchanged", () => {
     const params = auditSearchParams(
-      { ...EMPTY_AUDIT_FILTERS, since: "2026-10-05T09:30" },
+      {
+        ...EMPTY_AUDIT_FILTERS,
+        since: "2026-10-05T00:00:00.000Z",
+        until: "2026-10-05T09:30:00+09:00",
+      },
       { limit: 10, cursor: null }
     )
-    expect(params.get("since")).toBe(new Date("2026-10-05T09:30").toISOString())
-    expect(params.get("since")).toMatch(/Z$/)
+    expect(params.get("since")).toBe("2026-10-05T00:00:00.000Z")
+    expect(params.get("until")).toBe("2026-10-05T09:30:00+09:00")
   })
 
-  it("refuses a time it cannot read rather than dropping the filter", () => {
+  it("refuses a time without an offset or one it cannot read, rather than dropping the filter", () => {
+    const page = { limit: 10, cursor: null }
+    for (const bad of ["2026-10-05T09:30", "not a time"]) {
+      expect(() =>
+        auditSearchParams({ ...EMPTY_AUDIT_FILTERS, since: bad }, page)
+      ).toThrow(RangeError)
+      expect(() =>
+        auditSearchParams({ ...EMPTY_AUDIT_FILTERS, until: bad }, page)
+      ).toThrow(RangeError)
+    }
+  })
+})
+
+describe("localInputToIso", () => {
+  it("gives a datetime-local value its offset", () => {
+    expect(localInputToIso("2026-10-05T09:30")).toBe(
+      new Date("2026-10-05T09:30").toISOString()
+    )
+    expect(localInputToIso("2026-10-05T09:30")).toMatch(/Z$/)
+  })
+
+  it("refuses a time it cannot read", () => {
     expect(() => localInputToIso("not a time")).toThrow(RangeError)
   })
 })

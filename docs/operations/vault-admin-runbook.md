@@ -70,7 +70,7 @@ journalctl _SYSTEMD_USER_UNIT=wmah-vault-admin.service -n 50 --no-pager
 | 평문 보기 사유 최대 길이 | 500자 |
 | 시크릿 값 최대 크기 | 65536바이트 |
 | 감사 검색 한 페이지 최대 | 200행 |
-| 개요 「(24h)」 창 | 24시간 |
+| 개요 「최근 24시간」 창 | 24시간 |
 
 ## 1. 접속
 
@@ -442,7 +442,7 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
 
 「감사」 화면은 PostgreSQL `vault_audit.audit_events` 투영을 최신 순으로 한 페이지씩 보여 주고, 「더 보기」로 다음
 페이지를 연다(keyset 페이지, `admin/audit_pg.py`). 필터는 env, service, path, actor, action(`event_type`),
-operation, result(`outcome`), since, until 이다. UI 의 since/until 은 **운영자 PC 의 현지 시각**으로 넣는다.
+operation, result(`outcome`), since, until 이다. UI 의 since/until(「직접 지정」)은 **운영자 PC 의 현지 시각**으로 넣는다.
 since 는 포함, until 은 제외다(`admin-ui/src/lib/api.ts`, `admin/audit_pg.py`).
 
 API 로 직접 볼 때(4절처럼 주소창): `since`·`until` 에는 오프셋이 있어야 한다. `Z` 를 쓰거나 `+` 를
@@ -457,6 +457,15 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 
 ### 무엇을 보나
 
+감사 화면은 처음 열 때 **최근 24시간**을 적용한다. 기간은 「1시간」·「24시간」·「7일」·「직접 지정」 중에서 고른다.
+프리셋은 시작을 단위 경계로 내리고 끝을 올려 맞추므로 보이는 창이 프리셋보다 최대 한 단위 길다. 24시간은 정시
+단위라 최대 25시간이고, 그래서 감사 화면의 24시간 건수가 개요 「최근 24시간」보다 클 수 있다. 「직접 지정」에서
+since 를 비우면 처음부터, until 을 비우면 「기간 적용」이나 *새로고침*을 누른 분(分)이 끝날 때까지다(결과 위에
+「적용 시각 기준」으로 표시). 조건은 「필터 추가」로 넣고 칩으로 보인다. 칩을 지우면 그 조건 없이 다시 검색하고,
+「초기화」는 조건을 모두 지우고 24시간으로 돌아간다. 결과 위 적용 표시줄에 기간·시간대·조건(없으면 「조건
+없음」)이 늘 보이고, 결과는 그것을 모두 만족하는 이벤트다. 행의 「원본 보기」는 이벤트의 모든 필드를 펼치고,
+활성 전환·끄기 행은 「이전 버전 → 새 버전」을 함께 보인다.
+
 | 질문 | 필터 |
 |---|---|
 | 기간 중 평문 보기 전부 | `action=read_access` + `operation=reveal` + 기간 |
@@ -464,7 +473,7 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 | 한 시크릿을 누가 봤나 | `path=<경로>` + `operation=reveal` |
 | 바뀐 것 | `action=secret_write` / `action=secret_activate` |
 | 관리 앱 자기 시크릿 변경 | `service=wmah-vault-admin` 또는 개요 「자기 시크릿 쓰기」 |
-| 이상 신호 | `action=permission_denied`, `action=decrypt_failure`, 개요 「거부·실패 (전체)」 |
+| 이상 신호 | `action=permission_denied`, `action=decrypt_failure`, 개요 점검 원장 「권한 거부」·「복호화 실패」 행 |
 
 평문 보기 행마다 사유를 본다. 사유가 티켓이나 사고를 가리키는지, 사고가 없던 시기에 본 것은 아닌지, 자기
 시크릿을 본 행은 없는지 확인한다. 더 이상 필요 없는 운영자는 목록에서 뺀다(2절).
@@ -490,14 +499,16 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 
 ### 「키 없는 접근」 KPI 읽기
 
-개요의 「키 없는 접근 (24h)」 은 `can_decrypt` 가 false 인 이벤트 중 provenance 가 `admin_ui` 가 **아닌**
-것만 센다. 조건은 `IS DISTINCT FROM` 이라 provenance 가 NULL 인 CLI 이벤트가 들어간다(`admin/audit_pg.py`
-`_OVERVIEW_COUNTS_SQL`).
+개요 점검 원장의 「키 없는 접근 (`admin_ui` 제외)」 행은 `can_decrypt` 가 false 인 이벤트 중 provenance 가
+`admin_ui` 가 **아닌** 것만 센다. 조건은 `IS DISTINCT FROM` 이라 provenance 가 NULL 인 CLI 이벤트가 들어간다
+(`admin/audit_pg.py` `_OVERVIEW_COUNTS_SQL`). 원장의 행마다 「최근 24시간」 칸과 「전체」 칸이 있다. 판정은 최근
+24시간 칸으로만 내린다: 키 없는 접근·권한 거부·복호화 실패는 0 보다 크면 「확인 필요」, 0 이면 「최근 24시간
+없음」이다. 「전체」 칸은 PG 에 남은 모든 행이라 access 행은 90일까지만 들어간다(「보존」).
 
-| 칸 | 뜻 |
+| 원장 행 | 뜻 |
 |---|---|
 | 키 없는 접근 (`admin_ui` 제외) | 마스터 키 없이 누가 vault 를 읽었다 — 대개 키 없이 실행한 `wmah-secret list`/`inspect`. 0 이 아니면 누가 왜 했는지 본다 |
-| `admin_ui` 조회 (별도) | 관리 앱 자신의 키 없는 인벤토리 읽기. 개요나 인벤토리를 한 번 읽으면 `list` 1건 + 경로별 `inspect` 묶음(경로 N개면 N+1건)이 생긴다. 이 묶음은 화면마다 세션에서 처음 열 때 한 번, 그 뒤로는 *새로고침*을 누를 때와 관리 앱에서 쓰기·전환·끄기를 한 뒤 그 화면을 다시 열 때만 생긴다. 시크릿 상세는 열 때마다 `inspect` 1건이다(`admin/app.py` `_inventory`·`secret_detail`, kv#73). 정상 소음이다. 그 사이 다른 운영자나 CLI 가 바꾼 것은 목록에 새로고침 전까지 보이지 않는다 |
+| `admin_ui` 키 없는 조회 (별도) | 관리 앱 자신의 키 없는 인벤토리 읽기. 개요나 인벤토리를 한 번 읽으면 `list` 1건 + 경로별 `inspect` 묶음(경로 N개면 N+1건)이 생긴다. 이 묶음은 화면마다 세션에서 처음 열 때 한 번, 그 뒤로는 *새로고침*을 누를 때와 관리 앱에서 쓰기·전환·끄기를 한 뒤 그 화면을 다시 열 때만 생긴다. 시크릿 상세는 열 때마다 `inspect` 1건이다(`admin/app.py` `_inventory`·`secret_detail`, kv#73). 정상 소음이다(판정 「정상 소음」). 그 사이 다른 운영자나 CLI 가 바꾼 것은 목록에 새로고침 전까지 보이지 않는다 |
 | 키 여부 미기록 | `can_decrypt` 가 기록되지 않은(NULL) 이벤트. 키 없는 접근으로 세지 않는다 |
 
 실측: 관리 앱 화면만 열었을 때 `keyless_24h=0`·`keyless_admin_ui_24h=3`, 키 없이 `wmah-secret list` 를 한 번
