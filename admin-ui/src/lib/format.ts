@@ -59,8 +59,10 @@ function sameLocalDay(a: Date, b: Date): boolean {
 
 /**
  * When a screen was read: `09:14:27` on the day it is shown, `2026. 12. 03. 09:14:27`
- * once that day is over — a tab left open past midnight must not pass yesterday's read
- * off as today's. Browser-local, like every time on screen.
+ * once that day is over, judged at `now` (when the stamp mounts) — a screen opened the
+ * next day from cached data must not pass yesterday's read off as today's. A stamp left
+ * on screen across midnight is not re-judged until the screen reads again. Browser-local,
+ * like every time on screen.
  */
 export function formatReadStamp(readAt: number, now: number): string {
   const read = new Date(readAt)
