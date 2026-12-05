@@ -25,6 +25,7 @@ import {
   SECRETS_PATH,
   SESSION_PATH,
 } from "@/lib/constants"
+import { instantOfWallClock } from "@/lib/format"
 
 export type Method = "GET" | "POST"
 
@@ -320,14 +321,20 @@ export const EMPTY_AUDIT_FILTERS: AuditFilters = {
   until: "",
 }
 
-/** A datetime-local value as an instant with an explicit offset — the backend refuses
- * a time without one. */
+// A datetime-local value: `2026-12-03T09:14`, seconds optional.
+const LOCAL_INPUT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/
+
+/** A datetime-local value — a KST wall clock, like every time on screen — as an instant
+ * with an explicit offset: the backend refuses a time without one. */
 export function localInputToIso(value: string): string {
-  const instant = new Date(value)
-  if (Number.isNaN(instant.getTime())) {
-    throw new RangeError("not a date and time")
-  }
-  return instant.toISOString()
+  const fields = LOCAL_INPUT.exec(value)
+  if (fields === null) throw new RangeError("not a date and time")
+  const [year, month, day, hour, minute, second] = fields
+    .slice(1)
+    .map((field) => Number(field ?? "0"))
+  const instant = instantOfWallClock({ year, month, day, hour, minute, second })
+  if (Number.isNaN(instant)) throw new RangeError("not a date and time")
+  return new Date(instant).toISOString()
 }
 
 export function auditSearchParams(

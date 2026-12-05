@@ -8,8 +8,8 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import type { AuditItem } from "@/lib/api-types"
-import { ADMIN_PROVENANCE } from "@/lib/constants"
-import { formatTimestamp, timeHeadLabel } from "@/lib/format"
+import { ADMIN_PROVENANCE, DISPLAY_TIME_ZONE_LABEL } from "@/lib/constants"
+import { formatTimestamp } from "@/lib/format"
 
 /** "keyless" when the event happened without the master key; "keyless-admin" when that
  * was this app's own metadata read, which is expected and counted apart. */
@@ -34,9 +34,7 @@ export function AuditTable({ items }: { items: AuditItem[] }) {
     <Table scrollLabel="감사 이벤트 표" density="compact">
       <TableHeader>
         <TableRow>
-          <TableHead>
-            시각 ({timeHeadLabel(items.map((item) => item.occurred_at))})
-          </TableHead>
+          <TableHead>시각 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
           <TableHead>이벤트</TableHead>
           <TableHead>operation</TableHead>
           <TableHead>결과</TableHead>
