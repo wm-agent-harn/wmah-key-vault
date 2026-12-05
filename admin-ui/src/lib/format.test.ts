@@ -5,11 +5,12 @@ import { isPaletteShortcut } from "@/components/command-palette"
 import {
   formatClock,
   formatReadStamp,
+  formatTimestamp,
+  instantOfWallClock,
   isOwnSecretPath,
   isOwnSecretService,
   isRollback,
-  timeHeadLabel,
-  timeZoneLabel,
+  wallClockOf,
 } from "@/lib/format"
 import { createQueryClient } from "@/lib/query"
 
@@ -86,78 +87,102 @@ describe("createQueryClient", () => {
   })
 })
 
+// Instants written with KST's offset. The suite runs in whatever zone the host is in; the
+// screen shows KST in every one of them.
+const kst = (wallClock: string) => Date.parse(`${wallClock}+09:00`)
+
 describe("formatClock", () => {
-  it("is the browser-local time of day, 24-hour, to the second", () => {
-    const at = new Date(2026, 11, 3, 9, 4, 7).getTime()
-    expect(formatClock(at)).toBe("09:04:07")
-    const evening = new Date(2026, 11, 3, 21, 30, 0).getTime()
-    expect(formatClock(evening)).toBe("21:30:00")
+  it("is the KST time of day, 24-hour, to the second", () => {
+    expect(formatClock(kst("2026-12-03T09:04:07"))).toBe("09:04:07")
+    expect(formatClock(kst("2026-12-03T21:30:00"))).toBe("21:30:00")
+    expect(formatClock(Date.parse("2026-12-03T15:00:00Z"))).toBe("00:00:00")
+  })
+})
+
+describe("formatTimestamp", () => {
+  it("is the date and time in KST", () => {
+    expect(formatTimestamp("2026-12-02T15:30:00Z")).toBe(
+      "2026. 12. 03. 00:30:00"
+    )
+    expect(formatTimestamp("2026-12-03T09:14:27+09:00")).toBe(
+      "2026. 12. 03. 09:14:27"
+    )
+  })
+
+  it("keeps what it cannot read, and shows none as a dash", () => {
+    expect(formatTimestamp("not a time")).toBe("not a time")
+    expect(formatTimestamp(null)).toBe("—")
+  })
+})
+
+describe("wall clocks in KST", () => {
+  it("are what an instant shows in KST", () => {
+    expect(wallClockOf(Date.parse("2026-12-31T15:00:00Z"))).toEqual({
+      year: 2027,
+      month: 1,
+      day: 1,
+      hour: 0,
+      minute: 0,
+      second: 0,
+    })
+  })
+
+  it("name the instant back", () => {
+    for (const iso of [
+      "2026-12-05T10:00:00.000Z",
+      "2026-01-31T23:59:30.000Z",
+      "2026-07-01T00:00:00.000Z",
+    ]) {
+      expect(instantOfWallClock(wallClockOf(Date.parse(iso)))).toBe(
+        Date.parse(iso)
+      )
+    }
+  })
+
+  it("name no instant for a day or hour that does not exist", () => {
+    const valid = wallClockOf(kst("2026-02-28T10:00:00"))
+    expect(instantOfWallClock({ ...valid, day: 30 })).toBeNaN()
+    expect(instantOfWallClock({ ...valid, month: 13 })).toBeNaN()
+    expect(instantOfWallClock({ ...valid, hour: 24 })).toBeNaN()
   })
 })
 
 describe("formatReadStamp", () => {
-  // Browser-local instants: the day boundary is the local midnight.
-  const at = (day: number, hour: number, minute: number, second: number) =>
-    new Date(2026, 11, day, hour, minute, second).getTime()
-
   it("is the time alone on the day of the read", () => {
-    expect(formatReadStamp(at(3, 9, 4, 7), at(3, 23, 59, 59))).toBe("09:04:07")
-    expect(formatReadStamp(at(4, 0, 0, 1), at(4, 0, 0, 2))).toBe("00:00:01")
+    expect(
+      formatReadStamp(kst("2026-12-03T09:04:07"), kst("2026-12-03T23:59:59"))
+    ).toBe("09:04:07")
+    expect(
+      formatReadStamp(kst("2026-12-04T00:00:01"), kst("2026-12-04T00:00:02"))
+    ).toBe("00:00:01")
   })
 
   it("adds the date once the day of the read is over", () => {
     // Read at 23:59:59, shown two seconds later — across midnight.
-    expect(formatReadStamp(at(3, 23, 59, 59), at(4, 0, 0, 1))).toBe(
-      "2026. 12. 03. 23:59:59"
-    )
+    expect(
+      formatReadStamp(kst("2026-12-03T23:59:59"), kst("2026-12-04T00:00:01"))
+    ).toBe("2026. 12. 03. 23:59:59")
     // Read the previous day, less than 24 hours before.
-    expect(formatReadStamp(at(3, 9, 4, 7), at(4, 8, 0, 0))).toBe(
-      "2026. 12. 03. 09:04:07"
-    )
+    expect(
+      formatReadStamp(kst("2026-12-03T09:04:07"), kst("2026-12-04T08:00:00"))
+    ).toBe("2026. 12. 03. 09:04:07")
   })
 
   it("adds the date across a year boundary", () => {
-    const read = new Date(2026, 11, 31, 23, 30, 0).getTime()
-    const now = new Date(2027, 0, 1, 0, 10, 0).getTime()
-    expect(formatReadStamp(read, now)).toBe("2026. 12. 31. 23:30:00")
-  })
-})
-
-describe("timeZoneLabel", () => {
-  const at = new Date("2026-12-03T00:00:00Z")
-
-  it("names a given zone as the screen shows it", () => {
-    expect(timeZoneLabel(at, "UTC")).toBe("UTC")
-    expect(timeZoneLabel(at, "Asia/Seoul")).toBe("GMT+9")
-  })
-
-  it("names the offset in force at the instant", () => {
     expect(
-      timeZoneLabel(new Date("2026-07-01T00:00:00Z"), "America/New_York")
-    ).toBe("GMT-4")
+      formatReadStamp(kst("2026-12-31T23:30:00"), kst("2027-01-01T00:10:00"))
+    ).toBe("2026. 12. 31. 23:30:00")
+  })
+
+  it("judges the day in KST, not in UTC", () => {
+    // Same KST day (12-03), different UTC days (12-02 and 12-03).
     expect(
-      timeZoneLabel(new Date("2026-01-01T00:00:00Z"), "America/New_York")
-    ).toBe("GMT-5")
+      formatReadStamp(kst("2026-12-03T00:30:00"), kst("2026-12-03T10:00:00"))
+    ).toBe("00:30:00")
+    // Different KST days (12-02 and 12-03), the same UTC day (12-02).
+    expect(
+      formatReadStamp(kst("2026-12-02T23:30:00"), kst("2026-12-03T08:00:00"))
+    ).toBe("2026. 12. 02. 23:30:00")
   })
 })
 
-describe("timeHeadLabel", () => {
-  it("labels a column by its newest instant", () => {
-    // Winter, then summer: the column is labelled with the summer offset.
-    const instants = [
-      "2026-01-01T00:00:00Z",
-      null,
-      "2026-07-01T00:00:00Z",
-      "2026-03-01T00:00:00Z",
-    ]
-    expect(timeHeadLabel(instants, "America/New_York")).toBe("GMT-4")
-    expect(timeHeadLabel(instants.slice(0, 2), "America/New_York")).toBe(
-      "GMT-5"
-    )
-  })
-
-  it("skips empty and unreadable times", () => {
-    expect(timeHeadLabel([null, "not a time"], "UTC")).toBe("UTC")
-    expect(timeHeadLabel([], "Asia/Seoul")).toBe("GMT+9")
-  })
-})

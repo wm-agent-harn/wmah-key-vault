@@ -184,16 +184,36 @@ describe("auditSearchParams", () => {
     })
   })
 
-  it("sends times with an explicit offset", () => {
+  it("sends times as instants with an explicit offset, read as KST", () => {
     const params = auditSearchParams(
       { ...EMPTY_AUDIT_FILTERS, since: "2026-10-05T09:30" },
       { limit: 10, cursor: null }
     )
-    expect(params.get("since")).toBe(new Date("2026-10-05T09:30").toISOString())
-    expect(params.get("since")).toMatch(/Z$/)
+    expect(params.get("since")).toBe("2026-10-05T00:30:00.000Z")
   })
 
   it("refuses a time it cannot read rather than dropping the filter", () => {
     expect(() => localInputToIso("not a time")).toThrow(RangeError)
+  })
+})
+
+describe("localInputToIso", () => {
+  it("reads a datetime-local value as a KST wall clock", () => {
+    expect(localInputToIso("2026-10-05T09:30")).toBe("2026-10-05T00:30:00.000Z")
+    expect(localInputToIso("2026-12-03T00:14:27")).toBe(
+      "2026-12-02T15:14:27.000Z"
+    )
+  })
+
+  it("refuses a value that names no time", () => {
+    for (const value of [
+      "not a time",
+      "2026-02-30T10:00",
+      "2026-10-05T24:00",
+      "2026-10-05T09:30Z",
+      "2026-10-05",
+    ]) {
+      expect(() => localInputToIso(value), value).toThrow(RangeError)
+    }
   })
 })

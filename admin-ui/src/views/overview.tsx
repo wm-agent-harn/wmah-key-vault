@@ -23,8 +23,12 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import type { MasterKeySource, Overview } from "@/lib/api-types"
-import { ADMIN_PROVENANCE, OVERVIEW_WINDOW_HOURS } from "@/lib/constants"
-import { formatTimestamp, timeHeadLabel } from "@/lib/format"
+import {
+  ADMIN_PROVENANCE,
+  DISPLAY_TIME_ZONE_LABEL,
+  OVERVIEW_WINDOW_HOURS,
+} from "@/lib/constants"
+import { formatTimestamp } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
 import { useApi } from "@/session"
@@ -208,15 +212,7 @@ function OverviewBody({ data }: { data: Overview }) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>
-                    시각 (
-                    {timeHeadLabel(
-                      data.own_secret_writes.recent.map(
-                        (row) => row.occurred_at
-                      )
-                    )}
-                    )
-                  </TableHead>
+                  <TableHead>시각 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
                   <TableHead>이벤트</TableHead>
                   <TableHead>경로</TableHead>
                   <TableHead>버전</TableHead>

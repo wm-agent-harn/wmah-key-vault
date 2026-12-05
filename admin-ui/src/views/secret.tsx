@@ -43,8 +43,11 @@ import {
 } from "@/components/ui/table"
 import type { SecretView as SecretData } from "@/lib/api-types"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
-import { SECRET_RECENT_AUDIT_LIMIT } from "@/lib/constants"
-import { formatTimestamp, isRollback, timeHeadLabel } from "@/lib/format"
+import {
+  DISPLAY_TIME_ZONE_LABEL,
+  SECRET_RECENT_AUDIT_LIMIT,
+} from "@/lib/constants"
+import { formatTimestamp, isRollback } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
 import { routeHref, type SecretRef } from "@/lib/route"
 import { useApi } from "@/session"
@@ -66,8 +69,6 @@ function Versions({
 }) {
   // Newest first; the API returns them oldest first.
   const versions = [...data.versions].reverse()
-  const createdZone = timeHeadLabel(versions.map((item) => item.created_at))
-  const activatedZone = timeHeadLabel(versions.map((item) => item.activated_at))
   return (
     <Table scrollLabel="버전 표">
       <TableHeader>
@@ -75,8 +76,8 @@ function Versions({
           <TableHead>버전</TableHead>
           <TableHead>상태</TableHead>
           <TableHead>key_id</TableHead>
-          <TableHead>생성 ({createdZone})</TableHead>
-          <TableHead>활성화 ({activatedZone})</TableHead>
+          <TableHead>생성 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
+          <TableHead>활성화 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
           <TableHead>활성화한 사람</TableHead>
           <TableHead className="text-right">동작</TableHead>
         </TableRow>

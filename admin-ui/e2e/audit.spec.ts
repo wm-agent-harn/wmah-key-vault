@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { AUDIT_PAGE_SIZE } from "../src/lib/constants.ts"
+import { AUDIT_PAGE_SIZE, DISPLAY_TIME_ZONE } from "../src/lib/constants.ts"
 import { SEED_PAGER_ROWS, SEED_PATHS, SEED_REVEAL_REASON } from "./seed.ts"
 import { expect, pgRows, settle, signIn, test } from "./fixtures.ts"
 
@@ -103,26 +103,33 @@ test("a time window is sent with its offset and bounds the rows", async ({
   lane,
 }) => {
   await signIn(page, lane.keyedUrl, "alice", "#/audit")
-  // datetime-local inputs take the browser's local time; the window is built from the
-  // page's own clock and zone, and the request is checked for the offset it must carry.
-  const range = await page.evaluate(() => {
-    const local = (offsetMinutes: number) => {
-      const at = new Date(Date.now() - offsetMinutes * 60_000)
-      const pad = (n: number) => String(n).padStart(2, "0")
-      return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`
-    }
-    return { since: local(95), until: local(55) }
-  })
-  await page.getByLabel("since").fill(range.since)
-  await page.getByLabel("until").fill(range.until)
+  // datetime-local inputs are read as KST wall clocks (common rule 8), whatever zone the
+  // browser is in: the request must carry the instants they name, with an offset.
+  const minuteAgo = (minutes: number) =>
+    Math.floor((Date.now() - minutes * 60_000) / 60_000) * 60_000
+  const kstInput = (epochMs: number) =>
+    new Intl.DateTimeFormat("sv-SE", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZone: DISPLAY_TIME_ZONE,
+    })
+      .format(epochMs)
+      .replace(" ", "T")
+  const [since, until] = [minuteAgo(95), minuteAgo(55)]
+  await page.getByLabel("since").fill(kstInput(since))
+  await page.getByLabel("until").fill(kstInput(until))
   const searched = page.waitForRequest(
     (request) =>
       request.url().includes("/api/audit") && request.url().includes("since=")
   )
   await page.getByRole("button", { name: "검색", exact: true }).click()
   const url = new URL((await searched).url())
-  expect(url.searchParams.get("since")).toMatch(/Z$/)
-  expect(url.searchParams.get("until")).toMatch(/Z$/)
+  expect(url.searchParams.get("since")).toBe(new Date(since).toISOString())
+  expect(url.searchParams.get("until")).toBe(new Date(until).toISOString())
   const expected = pgRows(
     `select stream_entry_id from vault_audit.audit_events where occurred_at >= '${url.searchParams.get("since")}' ` +
       `and occurred_at < '${url.searchParams.get("until")}' order by occurred_at desc, stream_entry_id desc`
