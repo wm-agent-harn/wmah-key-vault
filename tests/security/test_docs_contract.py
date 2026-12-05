@@ -110,6 +110,8 @@ def test_key_vault_readme_states_shared_boundary() -> None:
     assert "must not host\nkey-vault API, UI, auth, or startup bootstrap behavior in-process" in readme
     assert "EVALSHA-only" in readme
     assert "WM_RUNTIME_VAULT_RUNNER_PROVENANCE" in readme
+    assert "ACL WHOAMI" in readme
+    assert "application-enforced" in readme
 
 
 def test_readme_states_that_the_admin_charts_read_postgresql_only() -> None:
@@ -124,8 +126,6 @@ def test_readme_states_that_the_admin_charts_read_postgresql_only() -> None:
         f"Charts read PostgreSQL only (`GET {api_prefix}/audit/buckets` and the audit search), "
         "together with their screen's own read — no extra vault reads."
     ) in readme
-    assert "ACL WHOAMI" in readme
-    assert "application-enforced" in readme
 
 
 def test_only_the_wmah_command_names_are_installed() -> None:
