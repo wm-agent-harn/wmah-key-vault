@@ -329,8 +329,8 @@ systemctl --user restart wmah-vault-admin.service
      `tests/integration/test_real_redis_write_activate.py`). 두 단계를 권하는 까닭은 이제 확인 창이다. 「바로
      활성화」에는 2단계의 확인 창(현재 → 대상)이 없어서, 바꾸기 전에 현재 버전(롤백 대상)을 보고 적어 둘 수 없다
      (`admin-ui/src/views/write.tsx`). kv#77 이전 코드가 남긴 행에는 이 필드가 여전히 없다(4절 2단계).
-2. **활성 전환.** 버전 표에서 새 버전 행의 「<버전> 활성화」 → 확인 창(현재 → 대상) → 「<버전> 활성화」. 확인 창은
-   「취소」에 포커스를 두고 열린다. 감사의 `secret_activate` 에 `prior_active_version`(이 전환이 대체한 버전)이
+2. **활성 전환.** 버전 표에서 새 버전 행의 「<버전> 활성화」 → 확인 창(현재 → 대상, 그리고 3단계의 적용 시점)
+   → 「<버전> 활성화」. 확인 창은 「취소」에 포커스를 두고 열린다. 감사의 `secret_activate` 에 `prior_active_version`(이 전환이 대체한 버전)이
    남는다. 확인 창의 현재 버전을 적어 둔다. 그 버전이 롤백 대상이다.
 3. **소비자 재기동·검증.** 소비자는 기동할 때만 `wmah-secret-run` 이 manifest 를 풀어 **활성 버전**을 주입받는다
    (README 「Manifest format」). 그래서 전환만으로는 아무것도 바뀌지 않는다.
