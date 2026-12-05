@@ -442,7 +442,7 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
 
 「감사」 화면은 PostgreSQL `vault_audit.audit_events` 투영을 최신 순으로 한 페이지씩 보여 주고, 「더 보기」로 다음
 페이지를 연다(keyset 페이지, `admin/audit_pg.py`). 필터는 env, service, path, actor, action(`event_type`),
-operation, result(`outcome`), since, until 이다. UI 의 since/until(「직접 지정」)은 **운영자 PC 의 현지 시각**으로 넣는다.
+operation, result(`outcome`), since, until 이다. UI 의 since/until(「직접 지정」)은 **KST** 로 넣는다(운영자 PC 의 시간대와 무관).
 since 는 포함, until 은 제외다(`admin-ui/src/lib/api.ts`, `admin/audit_pg.py`).
 
 API 로 직접 볼 때(4절처럼 주소창): `since`·`until` 에는 오프셋이 있어야 한다. `Z` 를 쓰거나 `+` 를
@@ -635,7 +635,8 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 - 롤백 중에 한 평문 보기는 PG 에 사유 없이 적재되어 90일 prune 대상이 된다. 롤백 중에는 평문 보기를 피하고,
   했다면 따로 기록한다.
 
-시각: API 와 PG 의 `occurred_at` 은 UTC 다. UI 는 PC 의 시간대로 보여 준다(`admin-ui/src/lib/format.ts`).
+시각: API 와 PG 의 `occurred_at` 은 UTC 다. UI 는 PC 의 시간대와 무관하게 모든 시각을 KST 로 보여 주고 「KST」라고
+표기한다(`admin-ui/src/lib/constants.ts` `DISPLAY_TIME_ZONE`, `admin-ui/src/lib/format.ts`).
 
 ## 8. 수용 위험 기록
 

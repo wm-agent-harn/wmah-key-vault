@@ -22,8 +22,12 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import type { MasterKeySource, Overview } from "@/lib/api-types"
-import { ACCESS_RETENTION_DAYS, OVERVIEW_WINDOW_HOURS } from "@/lib/constants"
-import { formatTimestamp, timeHeadLabel } from "@/lib/format"
+import {
+  ACCESS_RETENTION_DAYS,
+  DISPLAY_TIME_ZONE_LABEL,
+  OVERVIEW_WINDOW_HOURS,
+} from "@/lib/constants"
+import { formatTimestamp } from "@/lib/format"
 import { LEDGER_ROWS, ledgerVerdict } from "@/lib/ledger"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
@@ -209,10 +213,7 @@ function OwnSecretWrites({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>
-                  시각 (
-                  {timeHeadLabel(writes.recent.map((row) => row.occurred_at))})
-                </TableHead>
+                <TableHead>시각 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
                 <TableHead>이벤트</TableHead>
                 <TableHead>경로</TableHead>
                 <TableHead>버전</TableHead>

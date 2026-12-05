@@ -43,11 +43,13 @@ import {
 } from "@/components/ui/table"
 import type { SecretView as SecretData } from "@/lib/api-types"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
-import { SECRET_RECENT_AUDIT_LIMIT } from "@/lib/constants"
+import {
+  DISPLAY_TIME_ZONE_LABEL,
+  SECRET_RECENT_AUDIT_LIMIT,
+} from "@/lib/constants"
 import {
   formatTimestamp,
   isRollback,
-  timeHeadLabel,
   versionState,
   type VersionState,
 } from "@/lib/format"
@@ -66,19 +68,14 @@ const STATE_LABELS: Record<VersionState, string> = {
   past: "이전",
 }
 
-type TimeZones = { created: string; activated: string }
-
 // The versions table's columns: the header renders from this list and the reveal row spans
 // it, so the two cannot drift apart.
-const VERSION_COLUMNS: {
-  head: (zones: TimeZones) => string
-  className?: string
-}[] = [
-  { head: () => "버전" },
-  { head: () => "상태" },
-  { head: (zones) => `생성 (${zones.created})` },
-  { head: (zones) => `활성화 (${zones.activated})` },
-  { head: () => "동작", className: "text-right" },
+const VERSION_COLUMNS: { head: string; className?: string }[] = [
+  { head: "버전" },
+  { head: "상태" },
+  { head: `생성 (${DISPLAY_TIME_ZONE_LABEL})` },
+  { head: `활성화 (${DISPLAY_TIME_ZONE_LABEL})` },
+  { head: "동작", className: "text-right" },
 ]
 
 function Versions({
@@ -98,11 +95,6 @@ function Versions({
   const panelIdBase = React.useId()
   // Newest first; the API returns them oldest first.
   const versions = [...data.versions].reverse()
-  const zones: TimeZones = {
-    created: timeHeadLabel(versions.map((item) => item.created_at)),
-    activated: timeHeadLabel(versions.map((item) => item.activated_at)),
-  }
-
   function collapse() {
     expandedToggle.current?.focus()
     setExpandedVersion(null)
@@ -112,9 +104,9 @@ function Versions({
     <Table scrollLabel="버전 표">
       <TableHeader>
         <TableRow>
-          {VERSION_COLUMNS.map((column, index) => (
-            <TableHead key={index} className={column.className}>
-              {column.head(zones)}
+          {VERSION_COLUMNS.map((column) => (
+            <TableHead key={column.head} className={column.className}>
+              {column.head}
             </TableHead>
           ))}
         </TableRow>

@@ -1,6 +1,10 @@
 import type { Locator, Page } from "@playwright/test"
 
 import {
+  DISPLAY_TIME_ZONE,
+  DISPLAY_TIME_ZONE_LABEL,
+} from "../src/lib/constants.ts"
+import {
   apiSignIn,
   apiWrite,
   expect,
@@ -280,5 +284,67 @@ test.describe("layout", () => {
       await header.evaluate((element) => element.scrollTop)
     ).toBeGreaterThan(0)
     expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  })
+})
+
+// Common rule 8: every time is absolute and in KST, whatever zone the browser is in. The
+// browser runs in another zone here, so a browser-local time would show.
+test.describe("times in KST", () => {
+  test.use({ timezoneId: "America/New_York" })
+
+  const KST_CLOCK = new Intl.DateTimeFormat("ko-KR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZone: DISPLAY_TIME_ZONE,
+  })
+  const KST_STAMP = new Intl.DateTimeFormat("ko-KR", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZone: DISPLAY_TIME_ZONE,
+  })
+
+  test("the read stamp and the time columns show KST", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", `#/secrets/${path}`)
+    expect(
+      await page.evaluate(
+        () => Intl.DateTimeFormat().resolvedOptions().timeZone
+      )
+    ).toBe("America/New_York")
+
+    const stamp = page.getByTestId("last-read").first()
+    await expect(stamp).toHaveText(new RegExp(` ${DISPLAY_TIME_ZONE_LABEL}$`))
+    const time = stamp.locator("time")
+    const readAt = new Date((await time.getAttribute("datetime")) ?? "")
+    // The time alone on the day of the read, with the date once that day is over.
+    expect([KST_CLOCK.format(readAt), KST_STAMP.format(readAt)]).toContain(
+      await time.textContent()
+    )
+
+    for (const name of ["생성", "활성화"]) {
+      await expect(
+        page.getByRole("columnheader", {
+          name: `${name} (${DISPLAY_TIME_ZONE_LABEL})`,
+          exact: true,
+        })
+      ).toBeVisible()
+    }
+    // The audit screen lists the lane's seeded rows.
+    await goTo(page, "#/audit")
+    await expect(
+      page.getByRole("columnheader", {
+        name: `시각 (${DISPLAY_TIME_ZONE_LABEL})`,
+        exact: true,
+      })
+    ).toBeVisible()
   })
 })

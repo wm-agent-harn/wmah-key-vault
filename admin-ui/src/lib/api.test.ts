@@ -211,14 +211,22 @@ describe("auditSearchParams", () => {
 })
 
 describe("localInputToIso", () => {
-  it("gives a datetime-local value its offset", () => {
-    expect(localInputToIso("2026-10-05T09:30")).toBe(
-      new Date("2026-10-05T09:30").toISOString()
+  it("reads a datetime-local value as a KST wall clock", () => {
+    expect(localInputToIso("2026-10-05T09:30")).toBe("2026-10-05T00:30:00.000Z")
+    expect(localInputToIso("2026-12-03T00:14:27")).toBe(
+      "2026-12-02T15:14:27.000Z"
     )
-    expect(localInputToIso("2026-10-05T09:30")).toMatch(/Z$/)
   })
 
-  it("refuses a time it cannot read", () => {
-    expect(() => localInputToIso("not a time")).toThrow(RangeError)
+  it("refuses a value that names no time", () => {
+    for (const value of [
+      "not a time",
+      "2026-02-30T10:00",
+      "2026-10-05T24:00",
+      "2026-10-05T09:30Z",
+      "2026-10-05",
+    ]) {
+      expect(() => localInputToIso(value), value).toThrow(RangeError)
+    }
   })
 })

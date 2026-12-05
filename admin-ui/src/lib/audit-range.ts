@@ -6,13 +6,14 @@ import { localInputToIso, type AuditFilters } from "@/lib/api"
 import {
   AUDIT_OPEN_UNTIL_STEP_SECONDS,
   AUDIT_PRESETS,
+  DISPLAY_TIME_ZONE_LABEL,
   type AuditPresetId,
 } from "@/lib/constants"
-import { formatTimestamp, timeZoneLabel } from "@/lib/format"
+import { formatTimestamp } from "@/lib/format"
 
 export type AuditRange =
   | { kind: "preset"; id: AuditPresetId }
-  // datetime-local input values (browser-local wall-clock time); "" = open.
+  // datetime-local input values (KST wall clocks, like every time on screen); "" = open.
   | { kind: "custom"; sinceLocal: string; untilLocal: string }
 
 /** ISO instants; `since` "" = from the first row kept. */
@@ -84,15 +85,14 @@ export function rangeLabel(range: AuditRange): string {
   return range.kind === "preset" ? presetOf(range.id).label : "직접 지정"
 }
 
-/** The window's bounds as the screen states them, in the browser's zone. */
+/** The window's bounds as the screen states them, in KST. */
 export function describeWindow(window: AuditWindow): string {
   const since = window.since ? formatTimestamp(window.since) : "처음부터"
   const resolvedUntil =
     window.range.kind === "custom" && window.range.untilLocal === ""
       ? " (적용 시각 기준)"
       : ""
-  const zone = timeZoneLabel(new Date(window.until))
-  return `${since} ~ ${formatTimestamp(window.until)}${resolvedUntil} (${zone})`
+  return `${since} ~ ${formatTimestamp(window.until)}${resolvedUntil} (${DISPLAY_TIME_ZONE_LABEL})`
 }
 
 // The search conditions besides the window, in the order the chips show them.
