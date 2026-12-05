@@ -1,9 +1,17 @@
+import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { KeyRoundIcon } from "lucide-react"
+import {
+  ArrowDownIcon,
+  ArrowUpDownIcon,
+  ArrowUpIcon,
+  KeyRoundIcon,
+} from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
 import { ActiveBadge, OwnSecretBadge } from "@/components/secret-badges"
+import { Status } from "@/components/status"
+import { Button } from "@/components/ui/button"
 import {
   Empty,
   EmptyDescription,
@@ -21,10 +29,78 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { formatTimestamp, timeHeadLabel } from "@/lib/format"
+import type { SecretView } from "@/lib/api-types"
+import { ROTATION_AGE_WARN_DAYS } from "@/lib/constants"
+import {
+  formatTimestamp,
+  rotationAgeDays,
+  rotationAgeWarn,
+  timeHeadLabel,
+} from "@/lib/format"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
 import { useApi } from "@/session"
+
+// 활성 후 경과일's sort: none → descending (oldest activation first) → ascending.
+type AgeSort = "none" | "descending" | "ascending"
+const NEXT_SORT: Record<AgeSort, AgeSort> = {
+  none: "descending",
+  descending: "ascending",
+  ascending: "none",
+}
+const SORT_ICON = {
+  none: ArrowUpDownIcon,
+  descending: ArrowDownIcon,
+  ascending: ArrowUpIcon,
+}
+
+/** Sorted on the activation instant itself; paths with no active version always last. */
+function sortByAge(secrets: SecretView[], sort: AgeSort): SecretView[] {
+  if (sort === "none") return secrets
+  const older = sort === "descending" ? 1 : -1
+  return [...secrets].sort((a, b) => {
+    if (a.activated_at === null || b.activated_at === null) {
+      return Number(a.activated_at === null) - Number(b.activated_at === null)
+    }
+    return older * (Date.parse(a.activated_at) - Date.parse(b.activated_at))
+  })
+}
+
+// A long path may break only after a "/", so the table fits a desktop window without
+// splitting a segment; the text (and the link's name) stays the exact path.
+function PathText({ path }: { path: string }) {
+  return path.split("/").map((segment, index) => (
+    <React.Fragment key={index}>
+      {index > 0 && (
+        <>
+          /<wbr />
+        </>
+      )}
+      {segment}
+    </React.Fragment>
+  ))
+}
+
+function RotationAge({ days }: { days: number | null }) {
+  if (days === null) return <span className="text-muted-foreground">—</span>
+  return (
+    <div className="flex items-center gap-2">
+      {/* Full at the warning threshold; the number beside it is the figure. */}
+      <span aria-hidden="true" className="h-2 w-16 shrink-0 bg-muted">
+        <span
+          className="block h-full bg-chart-1"
+          style={{
+            width: `${Math.min(1, days / ROTATION_AGE_WARN_DAYS) * 100}%`,
+          }}
+        />
+      </span>
+      <span className="tabular-nums">{days}일</span>
+      {rotationAgeWarn(days) && (
+        <Status kind="warning">{ROTATION_AGE_WARN_DAYS}일 넘음</Status>
+      )}
+    </div>
+  )
+}
 
 export function InventoryView() {
   const api = useApi()
@@ -35,6 +111,8 @@ export function InventoryView() {
     staleTime: Infinity,
     gcTime: Infinity,
   })
+  const [ageSort, setAgeSort] = React.useState<AgeSort>("none")
+  const SortIcon = SORT_ICON[ageSort]
 
   return (
     <div className="flex flex-col gap-4">
@@ -84,17 +162,28 @@ export function InventoryView() {
                 )}
                 )
               </TableHead>
-              <TableHead>활성화한 사람</TableHead>
+              <TableHead aria-sort={ageSort}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="-ml-2.5"
+                  onClick={() => setAgeSort(NEXT_SORT[ageSort])}
+                >
+                  활성 후 경과일
+                  <SortIcon data-icon="inline-end" aria-hidden="true" />
+                </Button>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {inventory.data.secrets.map((secret) => (
+            {sortByAge(inventory.data.secrets, ageSort).map((secret) => (
               <TableRow
                 key={secret.path}
                 data-path={secret.path}
                 data-own-secret={secret.own_secret}
+                data-activated-at={secret.activated_at ?? ""}
               >
-                <TableCell className="font-mono">
+                <TableCell className="font-mono whitespace-normal">
                   <a
                     className="underline-offset-4 hover:underline"
                     href={routeHref({
@@ -102,7 +191,7 @@ export function InventoryView() {
                       secret: secretRefFromPath(secret.path),
                     })}
                   >
-                    {secret.path}
+                    <PathText path={secret.path} />
                   </a>
                 </TableCell>
                 <TableCell>
@@ -114,8 +203,26 @@ export function InventoryView() {
                 <TableCell className="text-right tabular-nums">
                   {secret.versions.length}
                 </TableCell>
-                <TableCell>{formatTimestamp(secret.activated_at)}</TableCell>
-                <TableCell>{secret.activated_by ?? "—"}</TableCell>
+                <TableCell>
+                  {/* Who activated sits under when, as in the versions table: one column
+                      fewer keeps the age column on a desktop screen. */}
+                  {formatTimestamp(secret.activated_at)}
+                  {secret.activated_by !== null && (
+                    <div className="text-xs text-muted-foreground">
+                      <span className="sr-only">활성화한 사람 </span>
+                      {secret.activated_by}
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell>
+                  {/* Measured at the read the table shows, not at render. */}
+                  <RotationAge
+                    days={rotationAgeDays(
+                      secret.activated_at,
+                      inventory.dataUpdatedAt
+                    )}
+                  />
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>

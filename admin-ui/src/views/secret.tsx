@@ -23,6 +23,7 @@ import { PageHeader, RefreshButton } from "@/components/page-header"
 import { RevealPanel } from "@/components/reveal-panel"
 import { ActiveBadge, OwnSecretBadge } from "@/components/secret-badges"
 import { Status } from "@/components/status"
+import { VersionTimeline } from "@/components/version-timeline"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -354,6 +355,9 @@ export function SecretView({ secret }: { secret: SecretRef }) {
           )}
         </CardContent>
       </Card>
+      {detail.isSuccess && (
+        <VersionTimeline path={path} versions={detail.data.versions} />
+      )}
       <RecentAudit path={path} />
       <ActivateDialog
         target={activateTarget}

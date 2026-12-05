@@ -92,6 +92,27 @@ export type AuditPage = {
   next_cursor: string | null
 }
 
+// GET /audit/buckets: the search's rows counted per bucket of [since, until).
+export type AuditBucket = {
+  start: string
+  events: number
+  denied: number
+  decrypt_failures: number
+  read_access: number
+  // As the overview counts it: can_decrypt false, this app's own reads left out.
+  keyless: number
+}
+
+export type AuditBuckets = {
+  since: string
+  until: string
+  bucket_seconds: number
+  // Every bucket from since on, zero-filled; the last one ends at until.
+  buckets: AuditBucket[]
+  // The newest event in the projection, whatever the filters (null: none at all).
+  latest_event_at: string | null
+}
+
 export type MasterKeySource = "file" | "dev" | "disabled"
 
 export type Overview = {

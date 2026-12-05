@@ -8,10 +8,13 @@ import {
   isOwnSecretPath,
   isOwnSecretService,
   isRollback,
+  rotationAgeDays,
+  rotationAgeWarn,
   timeHeadLabel,
   timeZoneLabel,
   versionState,
 } from "@/lib/format"
+import { ROTATION_AGE_WARN_DAYS } from "@/lib/constants"
 import { createQueryClient } from "@/lib/query"
 
 describe("own secrets", () => {
@@ -239,5 +242,36 @@ describe("timeHeadLabel", () => {
   it("skips empty and unreadable times", () => {
     expect(timeHeadLabel([null, "not a time"], "UTC")).toBe("UTC")
     expect(timeHeadLabel([], "Asia/Seoul")).toBe("GMT+9")
+  })
+})
+
+describe("rotationAgeDays", () => {
+  const activated = "2026-09-01T12:00:00Z"
+  const at = (days: number, ms = 0) =>
+    Date.parse(activated) + days * 86_400_000 + ms
+
+  it("counts whole days from the activation to the read", () => {
+    expect(rotationAgeDays(activated, at(0))).toBe(0)
+    expect(rotationAgeDays(activated, at(1, -1))).toBe(0)
+    expect(rotationAgeDays(activated, at(1))).toBe(1)
+    expect(rotationAgeDays(activated, at(91, 3_600_000))).toBe(91)
+  })
+
+  it("never goes below zero when the read is before the activation", () => {
+    expect(rotationAgeDays(activated, at(-3))).toBe(0)
+  })
+
+  it("is null with no activation", () => {
+    expect(rotationAgeDays(null, at(5))).toBeNull()
+  })
+})
+
+describe("rotationAgeWarn", () => {
+  it("warns only past ROTATION_AGE_WARN_DAYS whole days", () => {
+    expect(ROTATION_AGE_WARN_DAYS).toBe(90)
+    expect(rotationAgeWarn(89)).toBe(false)
+    expect(rotationAgeWarn(90)).toBe(false)
+    expect(rotationAgeWarn(91)).toBe(true)
+    expect(rotationAgeWarn(null)).toBe(false)
   })
 })

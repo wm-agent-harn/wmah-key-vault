@@ -232,6 +232,9 @@ def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
         f"| 시크릿 값 최대 크기 | {value('SECRET_VALUE_MAX_BYTES')}바이트 |",
         f"| 감사 검색 한 페이지 최대 | {value('AUDIT_PAGE_MAX_LIMIT')}행 |",
         f"| 개요 「최근 {value('OVERVIEW_WINDOW_HOURS')}시간」 창 | {value('OVERVIEW_WINDOW_HOURS')}시간 |",
+        # The audit histogram's limits (GET /audit/buckets, kv#107).
+        f"| 감사 분포 막대 최대 | {value('AUDIT_BUCKETS_MAX')}개 |",
+        f"| 감사 분포 최소 구간 | {value('AUDIT_BUCKET_MIN_SECONDS')}초 |",
         f"| 세션 쿠키 `Secure` 기본값 (`{value('COOKIE_SECURE_ENV')}`) | "
         f"{'켜짐 (`1`)' if value('DEFAULT_COOKIE_SECURE') else '꺼짐 (`0`)'} ",
     ):

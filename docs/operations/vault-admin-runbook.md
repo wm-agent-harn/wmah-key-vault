@@ -71,6 +71,8 @@ journalctl _SYSTEMD_USER_UNIT=wmah-vault-admin.service -n 50 --no-pager
 | 시크릿 값 최대 크기 | 65536바이트 |
 | 감사 검색 한 페이지 최대 | 200행 |
 | 개요 「최근 24시간」 창 | 24시간 |
+| 감사 분포 막대 최대 | 200개 |
+| 감사 분포 최소 구간 | 60초 |
 
 ## 1. 접속
 
@@ -475,6 +477,14 @@ since 를 비우면 처음부터, until 을 비우면 「기간 적용」이나 
 | 관리 앱 자기 시크릿 변경 | `service=wmah-vault-admin` 또는 개요 「자기 시크릿 쓰기」 |
 | 이상 신호 | `action=permission_denied`, `action=decrypt_failure`, 개요 점검 원장 「권한 거부」·「복호화 실패」 행 |
 
+결과 위 「시간대별 분포」는 표와 **같은 기간·조건**의 건수를 막대로 센다(PostgreSQL 만 읽는다:
+`GET /vault-admin/api/audit/buckets`, `admin/audit_pg.py` `_AUDIT_BUCKETS_SQL`). 막대 합계는 표가 「더 보기」로
+끝까지 보이는 행 수와 같다. 실패(`permission_denied`·`decrypt_failure`)는 빨강에 빗금으로 따로 쌓는다. 막대를
+누르면 그 구간이 「직접 지정」으로 적용돼 표와 막대가 그 구간만 다시 읽는다. 「표로 보기」는 같은 숫자를 표로
+연다. since 가 비어 있거나 기간이 1분보다 짧으면 막대는 그리지 않는다(요청도 보내지 않는다). API 로 직접 부를
+때는 since·until·`bucket_seconds` 가 모두 필요하고, until 이 since 보다 늦지 않거나 `bucket_seconds` 가 기간보다
+길면 `400 invalid_range`, 막대가 0절의 최대보다 많아지면 `400 too_many_buckets` 다.
+
 평문 보기 행마다 사유를 본다. 사유가 티켓이나 사고를 가리키는지, 사고가 없던 시기에 본 것은 아닌지, 자기
 시크릿을 본 행은 없는지 확인한다. 더 이상 필요 없는 운영자는 목록에서 뺀다(2절).
 
@@ -487,15 +497,29 @@ since 를 비우면 처음부터, until 을 비우면 「기간 적용」이나 
 | lifecycle 행(write·activate·deactivate·delete) | 무기한 | 같은 파일 |
 | Redis 감사 스트림 | 약 30일 버퍼 (`VAULT_SINK_STREAM_RETENTION_DAYS`) | 같은 파일 |
 
-90일보다 오래된 기간을 리뷰하면 평문 보기와 lifecycle 행만 남아 있다.
+90일보다 오래된 기간을 리뷰하면 평문 보기와 lifecycle 행만 남아 있다. 감사 화면의 기간이 그보다 앞에서
+시작하면 분포 막대에 점선이 그어지고 「이 앞은 평문 보기·lifecycle 행만 남음 (access 90일 보존)」이 붙는다.
+점선 앞의 막대가 낮거나 비어 있는 것은 조용해서가 아니라 access 행이 지워졌기 때문이다. 90일은 wmah-data sink 의 기본값을 UI 가 옮겨 적은
+것이다(`admin-ui/src/lib/constants.ts` `ACCESS_RETENTION_DAYS`). 배포가 `VAULT_SINK_ACCESS_RETENTION_DAYS` 를
+바꾸면 이 표시는 따라가지 않는다.
 
 ### 신선도 — 화면이 최신인가
 
 감사 화면은 sink 가 1분 주기로 복제한 PG 를 읽는다(data-deploy.md §9). 화면에는 sink 의 마지막 성공 시각이
 없다. sink 가 멈추면 **마지막으로 복제된 데이터가 정상처럼 보인다**(wmah-data#509). 리뷰 전에 확인한다.
-로그인하고 개요를 열면 내 actor 로 `operation=list`·`operation=inspect` 행이 생긴다. 1~2분 뒤
-`actor=<나>` 로 걸러 최신 행이 내 로그인 뒤 시각이 아니면 sink 가 복제하지 않고 있다. 진단은 data-deploy.md
-§9 로 간다.
+감사 화면의 분포 아래와 개요 점검 원장 아래에 「가장 최근 복제된 이벤트」가 있다. 조건과 상관없이 PG 에 있는
+가장 새 행의 시각이다. 이것을 **내 로그인 시각**과 견준다. 개요를 여는 것 자체가 내 actor 로
+`operation=list`·`operation=inspect` 행을 만든다. 1~2분 뒤 *새로고침*을 눌러도 가장 최근 복제된 이벤트가 내
+로그인보다 앞이면 sink 가 복제하지 않고 있다. 그 뒤의 빈 막대는 조용한 기간이 아니라 아직 복제되지 않은
+기간이다. 진단은 data-deploy.md §9 로 간다.
+
+### 회전 경과일 — 얼마나 오래 같은 버전을 쓰나
+
+인벤토리의 「활성 후 경과일」은 **지금 활성 버전이 활성화된 뒤** 지난 날 수다(인벤토리를 읽은 시각 기준, 날
+단위 내림). 롤백도 활성화라서 롤백하면 0일부터 다시 센다. 활성 버전이 없으면 「—」다. 머리글을 누르면 오래된
+것부터 → 최근 것부터 → 원래 순서로 바뀐다(활성 버전 없는 경로는 늘 맨 뒤). 90일을 **넘으면**(91일부터) 「90일
+넘음」 경고가 붙는다. 90일은 AWS Config `secretsmanager-secret-periodic-rotation` 규칙과 Security Hub
+SecretsManager.4 의 기본값이다. 표시일 뿐이다: 회전을 강제하거나 알리지 않는다. 회전 절차는 3절이다.
 
 ### 「키 없는 접근」 KPI 읽기
 

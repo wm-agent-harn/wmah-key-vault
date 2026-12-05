@@ -122,11 +122,11 @@ export function AuditFilterBar({
   conditions: AuditFilters
   onApply: (range: AuditRange, conditions: AuditFilters) => void
 }) {
-  const [customOpen, setCustomOpen] = React.useState(
-    appliedWindow.range.kind === "custom"
-  )
-  const [sinceLocal, setSinceLocal] = React.useState("")
-  const [untilLocal, setUntilLocal] = React.useState("")
+  const custom =
+    appliedWindow.range.kind === "custom" ? appliedWindow.range : null
+  const [customOpen, setCustomOpen] = React.useState(custom !== null)
+  const [sinceLocal, setSinceLocal] = React.useState(custom?.sinceLocal ?? "")
+  const [untilLocal, setUntilLocal] = React.useState(custom?.untilLocal ?? "")
   const [editorOpen, setEditorOpen] = React.useState(false)
   const [draft, setDraft] = React.useState<AuditFilters>(conditions)
   const chips = appliedConditions(conditions)

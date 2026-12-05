@@ -434,9 +434,10 @@ probe can never become an unbounded wait.
 `admin-ui/`, kv#71 — see *Admin UI* below). After signing in, an operator can list every path and version without the
 master key, write a new secret or a new version, switch or roll back the active version,
 switch a path off (kv#90: its activation pointer only, never the app's own secrets), reveal
-a value after giving a reason, and search the PostgreSQL audit projection. There is no
-delete. Every vault audit event it causes carries `provenance=admin_ui` and the signed-in
-operator as `actor`; the runner and the CLIs are unchanged.
+a value after giving a reason, and search the PostgreSQL audit projection and chart its
+counts over time. There is no delete. Every vault audit event it causes carries
+`provenance=admin_ui` and the signed-in operator as `actor`; the runner and the CLIs are
+unchanged.
 
 Operating it — rotation, rollback, access review, incident response, how to read its audit
 rows, and the accepted risks with their decision sources — is in
@@ -649,8 +650,9 @@ time each is opened in a session, then only when *새로고침* is pressed or af
 activation or switch-off made in the UI. Until then they can lag a change another operator or
 the CLI made, and both screens say so. A secret's page — one `inspect` — is read every time it
 is opened, so a switch or rollback is decided on current versions. There is no focus refetch,
-polling or retry. A revealed value needs a
-reason, is held in component state only and is dropped after `REVEAL_AUTO_HIDE_SECONDS`
+polling or retry. Charts read PostgreSQL only (`GET /vault-admin/api/audit/buckets` and the
+audit search), together with their screen's own read — no extra vault reads. A revealed value
+needs a reason, is held in component state only and is dropped after `REVEAL_AUTO_HIDE_SECONDS`
 (`admin-ui/src/lib/constants.ts`, with every other path, timing and limit). There is no
 delete anywhere.
 

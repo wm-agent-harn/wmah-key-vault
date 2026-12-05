@@ -3,13 +3,25 @@ import { describe, expect, it } from "vitest"
 import { EMPTY_AUDIT_FILTERS, localInputToIso } from "@/lib/api"
 import {
   appliedConditions,
+  bucketBounds,
+  customBucketSeconds,
   customWindow,
   describeWindow,
+  histogramBucketSeconds,
   rangeLabel,
   resolvePreset,
   resolveWindow,
+  retentionBoundary,
 } from "@/lib/audit-range"
-import { AUDIT_OPEN_UNTIL_STEP_SECONDS, AUDIT_PRESETS } from "@/lib/constants"
+import {
+  ACCESS_RETENTION_DAYS,
+  AUDIT_BUCKET_MIN_SECONDS,
+  AUDIT_BUCKETS_MAX,
+  AUDIT_OPEN_UNTIL_STEP_SECONDS,
+  AUDIT_PRESETS,
+  CUSTOM_BUCKET_STEPS_SECONDS,
+  CUSTOM_BUCKETS_MAX,
+} from "@/lib/constants"
 import { formatTimestamp, timeZoneLabel } from "@/lib/format"
 
 const NOW = Date.parse("2026-12-05T10:05:30.250Z")
@@ -154,5 +166,127 @@ describe("appliedConditions", () => {
 
   it("is empty with no condition", () => {
     expect(appliedConditions(EMPTY_AUDIT_FILTERS)).toEqual([])
+  })
+})
+
+const MINUTE = 60_000
+const DAY = 86_400_000
+
+describe("customBucketSeconds", () => {
+  // Every span from one minute to two years: on the ladder's edges, either side of them,
+  // and in between.
+  const spans = [
+    MINUTE,
+    MINUTE + 1,
+    48 * MINUTE,
+    48 * MINUTE + 1,
+    49 * MINUTE,
+    ...CUSTOM_BUCKET_STEPS_SECONDS.flatMap((step) =>
+      [-1, 0, 1].map((delta) => step * CUSTOM_BUCKETS_MAX * 1000 + delta)
+    ),
+    7 * DAY,
+    100 * DAY,
+    365 * DAY,
+    2 * 365 * DAY,
+  ]
+
+  it.each(spans)("cuts %i ms into at most CUSTOM_BUCKETS_MAX bars", (span) => {
+    const step = customBucketSeconds(NOW - span, NOW)
+    expect(Math.ceil(span / (step * 1000))).toBeLessThanOrEqual(
+      CUSTOM_BUCKETS_MAX
+    )
+    expect(CUSTOM_BUCKETS_MAX).toBeLessThanOrEqual(AUDIT_BUCKETS_MAX)
+    // Never narrower than the backend accepts, never longer than the window.
+    expect(step).toBeGreaterThanOrEqual(AUDIT_BUCKET_MIN_SECONDS)
+    expect(step * 1000).toBeLessThanOrEqual(span)
+    // Enough bars to read once the window is long enough for them.
+    if (span >= 48 * MINUTE) {
+      expect(Math.ceil(span / (step * 1000))).toBeGreaterThanOrEqual(20)
+    }
+  })
+
+  it("takes the smallest step that fits", () => {
+    expect(customBucketSeconds(NOW - 48 * MINUTE, NOW)).toBe(60)
+    expect(customBucketSeconds(NOW - 49 * MINUTE, NOW)).toBe(120)
+    expect(customBucketSeconds(NOW - DAY, NOW)).toBe(1800)
+  })
+
+  it("steps whole days past the ladder", () => {
+    const step = customBucketSeconds(NOW - 2 * 365 * DAY, NOW)
+    expect(step % 86400).toBe(0)
+    expect(step).toBeGreaterThan(CUSTOM_BUCKET_STEPS_SECONDS.at(-1) ?? 0)
+  })
+})
+
+describe("histogramBucketSeconds", () => {
+  it("reads a preset in its own step", () => {
+    for (const preset of AUDIT_PRESETS) {
+      expect(
+        histogramBucketSeconds(
+          resolveWindow({ kind: "preset", id: preset.id }, NOW)
+        )
+      ).toBe(preset.stepSeconds)
+    }
+  })
+
+  it("reads 직접 지정 on the ladder", () => {
+    const window = resolveWindow(
+      { kind: "custom", sinceLocal: "2026-12-01T09:00", untilLocal: "" },
+      NOW
+    )
+    expect(histogramBucketSeconds(window)).toBe(
+      customBucketSeconds(Date.parse(window.since), Date.parse(window.until))
+    )
+  })
+
+  it("draws nothing with an open since", () => {
+    expect(
+      histogramBucketSeconds(
+        resolveWindow({ kind: "custom", sinceLocal: "", untilLocal: "" }, NOW)
+      )
+    ).toBeNull()
+  })
+
+  it("draws nothing for a window under the narrowest bucket, or one that ends before it starts", () => {
+    const at = (iso: string) => ({
+      range: { kind: "custom", sinceLocal: "x", untilLocal: "x" } as const,
+      since: "2026-12-05T10:00:00.000Z",
+      until: iso,
+    })
+    expect(AUDIT_BUCKET_MIN_SECONDS).toBe(60)
+    expect(histogramBucketSeconds(at("2026-12-05T10:00:59.999Z"))).toBeNull()
+    expect(histogramBucketSeconds(at("2026-12-05T09:00:00.000Z"))).toBeNull()
+    expect(histogramBucketSeconds(at("2026-12-05T10:01:00.000Z"))).toBe(60)
+  })
+})
+
+describe("bucketBounds", () => {
+  it("is one step from its start", () => {
+    expect(
+      bucketBounds("2026-12-05T10:00:00+00:00", 3600, "2026-12-05T12:00:00Z")
+    ).toEqual({
+      since: "2026-12-05T10:00:00.000Z",
+      until: "2026-12-05T11:00:00.000Z",
+    })
+  })
+
+  it("cuts the last one at until", () => {
+    expect(
+      bucketBounds("2026-12-05T11:00:00Z", 3600, "2026-12-05T11:20:00Z")
+    ).toEqual({
+      since: "2026-12-05T11:00:00.000Z",
+      until: "2026-12-05T11:20:00.000Z",
+    })
+  })
+})
+
+describe("retentionBoundary", () => {
+  it("is ACCESS_RETENTION_DAYS before now", () => {
+    expect(ACCESS_RETENTION_DAYS).toBe(90)
+    const boundary = retentionBoundary(NOW)
+    expect(NOW - boundary).toBe(ACCESS_RETENTION_DAYS * DAY)
+    // A window from 89 days back is inside it; one from 100 days back is not.
+    expect(NOW - 89 * DAY).toBeGreaterThan(boundary)
+    expect(NOW - 100 * DAY).toBeLessThan(boundary)
   })
 })

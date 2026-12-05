@@ -30,6 +30,12 @@ export const OWN_SERVICE_SEGMENT = "wmah-vault-admin"
 export const REVEAL_REASON_MAX_LENGTH = 500
 export const AUDIT_PAGE_MAX_LIMIT = 200
 
+// The audit histogram's counts (PostgreSQL only): the narrowest bucket it accepts, and the
+// most buckets one window may be cut into.
+export const AUDIT_BUCKETS_PATH = `${AUDIT_PATH}/buckets`
+export const AUDIT_BUCKET_MIN_SECONDS = 60
+export const AUDIT_BUCKETS_MAX = 200
+
 // --- UI choices -------------------------------------------------------------------------
 
 // How long a revealed value stays on screen before it is dropped from the DOM.
@@ -62,5 +68,24 @@ export type AuditPresetId = (typeof AUDIT_PRESETS)[number]["id"]
 export const AUDIT_DEFAULT_PRESET: AuditPresetId = "24h"
 // 직접 지정 with no `until` ends at the end of the minute it was applied in.
 export const AUDIT_OPEN_UNTIL_STEP_SECONDS = 60
+
+// 직접 지정's histogram: the smallest of these steps that cuts the window into at most
+// CUSTOM_BUCKETS_MAX bars (whole days beyond the last one). Presets use their own step.
+export const CUSTOM_BUCKET_STEPS_SECONDS = [
+  60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800,
+  345600, 604800, 1209600,
+] as const
+export const CUSTOM_BUCKETS_MAX = 48
+
+// The window behind the overview ledger's sparklines, read in that preset's steps.
+export const LEDGER_SERIES_PRESET: AuditPresetId = "7d"
+
+// The version timeline reads each lifecycle action in pages of AUDIT_PAGE_MAX_LIMIT, up to
+// this many pages, and says so when there is more.
+export const VERSION_HISTORY_MAX_PAGES = 5
+
+// 활성 후 경과일 warns past this many whole days — the default of AWS Config's
+// secretsmanager-secret-periodic-rotation and Security Hub SecretsManager.4. Display only.
+export const ROTATION_AGE_WARN_DAYS = 90
 
 export const TOAST_TIMEOUT_MS = 5000

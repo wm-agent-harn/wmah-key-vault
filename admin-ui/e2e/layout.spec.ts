@@ -193,6 +193,35 @@ test.describe("layout", () => {
     await expect.poll(overflow).toBeGreaterThan(0)
   })
 
+  test("the inventory table keeps its age column on a desktop window", async ({
+    page,
+    lane,
+  }) => {
+    // Far longer than any production path (prod/wmah-llm-auth-gateway/LAG_PROVIDER_API_KEY)
+    // and than every other spec's path, so this row decides the table's width whatever
+    // ran before: unbroken, it cannot fit at 1280 px; broken after its slashes, it does.
+    const long = uniquePath(
+      "wmah-llm-auth-gateway-nightly-rotation",
+      "LAG_PROVIDER_API_KEY_SECONDARY_REGION"
+    )
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, long, uniqueValue("long"), true)
+    await bob.context.dispose()
+
+    const [desktop, , phone] = WIDTHS
+    await page.setViewportSize({ width: desktop, height: HEIGHT })
+    await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    await expect(page.locator(`tr[data-path="${long}"]`)).toBeVisible()
+    const table = page.getByRole("region", { name: "인벤토리 표" })
+    const overflow = () =>
+      table.evaluate((element) => element.scrollWidth - element.clientWidth)
+    expect(await overflow(), `at ${desktop}px`).toBeLessThanOrEqual(0)
+
+    // Precondition that makes the check able to fail: a phone-wide window scrolls it.
+    await page.setViewportSize({ width: phone, height: HEIGHT })
+    await expect.poll(overflow).toBeGreaterThan(0)
+  })
+
   test("the main menu sits in the banner landmark", async ({ page, lane }) => {
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     await expect(

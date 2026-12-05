@@ -158,6 +158,12 @@ export function pgRows(sql: string): string[] {
   return output === "" ? [] : output.split("\n")
 }
 
+/** Runs a statement on the lane's PostgreSQL — for rows a spec adds itself (nothing projects
+ * the stream into PostgreSQL during the lane) and deletes again when it is done. */
+export function pgExec(sql: string): void {
+  psql(laneState().pgContainer, sql)
+}
+
 // --- the UI ---------------------------------------------------------------------------------
 
 export function appUrl(baseURL: string, hash = ""): string {

@@ -5,6 +5,7 @@
 
 import type {
   ActivateResult,
+  AuditBuckets,
   AuditPage,
   DeactivateResult,
   Inventory,
@@ -15,6 +16,7 @@ import type {
   WriteResult,
 } from "@/lib/api-types"
 import {
+  AUDIT_BUCKETS_PATH,
   AUDIT_PATH,
   CSRF_HEADER_NAME,
   INVENTORY_PATH,
@@ -330,6 +332,21 @@ export function localInputToIso(value: string): string {
   return instant.toISOString()
 }
 
+function pad(value: number, width = 2): string {
+  return String(value).padStart(width, "0")
+}
+
+/** An instant as a datetime-local value (browser-local wall-clock time, to the second) —
+ * the inverse of localInputToIso. */
+export function isoToLocalInput(iso: string): string {
+  const at = new Date(iso)
+  if (Number.isNaN(at.getTime())) throw new RangeError("not a date and time")
+  return (
+    `${pad(at.getFullYear(), 4)}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}` +
+    `T${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`
+  )
+}
+
 const OFFSET_SUFFIX = /(Z|[+-]\d{2}:\d{2})$/
 
 /** An instant passed on as it is — refused here, not by the backend, when it is not a
@@ -341,10 +358,8 @@ function isoInstant(value: string): string {
   return value
 }
 
-export function auditSearchParams(
-  filters: AuditFilters,
-  page: { limit: number; cursor: string | null }
-): URLSearchParams {
+/** The conditions and window both the search and its buckets send. */
+function conditionParams(filters: AuditFilters): URLSearchParams {
   const params = new URLSearchParams()
   for (const name of [
     "env",
@@ -360,8 +375,29 @@ export function auditSearchParams(
   }
   if (filters.since) params.set("since", isoInstant(filters.since))
   if (filters.until) params.set("until", isoInstant(filters.until))
+  return params
+}
+
+export function auditSearchParams(
+  filters: AuditFilters,
+  page: { limit: number; cursor: string | null }
+): URLSearchParams {
+  const params = conditionParams(filters)
   params.set("limit", String(page.limit))
   if (page.cursor !== null) params.set("cursor", page.cursor)
+  return params
+}
+
+/** The histogram's query: the search's own conditions, over a window with both bounds. */
+export function auditBucketsParams(
+  filters: AuditFilters,
+  bucketSeconds: number
+): URLSearchParams {
+  if (!filters.since || !filters.until) {
+    throw new RangeError("a histogram needs both since and until")
+  }
+  const params = conditionParams(filters)
+  params.set("bucket_seconds", String(bucketSeconds))
   return params
 }
 
@@ -448,7 +484,8 @@ export class ApiClient {
     return this.send("POST", LOGOUT_PATH)
   }
 
-  // --- reads (each one is recorded in the vault audit stream, except audit search) ---
+  // --- reads (each one is recorded in the vault audit stream, except the audit search and
+  // its buckets, which read PostgreSQL only) ---
 
   overview(): Promise<Overview> {
     return this.send("GET", OVERVIEW_PATH)
@@ -471,6 +508,16 @@ export class ApiClient {
     page: { limit: number; cursor: string | null }
   ): Promise<AuditPage> {
     return this.send("GET", `${AUDIT_PATH}?${auditSearchParams(filters, page)}`)
+  }
+
+  auditBuckets(
+    filters: AuditFilters,
+    bucketSeconds: number
+  ): Promise<AuditBuckets> {
+    return this.send(
+      "GET",
+      `${AUDIT_BUCKETS_PATH}?${auditBucketsParams(filters, bucketSeconds)}`
+    )
   }
 
   // --- state changes ---

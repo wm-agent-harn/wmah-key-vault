@@ -35,6 +35,12 @@ test.describe("accessibility", () => {
       page,
       lane,
     }) => {
+      // One walk through every screen and dialog, with an axe pass at each state — over a
+      // dozen passes, the audit ones on a 50-row table with the histogram's bars and bucket
+      // table. Alone it takes ~30 s; as the lane's first test on a cold browser it can pass
+      // the default 60 s while axe is still analysing. slow() triples the budget; no check
+      // is relaxed.
+      test.slow()
       await page.emulateMedia({ colorScheme })
       await page.goto(appUrl(lane.keyedUrl))
       await expect(page.getByRole("button", { name: "로그인" })).toBeVisible()
@@ -42,11 +48,18 @@ test.describe("accessibility", () => {
 
       await signIn(page, lane.keyedUrl, "alice", "#/overview")
       await expect(page.locator('[data-kpi="secrets"]')).toBeVisible()
+      // The ledger's sparklines are drawn.
+      await expect(page.getByTestId("series-keyless")).toBeVisible()
       await expectAccessible(page, "overview")
 
       await page.getByRole("link", { name: "인벤토리" }).click()
       await expect(page.getByTestId("inventory-count")).toBeVisible()
       await expectAccessible(page, "inventory")
+      // Sorted by rotation age (the sort header's state).
+      const age = page.getByRole("columnheader", { name: "활성 후 경과일" })
+      await age.getByRole("button").click()
+      await expect(age).toHaveAttribute("aria-sort", "descending")
+      await expectAccessible(page, "inventory sorted")
 
       await page.keyboard.press("Control+K")
       await expect(
@@ -60,6 +73,11 @@ test.describe("accessibility", () => {
         page
           .getByTestId("secret-recent-audit")
           .or(page.getByText("기록이 없습니다."))
+      ).toBeVisible()
+      await expect(
+        page
+          .getByTestId("version-history-list")
+          .or(page.getByTestId("version-history-empty"))
       ).toBeVisible()
       await expectAccessible(page, "secret detail")
 
@@ -107,7 +125,13 @@ test.describe("accessibility", () => {
 
       await page.getByRole("link", { name: "감사" }).click()
       await expect(page.getByTestId("audit-row-count")).toBeVisible()
+      await expect(page.getByTestId("histogram-total")).toBeVisible()
       await expectAccessible(page, "audit")
+
+      // The histogram's text equivalent, open.
+      await page.getByRole("button", { name: "표로 보기" }).click()
+      await expect(page.locator("tr[data-bucket-row]").first()).toBeVisible()
+      await expectAccessible(page, "audit histogram table")
 
       // Both editors open: 직접 지정 and 필터 추가.
       await page.getByRole("button", { name: "직접 지정" }).click()
