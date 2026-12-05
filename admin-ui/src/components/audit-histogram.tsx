@@ -26,8 +26,9 @@ import { bucketBounds, retentionBoundary, type Bounds } from "@/lib/audit-range"
 import {
   ACCESS_RETENTION_DAYS,
   AUDIT_BUCKET_MIN_SECONDS,
+  DISPLAY_TIME_ZONE_LABEL,
 } from "@/lib/constants"
-import { formatTimestamp, timeHeadLabel, timeZoneLabel } from "@/lib/format"
+import { formatTimestamp } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
 
@@ -91,7 +92,7 @@ export function LatestReplicated({ at }: { at: string | null }) {
         <>
           가장 최근 복제된 이벤트{" "}
           <time dateTime={at}>{formatTimestamp(at)}</time>{" "}
-          {timeZoneLabel(new Date(at))}
+          {DISPLAY_TIME_ZONE_LABEL}
         </>
       )}
     </p>
@@ -215,12 +216,11 @@ function Bars({
 }
 
 function BucketTable({ bars }: { bars: Bar[] }) {
-  const zone = timeHeadLabel(bars.map((bar) => bar.bounds.since))
   return (
     <Table scrollLabel="구간별 건수 표" density="compact">
       <TableHeader>
         <TableRow>
-          <TableHead>시작 ({zone})</TableHead>
+          <TableHead>시작 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
           <TableHead>끝</TableHead>
           <TableHead className="text-right">합계</TableHead>
           <TableHead className="text-right">성공</TableHead>
@@ -274,7 +274,7 @@ function Chart({
       <div className="flex justify-between gap-2 text-xs text-muted-foreground tabular-nums">
         <span>{formatTimestamp(data.since)}</span>
         <span>
-          {formatTimestamp(data.until)} ({timeZoneLabel(new Date(data.until))})
+          {formatTimestamp(data.until)} ({DISPLAY_TIME_ZONE_LABEL})
         </span>
       </div>
       <Legend />

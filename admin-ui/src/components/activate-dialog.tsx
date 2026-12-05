@@ -112,6 +112,16 @@ export function ActivateDialog({
               <span className="sr-only">에서</span>
               <span data-testid="activate-target">{target?.target}</span>
             </span>
+            {/* When it applies (common rule 4). A consumer is handed the active version only
+                when wmah-secret-run starts it (runbook §3); the app's own secrets say so in
+                the warning below. */}
+            {!target?.ownSecret && (
+              <span className="mt-2 block" data-testid="activate-applies">
+                이 경로를 읽는 소비자는 다음에 기동할 때부터{" "}
+                <span className="font-mono">{target?.target}</span> 버전을
+                받습니다. 이미 실행 중인 프로세스는 바뀌지 않습니다.
+              </span>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {target?.ownSecret && (

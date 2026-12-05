@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { EMPTY_AUDIT_FILTERS, localInputToIso } from "@/lib/api"
+import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import {
   appliedConditions,
   bucketBounds,
@@ -22,7 +22,7 @@ import {
   CUSTOM_BUCKET_STEPS_SECONDS,
   CUSTOM_BUCKETS_MAX,
 } from "@/lib/constants"
-import { formatTimestamp, timeZoneLabel } from "@/lib/format"
+import { formatTimestamp } from "@/lib/format"
 
 const NOW = Date.parse("2026-12-05T10:05:30.250Z")
 
@@ -74,10 +74,10 @@ describe("resolvePreset", () => {
 })
 
 describe("customWindow", () => {
-  it("gives both inputs their offset", () => {
+  it("reads both inputs as KST and gives them their offset", () => {
     expect(customWindow("2026-12-01T09:00", "2026-12-02T18:30", NOW)).toEqual({
-      since: localInputToIso("2026-12-01T09:00"),
-      until: localInputToIso("2026-12-02T18:30"),
+      since: "2026-12-01T00:00:00.000Z",
+      until: "2026-12-02T09:30:00.000Z",
     })
   })
 
@@ -111,10 +111,10 @@ describe("resolveWindow", () => {
 })
 
 describe("describeWindow", () => {
-  it("states both bounds and the zone", () => {
+  it("states both bounds in KST", () => {
     const window = resolveWindow({ kind: "preset", id: "24h" }, NOW)
     expect(describeWindow(window)).toBe(
-      `${formatTimestamp(window.since)} ~ ${formatTimestamp(window.until)} (${timeZoneLabel(new Date(window.until))})`
+      "2026. 12. 04. 19:00:00 ~ 2026. 12. 05. 20:00:00 (KST)"
     )
   })
 

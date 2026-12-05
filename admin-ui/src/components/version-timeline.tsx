@@ -16,9 +16,10 @@ import { EMPTY_AUDIT_FILTERS, type ApiClient } from "@/lib/api"
 import type { VersionView } from "@/lib/api-types"
 import {
   AUDIT_PAGE_MAX_LIMIT,
+  DISPLAY_TIME_ZONE_LABEL,
   VERSION_HISTORY_MAX_PAGES,
 } from "@/lib/constants"
-import { formatTimestamp, timeHeadLabel } from "@/lib/format"
+import { formatTimestamp } from "@/lib/format"
 import {
   activationHistory,
   type History,
@@ -148,11 +149,10 @@ function Lanes({
 }
 
 function HistoryList({ entries }: { entries: HistoryEntry[] }) {
-  const zone = timeHeadLabel(entries.map((entry) => entry.at))
   return (
     <ol
       data-testid="version-history-list"
-      aria-label={`활성 전환 이력 (${zone})`}
+      aria-label={`활성 전환 이력 (${DISPLAY_TIME_ZONE_LABEL})`}
       className="flex flex-col gap-1 text-sm"
     >
       {entries.map((entry) => (

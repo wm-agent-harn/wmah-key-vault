@@ -1,4 +1,8 @@
-import { OWN_SERVICE_SEGMENT, ROTATION_AGE_WARN_DAYS } from "@/lib/constants"
+import {
+  DISPLAY_TIME_ZONE,
+  OWN_SERVICE_SEGMENT,
+  ROTATION_AGE_WARN_DAYS,
+} from "@/lib/constants"
 
 /** `<env>/wmah-vault-admin/<NAME>` — the app's own secrets, applied at its next restart. */
 export function isOwnSecretPath(path: string | null): boolean {
@@ -17,8 +21,10 @@ const TIMESTAMP_FORMAT = new Intl.DateTimeFormat("ko-KR", {
   minute: "2-digit",
   second: "2-digit",
   hour12: false,
+  timeZone: DISPLAY_TIME_ZONE,
 })
 
+/** `2026. 12. 03. 09:14:27` — an instant in KST, like every time on screen. */
 export function formatTimestamp(iso: string | null): string {
   if (iso === null) return "—"
   const instant = new Date(iso)
@@ -32,9 +38,10 @@ const CLOCK_FORMAT = new Intl.DateTimeFormat("ko-KR", {
   minute: "2-digit",
   second: "2-digit",
   hourCycle: "h23",
+  timeZone: DISPLAY_TIME_ZONE,
 })
 
-/** `09:14:27` — the time of day an epoch-milliseconds instant falls on, browser-local. */
+/** `09:14:27` — the time of day an epoch-milliseconds instant falls on, in KST. */
 export function formatClock(epochMs: number): string {
   return CLOCK_FORMAT.format(new Date(epochMs))
 }
@@ -47,69 +54,100 @@ const STAMP_FORMAT = new Intl.DateTimeFormat("ko-KR", {
   minute: "2-digit",
   second: "2-digit",
   hourCycle: "h23",
+  timeZone: DISPLAY_TIME_ZONE,
 })
 
-function sameLocalDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
+/** A wall clock in DISPLAY_TIME_ZONE; `month` counts from 1. */
+export type WallClock = {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+}
+
+const WALL_CLOCK_FORMAT = new Intl.DateTimeFormat("en-US", {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+  second: "numeric",
+  hourCycle: "h23",
+  timeZone: DISPLAY_TIME_ZONE,
+})
+
+/** The wall clock an instant shows in DISPLAY_TIME_ZONE. */
+export function wallClockOf(epochMs: number): WallClock {
+  const parts = new Map(
+    WALL_CLOCK_FORMAT.formatToParts(new Date(epochMs)).map((part) => [
+      part.type,
+      Number(part.value),
+    ])
   )
+  const field = (type: Intl.DateTimeFormatPartTypes) => parts.get(type) ?? NaN
+  return {
+    year: field("year"),
+    month: field("month"),
+    day: field("day"),
+    hour: field("hour"),
+    minute: field("minute"),
+    second: field("second"),
+  }
+}
+
+function asUtcMs(clock: WallClock): number {
+  return Date.UTC(
+    clock.year,
+    clock.month - 1,
+    clock.day,
+    clock.hour,
+    clock.minute,
+    clock.second
+  )
+}
+
+const MS_PER_SECOND = 1000
+
+/** How far DISPLAY_TIME_ZONE's wall clock is ahead of UTC at an instant. */
+function zoneOffsetMs(epochMs: number): number {
+  // The wall clock is read to the second, so the instant is cut to it as well.
+  const whole = Math.floor(epochMs / MS_PER_SECOND) * MS_PER_SECOND
+  return asUtcMs(wallClockOf(whole)) - whole
+}
+
+/**
+ * The instant a DISPLAY_TIME_ZONE wall clock names, or NaN when it names none (a day the
+ * month does not have, an hour past 23). The offset is read at a first guess and again at
+ * the corrected instant, so a zone whose offset changes is followed too.
+ */
+export function instantOfWallClock(clock: WallClock): number {
+  const local = asUtcMs(clock)
+  const instant = local - zoneOffsetMs(local - zoneOffsetMs(local))
+  const shown = wallClockOf(instant)
+  const same = (Object.keys(clock) as (keyof WallClock)[]).every(
+    (key) => shown[key] === clock[key]
+  )
+  return same ? instant : NaN
+}
+
+function sameDisplayDay(a: number, b: number): boolean {
+  const [x, y] = [wallClockOf(a), wallClockOf(b)]
+  return x.year === y.year && x.month === y.month && x.day === y.day
 }
 
 /**
  * When a screen was read: `09:14:27` on the day it is shown, `2026. 12. 03. 09:14:27`
  * once that day is over, judged at `now` (when the stamp mounts) — a screen opened the
  * next day from cached data must not pass yesterday's read off as today's. A stamp left
- * on screen across midnight is not re-judged until the screen reads again. Browser-local,
- * like every time on screen.
+ * on screen across midnight is not re-judged until the screen reads again. The day is
+ * KST's, like every time on screen.
  */
 export function formatReadStamp(readAt: number, now: number): string {
-  const read = new Date(readAt)
-  return sameLocalDay(read, new Date(now))
+  return sameDisplayDay(readAt, now)
     ? formatClock(readAt)
-    : STAMP_FORMAT.format(read)
-}
-
-const ZONE_FORMAT = new Intl.DateTimeFormat("ko-KR", { timeZoneName: "short" })
-
-/**
- * The time zone as the screen names it (`GMT+9`, `UTC`) at the instant `at`. Times are
- * shown in the browser's zone, so the label is read from it rather than assumed;
- * `timeZone` (IANA) names another zone instead.
- */
-export function timeZoneLabel(
-  at: Date = new Date(),
-  timeZone?: string
-): string {
-  const format =
-    timeZone === undefined
-      ? ZONE_FORMAT
-      : new Intl.DateTimeFormat("ko-KR", { timeZoneName: "short", timeZone })
-  return (
-    format.formatToParts(at).find((part) => part.type === "timeZoneName")
-      ?.value ?? ""
-  )
-}
-
-/**
- * The zone label for a column of times: the zone of the newest instant shown (a zone's
- * offset can change across the rows, e.g. at a DST switch), or of now when none is.
- */
-export function timeHeadLabel(
-  instants: readonly (string | null)[],
-  timeZone?: string
-): string {
-  let newest: number | null = null
-  for (const iso of instants) {
-    if (iso === null) continue
-    const at = new Date(iso).getTime()
-    if (!Number.isNaN(at) && (newest === null || at > newest)) newest = at
-  }
-  return timeZoneLabel(
-    newest === null ? new Date() : new Date(newest),
-    timeZone
-  )
+    : STAMP_FORMAT.format(new Date(readAt))
 }
 
 export type VersionState = "active" | "previous" | "pending" | "past"

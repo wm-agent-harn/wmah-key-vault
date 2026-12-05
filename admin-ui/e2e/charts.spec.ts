@@ -6,6 +6,8 @@ import {
   AUDIT_BUCKETS_PATH,
   AUDIT_PATH,
   AUDIT_PRESETS,
+  DISPLAY_TIME_ZONE,
+  DISPLAY_TIME_ZONE_LABEL,
   LEDGER_SERIES_PRESET,
   ROTATION_AGE_WARN_DAYS,
 } from "../src/lib/constants.ts"
@@ -80,21 +82,33 @@ function contrast(a: string, b: string): number {
   return (light + 0.05) / (dark + 0.05)
 }
 
-/** The instant as formatTimestamp shows it, formatted by the browser itself. */
-async function shownAs(page: Page, iso: string): Promise<string> {
-  return await page.evaluate(
-    (instant) =>
-      new Intl.DateTimeFormat("ko-KR", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      }).format(new Date(instant)),
-    iso
-  )
+/** The instant as formatTimestamp shows it: in KST, whatever the browser's zone. */
+function shownAs(iso: string): string {
+  return new Intl.DateTimeFormat("ko-KR", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+    timeZone: DISPLAY_TIME_ZONE,
+  }).format(new Date(iso))
+}
+
+/** An instant as a datetime-local value: its KST wall clock, to the minute. */
+function kstInput(epochMs: number): string {
+  return new Intl.DateTimeFormat("sv-SE", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: DISPLAY_TIME_ZONE,
+  })
+    .format(epochMs)
+    .replace(" ", "T")
 }
 
 test.describe("audit histogram", () => {
@@ -179,7 +193,7 @@ test.describe("audit histogram", () => {
       "select to_json(max(occurred_at)) #>> '{}' from vault_audit.audit_events"
     )
     await expect(latest).toContainText(
-      `가장 최근 복제된 이벤트 ${await shownAs(page, newest)}`
+      `가장 최근 복제된 이벤트 ${shownAs(newest)} ${DISPLAY_TIME_ZONE_LABEL}`
     )
     expect(
       Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
@@ -193,11 +207,7 @@ test.describe("audit histogram", () => {
     await signIn(page, lane.keyedUrl, "alice", "#/audit")
     await expect(page.getByTestId("histogram-total")).toBeVisible()
     await expect(page.getByTestId("retention-boundary")).toHaveCount(0)
-    const since = await page.evaluate((ms) => {
-      const at = new Date(Date.now() - ms)
-      const pad = (n: number) => String(n).padStart(2, "0")
-      return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`
-    }, 100 * MS_PER_DAY)
+    const since = kstInput(Date.now() - 100 * MS_PER_DAY)
     await page
       .getByRole("group", { name: "기간" })
       .getByRole("button", { name: "직접 지정" })

@@ -7,6 +7,8 @@ import {
   AUDIT_PAGE_SIZE,
   AUDIT_PATH,
   AUDIT_PRESETS,
+  DISPLAY_TIME_ZONE,
+  DISPLAY_TIME_ZONE_LABEL,
 } from "../src/lib/constants.ts"
 import { SEED_PAGER_ROWS, SEED_PATHS, SEED_REVEAL_REASON } from "./seed.ts"
 import {
@@ -157,23 +159,21 @@ test("opening 감사 applies the last 24 hours and states the window above the r
   const applied = page.getByTestId("audit-applied")
   await expect(applied).toHaveAttribute("data-since", since)
   await expect(applied).toHaveAttribute("data-until", until)
-  // The bounds as text, in the browser's zone (lib/format.ts formatTimestamp).
-  const shown = await page.evaluate(
-    (instants) =>
-      instants.map((iso) =>
-        new Intl.DateTimeFormat("ko-KR", {
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-          hour12: false,
-        }).format(new Date(iso))
-      ),
-    [since, until]
-  )
-  for (const text of shown) await expect(applied).toContainText(text)
+  // The bounds as text, in KST whatever the browser's zone (lib/format.ts formatTimestamp).
+  const kst = new Intl.DateTimeFormat("ko-KR", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+    timeZone: DISPLAY_TIME_ZONE,
+  })
+  for (const iso of [since, until]) {
+    await expect(applied).toContainText(kst.format(new Date(iso)))
+  }
+  await expect(applied).toContainText(`(${DISPLAY_TIME_ZONE_LABEL})`)
   await expect(applied).toContainText(preset.label)
   await expect(applied).toContainText("조건 없음")
   await expect(applied).toContainText("모두 만족")
@@ -343,24 +343,31 @@ test("a time window is sent with its offset and bounds the rows", async ({
 }) => {
   await signIn(page, lane.keyedUrl, "alice", "#/audit")
   await expect(page.getByTestId("audit-row-count")).not.toHaveText("0")
-  // datetime-local inputs take the browser's local time; the window is built from the
-  // page's own clock and zone, and the request is checked for the offset it must carry.
-  const range = await page.evaluate(() => {
-    const local = (offsetMinutes: number) => {
-      const at = new Date(Date.now() - offsetMinutes * 60_000)
-      const pad = (n: number) => String(n).padStart(2, "0")
-      return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`
-    }
-    return { since: local(95), until: local(55) }
-  })
+  // datetime-local inputs are read as KST wall clocks (common rule 8), whatever zone the
+  // browser is in: the request must carry the instants they name, with an offset.
+  const minuteAgo = (minutes: number) =>
+    Math.floor((Date.now() - minutes * 60_000) / 60_000) * 60_000
+  const kstInput = (epochMs: number) =>
+    new Intl.DateTimeFormat("sv-SE", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZone: DISPLAY_TIME_ZONE,
+    })
+      .format(epochMs)
+      .replace(" ", "T")
+  const [sinceAt, untilAt] = [minuteAgo(95), minuteAgo(55)]
   await choosePreset(page, "직접 지정")
-  await page.getByLabel("since").fill(range.since)
-  await page.getByLabel("until").fill(range.until)
+  await page.getByLabel("since").fill(kstInput(sinceAt))
+  await page.getByLabel("until").fill(kstInput(untilAt))
   const searched = page.waitForRequest(isSearch)
   await page.getByRole("button", { name: "기간 적용" }).click()
   const { since, until } = bounds(await searched)
-  expect(since).toMatch(/Z$/)
-  expect(until).toMatch(/Z$/)
+  expect(since).toBe(new Date(sinceAt).toISOString())
+  expect(until).toBe(new Date(untilAt).toISOString())
   const expected = pgRows(
     `select stream_entry_id from vault_audit.audit_events where occurred_at >= '${since}' ` +
       `and occurred_at < '${until}' order by occurred_at desc, stream_entry_id desc`

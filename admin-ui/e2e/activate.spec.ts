@@ -136,6 +136,10 @@ test.describe("secret detail and activation", () => {
     await expect(dialog.getByTestId("activate-target")).toHaveText(
       older.version
     )
+    // ... and when the switch applies: at each consumer's next start.
+    await expect(dialog.getByTestId("activate-applies")).toHaveText(
+      `이 경로를 읽는 소비자는 다음에 기동할 때부터 ${older.version} 버전을 받습니다. 이미 실행 중인 프로세스는 바뀌지 않습니다.`
+    )
     await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
     await settle(page)
@@ -169,5 +173,29 @@ test.describe("secret detail and activation", () => {
       expect(event.fields.operation).toBe("inspect")
       expectAdminEvent(event, "alice")
     }
+  })
+
+  test("an own secret's switch says it applies when the app restarts", async ({
+    page,
+    lane,
+  }) => {
+    const own = uniquePath("wmah-vault-admin", "E2E_OWN_ACTIVATE")
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, own, uniqueValue("own-first"), true)
+    const pending = await apiWrite(bob, own, uniqueValue("own-second"), false)
+    await bob.context.dispose()
+
+    await signIn(page, lane.keyedUrl, "alice", `#/secrets/${own}`)
+    await page
+      .getByRole("button", { name: `${pending.version} 활성화`, exact: true })
+      .click()
+    const dialog = page.getByRole("alertdialog", { name: "버전 활성화" })
+    await expect(dialog).toContainText(
+      "관리 앱 자신의 시크릿입니다. 앱을 재시작해야 적용됩니다."
+    )
+    // Its consumer is the app itself, so the consumer-start line is not shown.
+    await expect(dialog.getByTestId("activate-applies")).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
   })
 })
