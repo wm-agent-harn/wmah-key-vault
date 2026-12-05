@@ -1,6 +1,10 @@
 import type { Page } from "@playwright/test"
 
-import { AUDIT_PAGE_SIZE, DISPLAY_TIME_ZONE } from "../src/lib/constants.ts"
+import {
+  AUDIT_PAGE_SIZE,
+  DISPLAY_TIME_ZONE,
+  DISPLAY_TIME_ZONE_LABEL,
+} from "../src/lib/constants.ts"
 import { SEED_PAGER_ROWS, SEED_PATHS, SEED_REVEAL_REASON } from "./seed.ts"
 import { expect, pgRows, settle, signIn, test } from "./fixtures.ts"
 
@@ -120,6 +124,13 @@ test("a time window is sent with its offset and bounds the rows", async ({
       .format(epochMs)
       .replace(" ", "T")
   const [since, until] = [minuteAgo(95), minuteAgo(55)]
+  // ... and say so beside them.
+  for (const label of [
+    `since (이후, ${DISPLAY_TIME_ZONE_LABEL})`,
+    `until (이전, ${DISPLAY_TIME_ZONE_LABEL})`,
+  ]) {
+    await expect(page.getByLabel(label, { exact: true })).toBeVisible()
+  }
   await page.getByLabel("since").fill(kstInput(since))
   await page.getByLabel("until").fill(kstInput(until))
   const searched = page.waitForRequest(

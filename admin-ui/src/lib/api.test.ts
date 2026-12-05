@@ -205,6 +205,11 @@ describe("localInputToIso", () => {
     )
   })
 
+  it("keeps a year below 100 as written", () => {
+    // Not 1950. That far back the zone's offset is its local mean time, not +09:00.
+    expect(localInputToIso("0050-06-01T12:00")).toMatch(/^0050-06-01T03:/)
+  })
+
   it("refuses a value that names no time", () => {
     for (const value of [
       "not a time",
