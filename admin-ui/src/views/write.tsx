@@ -1,9 +1,10 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { CircleCheckIcon, SaveIcon, TriangleAlertIcon } from "lucide-react"
+import { SaveIcon, TriangleAlertIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader } from "@/components/page-header"
+import { Status } from "@/components/status"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -83,10 +84,15 @@ export function WriteView({ secret }: { secret: SecretRef | null }) {
       />
       {written && (
         <Alert data-testid="write-result">
-          <CircleCheckIcon />
-          <AlertTitle>
-            버전 <span className="font-mono">{written.version}</span> 저장됨{" "}
-            {written.is_active ? "· 활성화됨" : "· 활성화 안 함"}
+          {/* The new version's state in the versions table's own marks: active, or written
+              and waiting (대기). */}
+          <AlertTitle className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>
+              버전 <span className="font-mono">{written.version}</span> 저장됨
+            </span>
+            <Status kind={written.is_active ? "active" : "pending"}>
+              {written.is_active ? "활성화됨" : "활성화 안 함"}
+            </Status>
           </AlertTitle>
           <AlertDescription>
             <a

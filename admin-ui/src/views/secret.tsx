@@ -20,7 +20,7 @@ import {
 } from "@/components/deactivate-dialog"
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
-import { RevealDialog, type RevealTarget } from "@/components/reveal-dialog"
+import { RevealPanel } from "@/components/reveal-panel"
 import { ActiveBadge, OwnSecretBadge } from "@/components/secret-badges"
 import { Status } from "@/components/status"
 import { Button } from "@/components/ui/button"
@@ -44,7 +44,13 @@ import {
 import type { SecretView as SecretData } from "@/lib/api-types"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import { SECRET_RECENT_AUDIT_LIMIT } from "@/lib/constants"
-import { formatTimestamp, isRollback, timeHeadLabel } from "@/lib/format"
+import {
+  formatTimestamp,
+  isRollback,
+  timeHeadLabel,
+  versionState,
+  type VersionState,
+} from "@/lib/format"
 import { queryKeys } from "@/lib/query"
 import { routeHref, type SecretRef } from "@/lib/route"
 import { useApi } from "@/session"
@@ -53,99 +59,173 @@ function pathOf(secret: SecretRef): string {
   return `${secret.env}/${secret.service}/${secret.secretName}`
 }
 
+const STATE_LABELS: Record<VersionState, string> = {
+  active: "활성",
+  previous: "직전 활성",
+  pending: "대기",
+  past: "이전",
+}
+
+type TimeZones = { created: string; activated: string }
+
+// The versions table's columns: the header renders from this list and the reveal row spans
+// it, so the two cannot drift apart.
+const VERSION_COLUMNS: {
+  head: (zones: TimeZones) => string
+  className?: string
+}[] = [
+  { head: () => "버전" },
+  { head: () => "상태" },
+  { head: (zones) => `생성 (${zones.created})` },
+  { head: (zones) => `활성화 (${zones.activated})` },
+  { head: () => "동작", className: "text-right" },
+]
+
 function Versions({
   secret,
   data,
   onActivate,
-  onReveal,
 }: {
   secret: SecretRef
   data: SecretData
   onActivate: (target: ActivateTarget) => void
-  onReveal: (target: RevealTarget) => void
 }) {
+  // One row at a time shows its reveal panel; the panel lives only while its row is open.
+  const [expandedVersion, setExpandedVersion] = React.useState<string | null>(
+    null
+  )
+  const expandedToggle = React.useRef<HTMLButtonElement>(null)
+  const panelIdBase = React.useId()
   // Newest first; the API returns them oldest first.
   const versions = [...data.versions].reverse()
-  const createdZone = timeHeadLabel(versions.map((item) => item.created_at))
-  const activatedZone = timeHeadLabel(versions.map((item) => item.activated_at))
+  const zones: TimeZones = {
+    created: timeHeadLabel(versions.map((item) => item.created_at)),
+    activated: timeHeadLabel(versions.map((item) => item.activated_at)),
+  }
+
+  function collapse() {
+    expandedToggle.current?.focus()
+    setExpandedVersion(null)
+  }
+
   return (
     <Table scrollLabel="버전 표">
       <TableHeader>
         <TableRow>
-          <TableHead>버전</TableHead>
-          <TableHead>상태</TableHead>
-          <TableHead>key_id</TableHead>
-          <TableHead>생성 ({createdZone})</TableHead>
-          <TableHead>활성화 ({activatedZone})</TableHead>
-          <TableHead>활성화한 사람</TableHead>
-          <TableHead className="text-right">동작</TableHead>
+          {VERSION_COLUMNS.map((column, index) => (
+            <TableHead key={index} className={column.className}>
+              {column.head(zones)}
+            </TableHead>
+          ))}
         </TableRow>
       </TableHeader>
       <TableBody>
-        {versions.map((version) => {
+        {versions.map((version, index) => {
+          const state = versionState(
+            data.versions,
+            data.active_version,
+            version.version
+          )
           const rollback = isRollback(
             data.versions,
             data.active_version,
             version.version
           )
+          const expanded = expandedVersion === version.version
+          const panelId = `${panelIdBase}-${index}`
           return (
-            <TableRow
-              key={version.version}
-              data-version={version.version}
-              data-active={version.is_active}
-            >
-              <TableCell className="font-mono">{version.version}</TableCell>
-              <TableCell>
-                {version.is_active && <Status kind="active">활성</Status>}
-              </TableCell>
-              <TableCell className="font-mono">{version.key_id}</TableCell>
-              <TableCell>{formatTimestamp(version.created_at)}</TableCell>
-              <TableCell>{formatTimestamp(version.activated_at)}</TableCell>
-              <TableCell>{version.activated_by ?? "—"}</TableCell>
-              <TableCell>
-                <div className="flex justify-end gap-2">
-                  {!version.is_active && (
+            <React.Fragment key={version.version}>
+              <TableRow
+                data-version={version.version}
+                data-active={version.is_active}
+                data-version-state={state}
+              >
+                <TableCell>
+                  <div className="font-mono">{version.version}</div>
+                  <div className="font-mono text-xs text-muted-foreground">
+                    <span className="sr-only">key_id </span>
+                    {version.key_id}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <Status kind={state}>{STATE_LABELS[state]}</Status>
+                </TableCell>
+                <TableCell>{formatTimestamp(version.created_at)}</TableCell>
+                <TableCell>
+                  {formatTimestamp(version.activated_at)}
+                  {version.activated_by !== null && (
+                    <div className="text-xs text-muted-foreground">
+                      <span className="sr-only">활성화한 사람 </span>
+                      {version.activated_by}
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    {!version.is_active && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label={
+                          rollback
+                            ? `${version.version}로 롤백`
+                            : `${version.version} 활성화`
+                        }
+                        onClick={() =>
+                          onActivate({
+                            secret,
+                            path: data.path,
+                            current: data.active_version,
+                            target: version.version,
+                            rollback,
+                            ownSecret: data.own_secret,
+                          })
+                        }
+                      >
+                        {rollback ? (
+                          <Undo2Icon data-icon="inline-start" />
+                        ) : (
+                          <ZapIcon data-icon="inline-start" />
+                        )}
+                        <span>
+                          <span className="font-mono">{version.version}</span>
+                          {rollback ? "로 롤백" : " 활성화"}
+                        </span>
+                      </Button>
+                    )}
                     <Button
-                      variant="outline"
+                      ref={expanded ? expandedToggle : undefined}
+                      variant="secondary"
                       size="sm"
-                      aria-label={`${version.version} ${rollback ? "롤백" : "활성화"}`}
+                      aria-label={`${version.version} 평문 보기`}
+                      aria-expanded={expanded}
+                      aria-controls={panelId}
                       onClick={() =>
-                        onActivate({
-                          secret,
-                          path: data.path,
-                          current: data.active_version,
-                          target: version.version,
-                          rollback,
-                          ownSecret: data.own_secret,
-                        })
+                        setExpandedVersion(expanded ? null : version.version)
                       }
                     >
-                      {rollback ? (
-                        <Undo2Icon data-icon="inline-start" />
-                      ) : (
-                        <ZapIcon data-icon="inline-start" />
-                      )}
-                      {rollback ? "롤백" : "활성화"}
+                      <EyeIcon data-icon="inline-start" />
+                      평문 보기
                     </Button>
-                  )}
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    aria-label={`${version.version} 평문 보기`}
-                    onClick={() =>
-                      onReveal({
-                        secret,
-                        path: data.path,
-                        version: version.version,
-                      })
-                    }
-                  >
-                    <EyeIcon data-icon="inline-start" />
-                    평문 보기
-                  </Button>
-                </div>
-              </TableCell>
-            </TableRow>
+                  </div>
+                </TableCell>
+              </TableRow>
+              {expanded && (
+                <TableRow
+                  data-reveal-row={version.version}
+                  className="hover:bg-transparent"
+                >
+                  <TableCell colSpan={VERSION_COLUMNS.length}>
+                    <RevealPanel
+                      id={panelId}
+                      secret={secret}
+                      version={version.version}
+                      onCollapse={collapse}
+                    />
+                  </TableCell>
+                </TableRow>
+              )}
+            </React.Fragment>
           )
         })}
       </TableBody>
@@ -208,9 +288,6 @@ export function SecretView({ secret }: { secret: SecretRef }) {
   })
   const [activateTarget, setActivateTarget] =
     React.useState<ActivateTarget | null>(null)
-  const [revealTarget, setRevealTarget] = React.useState<RevealTarget | null>(
-    null
-  )
   const [deactivateTarget, setDeactivateTarget] =
     React.useState<DeactivateTarget | null>(null)
   // Only an active path can be switched off, and never the app's own secrets: the
@@ -273,7 +350,6 @@ export function SecretView({ secret }: { secret: SecretRef }) {
               secret={secret}
               data={detail.data}
               onActivate={setActivateTarget}
-              onReveal={setRevealTarget}
             />
           )}
         </CardContent>
@@ -282,10 +358,6 @@ export function SecretView({ secret }: { secret: SecretRef }) {
       <ActivateDialog
         target={activateTarget}
         onClose={() => setActivateTarget(null)}
-      />
-      <RevealDialog
-        target={revealTarget}
-        onClose={() => setRevealTarget(null)}
       />
       <DeactivateDialog
         target={deactivateTarget}

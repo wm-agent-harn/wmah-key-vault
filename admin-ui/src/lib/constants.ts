@@ -40,6 +40,10 @@ export const AUDIT_PAGE_SIZE = 50
 // The "recent audit" list on a secret's page.
 export const SECRET_RECENT_AUDIT_LIMIT = 20
 
+// The env whose paths can only be switched off after typing the path itself: the backend
+// gives env no meaning, so this is a UI choice.
+export const PROD_ENV = "prod"
+
 // The window behind the overview's "(24h)" figures, as the backend counts it.
 export const OVERVIEW_WINDOW_HOURS = 24
 

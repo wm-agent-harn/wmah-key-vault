@@ -92,6 +92,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       keylessUrl: keyless.url,
       redisRootUrl: redis.urls.root,
       pgContainer: postgres.container,
+      keyedHome,
     }
     process.env[LANE_STATE_ENV] = JSON.stringify(state)
   } catch (error) {

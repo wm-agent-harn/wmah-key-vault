@@ -299,6 +299,42 @@ export function operatorsLine(): string {
     .join(";")
 }
 
+/**
+ * `wmah-secret write --activate` with a chosen version name, as bob, under the keyed
+ * backend's dev master key — the app itself names every version `rv_<UTC time>`, so this
+ * is how two paths get a version of the same name.
+ */
+export function cliWrite(
+  lane: { redisRootUrl: string; keyedHome: string },
+  path: string,
+  version: string,
+  value: string
+): void {
+  uvRun(
+    [
+      "wmah-secret",
+      "--dev-key",
+      "--redis-key-prefix",
+      KEY_PREFIX,
+      "--actor",
+      "bob",
+      "write",
+      path,
+      "--version",
+      version,
+      "--value-stdin",
+      "--activate",
+    ],
+    {
+      ...process.env,
+      HOME: lane.keyedHome,
+      UV_CACHE_DIR: uvCacheDir(),
+      WM_RUNTIME_VAULT_REDIS_URL: lane.redisRootUrl,
+    },
+    value
+  )
+}
+
 /** A throwaway 32-byte master key at the dev-key path under `home`; returns its file. */
 export function installDevMasterKey(home: string): string {
   const keyDir = join(home, ".wmah-key-vault")

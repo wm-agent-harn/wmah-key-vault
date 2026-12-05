@@ -158,6 +158,41 @@ test.describe("layout", () => {
     }
   })
 
+  test("the versions table fits a desktop window without scrolling sideways", async ({
+    page,
+    lane,
+  }) => {
+    // The widest rows it has: versions named rv_<UTC time>, 직전 활성, and a rollback
+    // button that names its version.
+    const versions = uniquePath("wmah-layout", "VERSIONS")
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, versions, uniqueValue("first"), true)
+    await apiWrite(bob, versions, uniqueValue("second"), true)
+    await apiWrite(bob, versions, uniqueValue("third"), false)
+    await bob.context.dispose()
+
+    const [desktop, , phone] = WIDTHS
+    await page.setViewportSize({ width: desktop, height: HEIGHT })
+    await signIn(page, lane.keyedUrl, "alice", `#/secrets/${versions}`)
+    const previous = page.locator('tr[data-version-state="previous"]')
+    await expect(
+      previous.getByRole("button", { name: "로 롤백" })
+    ).toBeVisible()
+    const table = page.getByRole("region", { name: "버전 표" })
+    const overflow = () =>
+      table.evaluate((element) => element.scrollWidth - element.clientWidth)
+    expect(await overflow(), `at ${desktop}px`).toBeLessThanOrEqual(0)
+    // An open reveal row does not widen it.
+    await previous.getByRole("button", { name: "평문 보기" }).click()
+    await expect(page.locator("tr[data-reveal-row]")).toBeVisible()
+    expect(await overflow(), "with a reveal row open").toBeLessThanOrEqual(0)
+
+    // Precondition that makes the check able to fail: in a phone-wide window the same
+    // table does scroll, inside its own region.
+    await page.setViewportSize({ width: phone, height: HEIGHT })
+    await expect.poll(overflow).toBeGreaterThan(0)
+  })
+
   test("the main menu sits in the banner landmark", async ({ page, lane }) => {
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     await expect(
