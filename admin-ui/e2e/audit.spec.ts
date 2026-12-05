@@ -361,6 +361,13 @@ test("a time window is sent with its offset and bounds the rows", async ({
       .replace(" ", "T")
   const [sinceAt, untilAt] = [minuteAgo(95), minuteAgo(55)]
   await choosePreset(page, "직접 지정")
+  // ... and say so beside them.
+  for (const label of [
+    `since (이후, ${DISPLAY_TIME_ZONE_LABEL})`,
+    `until (이전, ${DISPLAY_TIME_ZONE_LABEL})`,
+  ]) {
+    await expect(page.getByLabel(label, { exact: true })).toBeVisible()
+  }
   await page.getByLabel("since").fill(kstInput(sinceAt))
   await page.getByLabel("until").fill(kstInput(untilAt))
   const searched = page.waitForRequest(isSearch)

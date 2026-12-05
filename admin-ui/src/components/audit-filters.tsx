@@ -19,7 +19,11 @@ import {
   type AuditWindow,
   type ConditionField,
 } from "@/lib/audit-range"
-import { AUDIT_DEFAULT_PRESET, AUDIT_PRESETS } from "@/lib/constants"
+import {
+  AUDIT_DEFAULT_PRESET,
+  AUDIT_PRESETS,
+  DISPLAY_TIME_ZONE_LABEL,
+} from "@/lib/constants"
 
 const ANY = "__any__"
 
@@ -206,7 +210,9 @@ export function AuditFilterBar({
           className="flex flex-wrap items-end gap-3"
         >
           <Field className="w-auto">
-            <FieldLabel htmlFor="audit-since">since (이후)</FieldLabel>
+            <FieldLabel htmlFor="audit-since">
+              since (이후, {DISPLAY_TIME_ZONE_LABEL})
+            </FieldLabel>
             <Input
               id="audit-since"
               type="datetime-local"
@@ -215,7 +221,9 @@ export function AuditFilterBar({
             />
           </Field>
           <Field className="w-auto">
-            <FieldLabel htmlFor="audit-until">until (이전)</FieldLabel>
+            <FieldLabel htmlFor="audit-until">
+              until (이전, {DISPLAY_TIME_ZONE_LABEL})
+            </FieldLabel>
             <Input
               id="audit-until"
               type="datetime-local"
