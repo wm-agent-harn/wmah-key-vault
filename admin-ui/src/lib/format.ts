@@ -94,14 +94,11 @@ export function wallClockOf(epochMs: number): WallClock {
 }
 
 function asUtcMs(clock: WallClock): number {
-  return Date.UTC(
-    clock.year,
-    clock.month - 1,
-    clock.day,
-    clock.hour,
-    clock.minute,
-    clock.second
-  )
+  // Set field by field: Date.UTC would read the years 0–99 as 1900–1999.
+  const at = new Date(0)
+  at.setUTCFullYear(clock.year, clock.month - 1, clock.day)
+  at.setUTCHours(clock.hour, clock.minute, clock.second, 0)
+  return at.getTime()
 }
 
 const MS_PER_SECOND = 1000
