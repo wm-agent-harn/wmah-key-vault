@@ -304,7 +304,7 @@ export type AuditFilters = {
   action: string
   operation: string
   result: string
-  // `<input type="datetime-local">` values: local wall-clock time, no offset.
+  // `<input type="datetime-local">` values: a KST wall-clock time, no offset.
   since: string
   until: string
 }
