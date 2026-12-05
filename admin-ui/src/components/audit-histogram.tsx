@@ -222,7 +222,7 @@ function BucketTable({ bars }: { bars: Bar[] }) {
       <TableHeader>
         <TableRow>
           <TableHead>시작 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
-          <TableHead>끝</TableHead>
+          <TableHead>끝 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
           <TableHead className="text-right">합계</TableHead>
           <TableHead className="text-right">성공</TableHead>
           <TableHead className="text-right">실패</TableHead>

@@ -304,6 +304,14 @@ test.describe("audit histogram", () => {
 
       await page.getByRole("button", { name: "표로 보기" }).click()
       await expect(page.locator("tr[data-bucket-row]").first()).toBeVisible()
+      for (const name of ["시작", "끝"]) {
+        await expect(
+          page.getByRole("columnheader", {
+            name: `${name} (${DISPLAY_TIME_ZONE_LABEL})`,
+            exact: true,
+          })
+        ).toBeVisible()
+      }
       await expectAccessible(page, `histogram with its table (${colorScheme})`)
     })
   }
@@ -454,6 +462,15 @@ test.describe("rotation age", () => {
     lane,
   }) => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
+    // Two activated paths and one never activated, whatever other specs left in the lane.
+    for (const name of ["AGED_FIRST", "AGED_SECOND"]) {
+      await apiWrite(
+        bob,
+        uniquePath("wmah-charts", name),
+        uniqueValue("age-on"),
+        true
+      )
+    }
     await apiWrite(
       bob,
       uniquePath("wmah-charts", "NEVER_ACTIVE"),
