@@ -316,7 +316,9 @@ test.describe("times in KST", () => {
   }) => {
     await signIn(page, lane.keyedUrl, "alice", `#/secrets/${path}`)
     expect(
-      await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
+      await page.evaluate(
+        () => Intl.DateTimeFormat().resolvedOptions().timeZone
+      )
     ).toBe("America/New_York")
 
     const stamp = page.getByTestId("last-read").first()
