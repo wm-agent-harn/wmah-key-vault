@@ -203,7 +203,7 @@ export function VersionTimeline({
         </CardTitle>
         <CardDescription>
           PostgreSQL 감사 투영의 활성 전환·끄기 행 · 줄마다 버전, 빗금은 꺼짐,
-          화살표 표시는 롤백
+          화살표 표시는 롤백 · 시각은 {DISPLAY_TIME_ZONE_LABEL}
         </CardDescription>
         <CardAction>
           <RefreshButton

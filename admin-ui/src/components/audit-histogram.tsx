@@ -75,7 +75,8 @@ function barsOf(data: AuditBuckets): Bar[] {
 function barName(bar: Bar): string {
   return (
     `${formatTimestamp(bar.bounds.since)}–${formatTimestamp(bar.bounds.until)} ` +
-    `성공 ${bar.succeeded}건, 실패 ${bar.failed}건, 이 구간으로 좁히기`
+    `(${DISPLAY_TIME_ZONE_LABEL}) 성공 ${bar.succeeded}건, 실패 ${bar.failed}건, ` +
+    "이 구간으로 좁히기"
   )
 }
 
@@ -280,8 +281,9 @@ function Chart({
       <Legend />
       {boundaryMs !== null && (
         <p data-testid="retention-boundary" className="text-sm">
-          점선 {formatTimestamp(new Date(boundaryMs).toISOString())} — 이 앞은
-          평문 보기·lifecycle 행만 남음 (access {ACCESS_RETENTION_DAYS}일 보존)
+          점선 {formatTimestamp(new Date(boundaryMs).toISOString())}{" "}
+          {DISPLAY_TIME_ZONE_LABEL} — 이 앞은 평문 보기·lifecycle 행만 남음
+          (access {ACCESS_RETENTION_DAYS}일 보존)
         </p>
       )}
       <LatestReplicated at={data.latest_event_at} />

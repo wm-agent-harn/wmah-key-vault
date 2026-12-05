@@ -162,7 +162,9 @@ test.describe("audit histogram", () => {
     expect(index).toBeGreaterThanOrEqual(0)
     const bar = edges[index]
     await expect(bars.nth(index)).toHaveAccessibleName(
-      /성공 \d+건, 실패 \d+건, 이 구간으로 좁히기$/
+      new RegExp(
+        `\\(${DISPLAY_TIME_ZONE_LABEL}\\) 성공 \\d+건, 실패 \\d+건, 이 구간으로 좁히기$`
+      )
     )
     const searched = page.waitForRequest(isSearch)
     const counted = page.waitForRequest(isBuckets)
@@ -229,7 +231,7 @@ test.describe("audit histogram", () => {
     await page.getByRole("button", { name: "기간 적용" }).click()
     await counted
     await expect(page.getByTestId("retention-boundary")).toContainText(
-      `이 앞은 평문 보기·lifecycle 행만 남음 (access ${ACCESS_RETENTION_DAYS}일 보존)`
+      `${DISPLAY_TIME_ZONE_LABEL} — 이 앞은 평문 보기·lifecycle 행만 남음 (access ${ACCESS_RETENTION_DAYS}일 보존)`
     )
   })
 
@@ -428,6 +430,11 @@ test.describe("version timeline", () => {
       ).toEqual(["activate", "activate", "rollback", "off", "activate"])
       await expect(items.filter({ hasText: "롤백" })).toHaveCount(1)
       await expect(items.filter({ hasText: "꺼짐" })).toHaveCount(1)
+      await expect(
+        page
+          .locator('[data-slot="card"]')
+          .filter({ has: page.getByTestId("version-history-list") })
+      ).toContainText(`시각은 ${DISPLAY_TIME_ZONE_LABEL}`)
       await expect(items.nth(2)).toContainText(
         `${older.version}로 롤백 (${newer.version} → ${older.version})`
       )
