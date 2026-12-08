@@ -97,7 +97,7 @@ function asUtcMs(clock: WallClock): number {
 const MS_PER_SECOND = 1000
 
 /** How far DISPLAY_TIME_ZONE's wall clock is ahead of UTC at an instant. */
-function zoneOffsetMs(epochMs: number): number {
+export function displayZoneOffsetMs(epochMs: number): number {
   // The wall clock is read to the second, so the instant is cut to it as well.
   const whole = Math.floor(epochMs / MS_PER_SECOND) * MS_PER_SECOND
   return asUtcMs(wallClockOf(whole)) - whole
@@ -110,7 +110,8 @@ function zoneOffsetMs(epochMs: number): number {
  */
 export function instantOfWallClock(clock: WallClock): number {
   const local = asUtcMs(clock)
-  const instant = local - zoneOffsetMs(local - zoneOffsetMs(local))
+  const instant =
+    local - displayZoneOffsetMs(local - displayZoneOffsetMs(local))
   const shown = wallClockOf(instant)
   const same = (Object.keys(clock) as (keyof WallClock)[]).every(
     (key) => shown[key] === clock[key]

@@ -22,12 +22,16 @@ import {
   CUSTOM_BUCKET_STEPS_SECONDS,
   CUSTOM_BUCKETS_MAX,
 } from "@/lib/constants"
-import { formatTimestamp } from "@/lib/format"
+import { displayZoneOffsetMs, formatTimestamp } from "@/lib/format"
 
 const NOW = Date.parse("2026-12-05T10:05:30.250Z")
 
+// Where an instant falls on a step of KST's wall clock: 0 on a boundary.
+const kstPhase = (epochMs: number, step: number) =>
+  (epochMs + displayZoneOffsetMs(epochMs)) % step
+
 describe("resolvePreset", () => {
-  it("floors since and ceils until to the step", () => {
+  it("floors since and ceils until to the step, on KST's clock", () => {
     expect(resolvePreset("1h", NOW)).toEqual({
       since: "2026-12-05T09:05:00.000Z",
       until: "2026-12-05T10:10:00.000Z",
@@ -36,27 +40,28 @@ describe("resolvePreset", () => {
       since: "2026-12-04T10:00:00.000Z",
       until: "2026-12-05T11:00:00.000Z",
     })
+    // 6-hour steps start at 00, 06, 12 and 18 o'clock KST: 18:00 and 00:00 KST here.
     expect(resolvePreset("7d", NOW)).toEqual({
-      since: "2026-11-28T06:00:00.000Z",
-      until: "2026-12-05T12:00:00.000Z",
+      since: "2026-11-28T09:00:00.000Z",
+      until: "2026-12-05T15:00:00.000Z",
     })
   })
 
   it.each(AUDIT_PRESETS.map((preset) => [preset.id, preset] as const))(
-    "%s covers the whole rolling span on step boundaries",
+    "%s covers the whole rolling span on KST step boundaries",
     (id, { seconds, stepSeconds }) => {
       const span = seconds * 1000
       const step = stepSeconds * 1000
       // Off a boundary, on one, and one millisecond either side of one.
-      const boundary = Math.ceil(NOW / step) * step
+      const boundary = NOW - kstPhase(NOW, step) + step
       for (const now of [NOW, boundary, boundary - 1, boundary + 1]) {
         const { since, until } = resolvePreset(id, now)
         expect(since).toMatch(/Z$/)
         expect(until).toMatch(/Z$/)
         const sinceMs = Date.parse(since)
         const untilMs = Date.parse(until)
-        expect(sinceMs % step).toBe(0)
-        expect(untilMs % step).toBe(0)
+        expect(kstPhase(sinceMs, step)).toBe(0)
+        expect(kstPhase(untilMs, step)).toBe(0)
         expect(sinceMs).toBeLessThanOrEqual(now - span)
         expect(untilMs).toBeGreaterThanOrEqual(now)
         expect([span, span + step]).toContain(untilMs - sinceMs)

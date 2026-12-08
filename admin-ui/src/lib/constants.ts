@@ -67,7 +67,8 @@ export const OVERVIEW_WINDOW_HOURS = 24
 export const ACCESS_RETENTION_DAYS = 90
 
 // The audit screen's windows. Each resolves to [floor(now − seconds, step), ceil(now, step))
-// on UTC multiples of the step, so the whole rolling span is covered (lib/audit-range.ts).
+// on multiples of the step on the KST wall clock — KST 경계 (7일은 0·6·12·18시) — so the
+// whole rolling span is covered (lib/audit-range.ts).
 export const AUDIT_PRESETS = [
   { id: "1h", label: "1시간", seconds: 3600, stepSeconds: 300 },
   { id: "24h", label: "24시간", seconds: 86400, stepSeconds: 3600 },

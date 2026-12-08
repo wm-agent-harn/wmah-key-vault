@@ -13,7 +13,7 @@ import {
   DISPLAY_TIME_ZONE_TAG,
   type AuditPresetId,
 } from "@/lib/constants"
-import { formatTimestamp } from "@/lib/format"
+import { displayZoneOffsetMs, formatTimestamp } from "@/lib/format"
 
 export type AuditRange =
   | { kind: "preset"; id: AuditPresetId }
@@ -29,14 +29,19 @@ export type AuditWindow = Bounds & { range: AuditRange }
 const MS_PER_SECOND = 1000
 const SECONDS_PER_DAY = 86400
 
+// Steps are counted on DISPLAY_TIME_ZONE's wall clock, not on UTC's: a 6-hour step starts
+// at 00, 06, 12 and 18 o'clock KST. KST is a whole hour ahead of UTC, so a step of a
+// minute or an hour falls where it does on UTC's clock.
 function floorTo(epochMs: number, stepSeconds: number): number {
   const step = stepSeconds * MS_PER_SECOND
-  return Math.floor(epochMs / step) * step
+  const offset = displayZoneOffsetMs(epochMs)
+  return Math.floor((epochMs + offset) / step) * step - offset
 }
 
 function ceilTo(epochMs: number, stepSeconds: number): number {
   const step = stepSeconds * MS_PER_SECOND
-  return Math.ceil(epochMs / step) * step
+  const offset = displayZoneOffsetMs(epochMs)
+  return Math.ceil((epochMs + offset) / step) * step - offset
 }
 
 export function presetOf(id: AuditPresetId) {
@@ -46,7 +51,7 @@ export function presetOf(id: AuditPresetId) {
 }
 
 /**
- * `[floor(now − span, step), ceil(now, step))` on UTC multiples of the step: the whole
+ * `[floor(now − span, step), ceil(now, step))` on KST multiples of the step: the whole
  * rolling span is inside, so the window is the span or one step longer, and may end up to
  * one step after now.
  */

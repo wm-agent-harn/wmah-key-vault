@@ -336,6 +336,12 @@ test("the overview's sparklines read PostgreSQL only, alongside the overview's o
   expect([preset.seconds, preset.seconds + preset.stepSeconds]).toContain(
     (Date.parse(window.until) - Date.parse(window.since)) / 1000
   )
+  // Its steps start on KST's clock — 00, 06, 12 and 18 o'clock for 6 hours — not UTC's.
+  for (const bound of [window.since, window.until]) {
+    const hour = /(\d{2}):00:00$/.exec(shownAs(bound))?.[1]
+    expect(hour, `${bound} → ${shownAs(bound)}`).toBeDefined()
+    expect(Number(hour) % (preset.stepSeconds / SECONDS_PER_HOUR)).toBe(0)
+  }
   const [keyless] = pgRows(
     "select count(*) from vault_audit.audit_events where can_decrypt is false " +
       `and provenance is distinct from '${ADMIN_PROVENANCE}' ` +
