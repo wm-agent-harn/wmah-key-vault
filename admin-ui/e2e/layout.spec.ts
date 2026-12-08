@@ -29,6 +29,20 @@ const ROW_PX = { default: 40, compact: 32 } as const
 // as IBM Carbon's toggle is (user decision, 2026-12-08). Base UI draws it as
 // <span role="switch">, so the rule's selector names that role to measure it at all.
 const RADIUS_EXCEPTIONS = ["[data-slot=switch]"] as const
+// Rule 9's one row exception (user decision, 2026-12-08): one text-xs line under one text-sm
+// line; a third line or more padding exceeds it. Measured at 1280 on 2026-12-08: each
+// two-line cell's own height (padding + content) 48 px, the active version row 49 px and
+// the active inventory row 48.5 px. The cells are bounded, not every row: an inactive
+// version row is 76.5 px at 1280 because its action cell wraps 「<버전>로 롤백」 and 평문
+// 보기 onto two lines (since #105, e4c1c3f) — a follow-up, outside this bound.
+const STACKED_ROW_MAX_PX = 49
+// The columns whose cells stack a second, text-xs line: key_id under the version, who
+// activated under when (the versions table and the inventory).
+const STACKED_COLUMNS = [
+  "버전",
+  `활성화 (${DISPLAY_TIME_ZONE_LABEL})`,
+  `활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
+]
 
 const path = uniquePath("wmah-layout")
 
@@ -325,7 +339,11 @@ test.describe("layout", () => {
     lane,
   }) => {
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    // Desktop: STACKED_ROW_MAX_PX was measured at this width.
+    expect(page.viewportSize()?.width).toBe(WIDTHS[0])
     const densities = new Set<string>()
+    const stacked: { screen: string; column: string; own: number }[] = []
+    const activeRows: { screen: string; height: number }[] = []
     const measured: { screen: string; name: string | null; density: string }[] =
       []
     const leftAligned: string[] = []
@@ -447,7 +465,75 @@ test.describe("layout", () => {
           expect(table.oneLine, `${screen.name} row`).toBeCloseTo(rowPx, 1)
         }
       }
+      // The versions (a reveal row is a tr[data-reveal-row]) and this test's active secret.
+      const rows = await page.evaluate(
+        ({ selector, columns }) =>
+          [...document.querySelectorAll(selector)].map((row) => {
+            const heads = [
+              ...(row.closest("table")?.querySelectorAll("thead th") ?? []),
+            ].map((head) => head.textContent?.trim() ?? "")
+            return {
+              // The inventory row carries no data-active: it is this test's active secret.
+              active: row.getAttribute("data-active") !== "false",
+              height: row.getBoundingClientRect().height,
+              // A cell's own height — its padding and its content — so a taller cell
+              // elsewhere in the row (the actions, when they wrap) cannot mask it.
+              cells: [...row.children]
+                .map((cell, index) => ({ cell, column: heads[index] }))
+                .filter(
+                  ({ cell, column }) =>
+                    columns.includes(column) &&
+                    cell.querySelector(":scope > div") !== null
+                )
+                .map(({ cell, column }) => {
+                  const style = getComputedStyle(cell)
+                  const content = document.createRange()
+                  content.selectNodeContents(cell)
+                  return {
+                    column,
+                    own:
+                      parseFloat(style.paddingTop) +
+                      parseFloat(style.paddingBottom) +
+                      content.getBoundingClientRect().height,
+                  }
+                }),
+            }
+          }),
+        {
+          selector: `tr[data-version], tr[data-path="${path}"]`,
+          columns: STACKED_COLUMNS,
+        }
+      )
+      for (const row of rows) {
+        if (row.active)
+          activeRows.push({ screen: screen.name, height: row.height })
+        for (const cell of row.cells)
+          stacked.push({ screen: screen.name, ...cell })
+      }
     }
+    // Rule 9's one row exception, measured on every two-line cell, and on the rows whose
+    // actions fit one line.
+    expect(
+      stacked.map((cell) => `${cell.screen} ${cell.column}`).sort()
+    ).toEqual(
+      [
+        `inventory 활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
+        "secret detail 버전",
+        "secret detail 버전",
+        `secret detail 활성화 (${DISPLAY_TIME_ZONE_LABEL})`,
+      ].sort()
+    )
+    for (const cell of stacked) {
+      const name = `${cell.screen} ${cell.column}`
+      expect(cell.own, name).toBeGreaterThan(ROW_PX.default)
+      expect(cell.own, name).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
+    }
+    expect(activeRows.map((row) => row.screen)).toEqual([
+      "inventory",
+      "secret detail",
+    ])
+    for (const row of activeRows)
+      expect(row.height, row.screen).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
     // Both densities were measured: the audit table is the compact one.
     expect([...densities].sort()).toEqual(["compact", "default"])
     // ... and so is the histogram's bucket table, opened above.
