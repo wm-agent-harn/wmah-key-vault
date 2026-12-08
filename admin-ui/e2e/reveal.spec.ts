@@ -242,8 +242,9 @@ test.describe("reveal", () => {
     lane,
     stream,
   }) => {
-    // The test above with a refusal for the answer (review G3: the failure path's own
-    // generation check was not pinned).
+    // The test above with a refusal for the answer (review G3). Like it, this pins that
+    // the panel unmounts on collapse, so the late answer lands nowhere; the panel's
+    // `generation` check is a second line that no current flow reaches.
     const region = await openReveal(page, lane)
     await region.getByLabel("사유").fill("E2E slow refusal")
     let release!: () => void
