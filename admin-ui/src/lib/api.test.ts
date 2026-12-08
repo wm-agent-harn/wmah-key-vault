@@ -64,6 +64,7 @@ describe("describeApiError", () => {
     [503, "master_key_unavailable", "master_key"],
     [503, "redis_unavailable", "unavailable"],
     [503, "audit_database_unavailable", "unavailable"],
+    [503, "audit_query_timeout", "unavailable"],
     [503, "audit_unavailable", "unavailable"],
   ]
 
@@ -90,6 +91,12 @@ describe("describeApiError", () => {
     expect(described(503, "master_key_unavailable").detail).toContain(
       "조회는 계속"
     )
+  })
+
+  it("tells the operator to narrow a timed-out audit query, not to retry it", () => {
+    const detail = described(503, "audit_query_timeout").detail
+    expect(detail).toContain("기간을 줄이")
+    expect(detail).not.toContain("잠시 후")
   })
 
   it("names the media type a 415 wants", () => {

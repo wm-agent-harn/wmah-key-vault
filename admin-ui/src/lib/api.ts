@@ -209,6 +209,13 @@ export function describeApiError(error: ApiError): ErrorDescription {
         "감사 DB 에 연결할 수 없습니다",
         "PostgreSQL 감사 투영에 닿지 못했습니다."
       )
+    case "audit_query_timeout":
+      // Not a retry: the same query runs past the same limit again.
+      return make(
+        "unavailable",
+        "감사 쿼리가 시간 제한을 넘었습니다",
+        "PostgreSQL 이 시간 제한을 넘은 감사 쿼리를 취소했습니다. 기간을 줄이거나 조건을 더해 다시 찾으세요."
+      )
     case "audit_unavailable":
       return make(
         "unavailable",
