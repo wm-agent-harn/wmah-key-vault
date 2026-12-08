@@ -85,6 +85,24 @@ describe("source rules", () => {
     expect(hits).toEqual([])
   })
 
+  it("formats times with format.ts's three formatters only, all 24-hour by hourCycle", () => {
+    const format = SOURCES["/src/lib/format.ts"]
+    const built = [
+      ...format.matchAll(/const (\w+) = new Intl\.DateTimeFormat\(/g),
+    ].map((match) => match[1])
+    expect(built).toEqual([
+      "TIMESTAMP_FORMAT",
+      "CLOCK_FORMAT",
+      "WALL_CLOCK_FORMAT",
+    ])
+    expect(count(format, "new Intl.DateTimeFormat(")).toBe(built.length)
+    // `hour12: false` can print KST midnight as 24; hourCycle "h23" cannot.
+    const hour12 = Object.entries(SOURCES)
+      .filter(([, text]) => text.includes("hour12"))
+      .map(([file]) => file)
+    expect(hour12).toEqual([])
+  })
+
   it("colours the key banner from the refusal, not a literal", () => {
     const shell = SOURCES["/src/components/app-shell.tsx"]
     const tag = shell.match(/<\w+\b[^<>]*data-testid="key-banner"[^<>]*>/)

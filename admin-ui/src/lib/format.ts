@@ -20,7 +20,7 @@ const TIMESTAMP_FORMAT = new Intl.DateTimeFormat("ko-KR", {
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
-  hour12: false,
+  hourCycle: "h23",
   timeZone: DISPLAY_TIME_ZONE,
 })
 
@@ -45,17 +45,6 @@ const CLOCK_FORMAT = new Intl.DateTimeFormat("ko-KR", {
 export function formatClock(epochMs: number): string {
   return CLOCK_FORMAT.format(new Date(epochMs))
 }
-
-const STAMP_FORMAT = new Intl.DateTimeFormat("ko-KR", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-  timeZone: DISPLAY_TIME_ZONE,
-})
 
 /** A wall clock in DISPLAY_TIME_ZONE; `month` counts from 1. */
 export type WallClock = {
@@ -144,7 +133,7 @@ function sameDisplayDay(a: number, b: number): boolean {
 export function formatReadStamp(readAt: number, now: number): string {
   return sameDisplayDay(readAt, now)
     ? formatClock(readAt)
-    : STAMP_FORMAT.format(new Date(readAt))
+    : TIMESTAMP_FORMAT.format(new Date(readAt))
 }
 
 export type VersionState = "active" | "previous" | "pending" | "past"
