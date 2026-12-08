@@ -31,6 +31,37 @@ export default defineConfig([
     rules: {
       'react-hooks/rules-of-hooks': 'off',
       'no-empty-pattern': 'off',
+      // The specs check src/lib/format.ts's output; their oracle (e2e/kst.ts) is not it.
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/src/lib/format', '**/src/lib/format.ts'],
+              message: 'Format times with e2e/kst.ts, not the code under test.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // The specs' KST oracle is e2e/kst.ts, built from Intl and not from src/lib/format.ts
+    // (the code under test). A spec that formats a time itself grows a second copy of it.
+    files: ['e2e/**/*.spec.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "MemberExpression[object.name='Intl']",
+          message: 'Format times with e2e/kst.ts, the specs\' one Intl helper.',
+        },
+        {
+          selector:
+            'CallExpression[callee.property.name=/^toLocale(Date|Time)?String$/]',
+          message: 'Format times with e2e/kst.ts, the specs\' one Intl helper.',
+        },
+      ],
     },
   },
 ])

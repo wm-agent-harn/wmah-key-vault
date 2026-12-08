@@ -7,9 +7,9 @@ import {
   AUDIT_PAGE_SIZE,
   AUDIT_PATH,
   AUDIT_PRESETS,
-  DISPLAY_TIME_ZONE,
   DISPLAY_TIME_ZONE_LABEL,
 } from "../src/lib/constants.ts"
+import { kstInputValue, kstTimestamp } from "./kst.ts"
 import { SEED_PAGER_ROWS, SEED_PATHS, SEED_REVEAL_REASON } from "./seed.ts"
 import {
   apiSignIn,
@@ -160,18 +160,8 @@ test("opening 감사 applies the last 24 hours and states the window above the r
   await expect(applied).toHaveAttribute("data-since", since)
   await expect(applied).toHaveAttribute("data-until", until)
   // The bounds as text, in KST whatever the browser's zone (lib/format.ts formatTimestamp).
-  const kst = new Intl.DateTimeFormat("ko-KR", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-    timeZone: DISPLAY_TIME_ZONE,
-  })
   for (const iso of [since, until]) {
-    await expect(applied).toContainText(kst.format(new Date(iso)))
+    await expect(applied).toContainText(kstTimestamp(iso))
   }
   await expect(applied).toContainText(`(${DISPLAY_TIME_ZONE_LABEL})`)
   await expect(applied).toContainText(preset.label)
@@ -347,18 +337,6 @@ test("a time window is sent with its offset and bounds the rows", async ({
   // browser is in: the request must carry the instants they name, with an offset.
   const minuteAgo = (minutes: number) =>
     Math.floor((Date.now() - minutes * 60_000) / 60_000) * 60_000
-  const kstInput = (epochMs: number) =>
-    new Intl.DateTimeFormat("sv-SE", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-      timeZone: DISPLAY_TIME_ZONE,
-    })
-      .format(epochMs)
-      .replace(" ", "T")
   const [sinceAt, untilAt] = [minuteAgo(95), minuteAgo(55)]
   await choosePreset(page, "직접 지정")
   // ... and say so beside them.
@@ -368,8 +346,8 @@ test("a time window is sent with its offset and bounds the rows", async ({
   ]) {
     await expect(page.getByLabel(label, { exact: true })).toBeVisible()
   }
-  await page.getByLabel("since").fill(kstInput(sinceAt))
-  await page.getByLabel("until").fill(kstInput(untilAt))
+  await page.getByLabel("since").fill(kstInputValue(sinceAt))
+  await page.getByLabel("until").fill(kstInputValue(untilAt))
   const searched = page.waitForRequest(isSearch)
   await page.getByRole("button", { name: "기간 적용" }).click()
   const { since, until } = bounds(await searched)

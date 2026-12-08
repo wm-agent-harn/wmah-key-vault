@@ -6,7 +6,6 @@ import {
   AUDIT_BUCKETS_PATH,
   AUDIT_PATH,
   AUDIT_PRESETS,
-  DISPLAY_TIME_ZONE,
   DISPLAY_TIME_ZONE_LABEL,
   DISPLAY_TIME_ZONE_TAG,
   LEDGER_SERIES_PRESET,
@@ -26,6 +25,7 @@ import {
   uniqueValue,
   type Written,
 } from "./fixtures.ts"
+import { kstClock, kstInputValue, kstTimestamp } from "./kst.ts"
 
 // The charts (#107) are read from PostgreSQL only: every figure on them is checked against
 // PostgreSQL's own count, and the vault stream is checked to move by exactly the screen's
@@ -93,35 +93,6 @@ async function tokenColor(page: Page, token: string): Promise<string> {
     probe.remove()
     return color
   }, token)
-}
-
-/** The instant as formatTimestamp shows it: in KST, whatever the browser's zone. */
-function shownAs(iso: string): string {
-  return new Intl.DateTimeFormat("ko-KR", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-    timeZone: DISPLAY_TIME_ZONE,
-  }).format(new Date(iso))
-}
-
-/** An instant as a datetime-local value: its KST wall clock, to the minute. */
-function kstInput(epochMs: number): string {
-  return new Intl.DateTimeFormat("sv-SE", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZone: DISPLAY_TIME_ZONE,
-  })
-    .format(epochMs)
-    .replace(" ", "T")
 }
 
 test.describe("audit histogram", () => {
@@ -208,7 +179,7 @@ test.describe("audit histogram", () => {
       "select to_json(max(occurred_at)) #>> '{}' from vault_audit.audit_events"
     )
     await expect(latest).toContainText(
-      `가장 최근 복제된 이벤트 ${shownAs(newest)} ${DISPLAY_TIME_ZONE_TAG}`
+      `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
     )
     expect(
       Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
@@ -222,7 +193,7 @@ test.describe("audit histogram", () => {
     await signIn(page, lane.keyedUrl, "alice", "#/audit")
     await expect(page.getByTestId("histogram-total")).toBeVisible()
     await expect(page.getByTestId("retention-boundary")).toHaveCount(0)
-    const since = kstInput(Date.now() - 100 * MS_PER_DAY)
+    const since = kstInputValue(Date.now() - 100 * MS_PER_DAY)
     await page
       .getByRole("group", { name: "기간" })
       .getByRole("button", { name: "직접 지정" })
@@ -338,8 +309,8 @@ test("the overview's sparklines read PostgreSQL only, alongside the overview's o
   )
   // Its steps start on KST's clock — 00, 06, 12 and 18 o'clock for 6 hours — not UTC's.
   for (const bound of [window.since, window.until]) {
-    const hour = /(\d{2}):00:00$/.exec(shownAs(bound))?.[1]
-    expect(hour, `${bound} → ${shownAs(bound)}`).toBeDefined()
+    const hour = /^(\d{2}):00:00$/.exec(kstClock(bound))?.[1]
+    expect(hour, `${bound} → ${kstClock(bound)}`).toBeDefined()
     expect(Number(hour) % (preset.stepSeconds / SECONDS_PER_HOUR)).toBe(0)
   }
   const [keyless] = pgRows(
