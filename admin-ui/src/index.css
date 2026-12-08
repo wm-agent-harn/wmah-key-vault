@@ -5,9 +5,10 @@
    unicode-range slices, so a browser fetches only the ranges a screen uses. The build
    ships the woff2 files only and never inlines a font into the CSS (vite.config.ts).
    The subsets and weights below stay as they are (#112 item 11, measured 2026-12-08):
-   - Sans KR's 94 slices per weight mix Hangul by frequency (none is Hanja-only), so no
-     "Korean and Latin only" cut removes a slice; Fontsource's per-subset korean-400.css is
-     one 517,652 B woff2 without unicode-range, which every first paint would download.
+   - Sans KR's 94 slices per weight are the korean subset's 92 numbered slices (Hangul
+     mixed by frequency with symbols, none Hanja-only) plus latin and latin-ext, so no cut
+     to Korean and Latin removes a slice; Fontsource's per-subset korean-400.css is one
+     517,652 B woff2 without unicode-range, which every first paint would download.
    - IBM Plex Mono's cyrillic, cyrillic-ext and vietnamese slices are 42,608 B of the dist
      and load only for those characters, which a revealed value may hold.
    - Every weight is drawn: Sans 400, 500 (font-medium) and 600 (font-semibold); Mono 500
