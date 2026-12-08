@@ -2,7 +2,8 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 /* IBM Plex Sans KR carries Hangul and Latin; Fontsource splits each weight into
-   unicode-range slices, so a browser fetches only the ranges a screen uses. */
+   unicode-range slices, so a browser fetches only the ranges a screen uses. The build
+   ships the woff2 files only and never inlines a font into the CSS (vite.config.ts). */
 @import "@fontsource/ibm-plex-sans-kr/400.css";
 @import "@fontsource/ibm-plex-sans-kr/500.css";
 @import "@fontsource/ibm-plex-sans-kr/600.css";
