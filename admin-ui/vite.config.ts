@@ -49,6 +49,22 @@ export default defineConfig({
     // (31 kB of the CSS) came with it whether a screen used their unicode-range or not.
     // Other assets keep Vite's default.
     assetsInlineLimit: (file) => (FONT_FILE.test(file) ? false : undefined),
+    // One 600 kB chunk crossed Vite's 500 kB warning (#112). React and the other
+    // dependencies get their own chunks — cached across app-only releases — instead of
+    // raising chunkSizeWarningLimit. Groups match in order: react first.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "react",
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+            },
+            { name: "vendor", test: /node_modules[\\/]/ },
+          ],
+        },
+      },
+    },
   },
   server: {
     proxy: devBackend
