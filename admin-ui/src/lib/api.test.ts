@@ -184,16 +184,29 @@ describe("auditSearchParams", () => {
     })
   })
 
-  it("sends times as instants with an explicit offset, read as KST", () => {
+  it("passes resolved instants through unchanged", () => {
     const params = auditSearchParams(
-      { ...EMPTY_AUDIT_FILTERS, since: "2026-10-05T09:30" },
+      {
+        ...EMPTY_AUDIT_FILTERS,
+        since: "2026-10-05T00:00:00.000Z",
+        until: "2026-10-05T09:30:00+09:00",
+      },
       { limit: 10, cursor: null }
     )
-    expect(params.get("since")).toBe("2026-10-05T00:30:00.000Z")
+    expect(params.get("since")).toBe("2026-10-05T00:00:00.000Z")
+    expect(params.get("until")).toBe("2026-10-05T09:30:00+09:00")
   })
 
-  it("refuses a time it cannot read rather than dropping the filter", () => {
-    expect(() => localInputToIso("not a time")).toThrow(RangeError)
+  it("refuses a time without an offset or one it cannot read, rather than dropping the filter", () => {
+    const page = { limit: 10, cursor: null }
+    for (const bad of ["2026-10-05T09:30", "not a time"]) {
+      expect(() =>
+        auditSearchParams({ ...EMPTY_AUDIT_FILTERS, since: bad }, page)
+      ).toThrow(RangeError)
+      expect(() =>
+        auditSearchParams({ ...EMPTY_AUDIT_FILTERS, until: bad }, page)
+      ).toThrow(RangeError)
+    }
   })
 })
 

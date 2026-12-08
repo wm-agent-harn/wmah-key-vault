@@ -315,6 +315,14 @@ def test_overview_counts_secrets_from_redis_and_ports_the_audit_kpis(
         "unobserved_24h": 1,
         "denied": 1,
         "decrypt_failures": 0,
+        # The same signals over every row kept: 9-0 (30 h old) is the second keyless read.
+        "keyless": 2,
+        "keyless_admin_ui": 1,
+        "read_access": 5,
+        "keyed": 5,
+        "unobserved": 1,
+        "denied_24h": 1,
+        "decrypt_failures_24h": 0,
     }
     assert body["read_access_by_provenance"] == [
         {"provenance": "admin_ui", "events": 2},
@@ -330,3 +338,48 @@ def test_overview_counts_secrets_from_redis_and_ports_the_audit_kpis(
     new = redis_backend.entries()[before:]
     assert [e["operation"] for e in new] == ["list", "inspect", "inspect", "inspect"]
     assert all(e["actor"] == OPERATOR and e["provenance"] == "admin_ui" for e in new)
+
+
+# Each figure the ledger adds, against the one it sits beside in the other column.
+WINDOW_COUNTERPARTS = {
+    "keyless": "keyless_24h",
+    "keyless_admin_ui": "keyless_admin_ui_24h",
+    "read_access": "read_access_24h",
+    "keyed": "keyed_24h",
+    "unobserved": "unobserved_24h",
+    "denied_24h": "denied",
+    "decrypt_failures_24h": "decrypt_failures",
+}
+
+
+def test_overview_splits_24h_from_all_time(audit_db: dict[str, Any]) -> None:
+    # With ROWS alone five of the seven new figures equal their counterparts, so a query
+    # that counted the wrong window would still match the exact dict above. These rows put
+    # every signal on both sides of the window.
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(hours=30)
+    rows = [
+        ("split-keyed-0", "read_access", old, DATA, "rv1", "batch_bootstrap", "read", None, None, "ok", False, True, None),
+        ("split-unobserved-0", "read_access", old, DATA, "rv1", "batch_bootstrap", "read", None, None, "ok", False, None, None),
+        ("split-admin-0", "read_access", old, None, None, "admin_ui", "list", None, "alice", "ok", False, False, None),
+        ("split-denied-0", "permission_denied", old, "prod/wm-lag/X", "", "gateway_bootstrap", "read", "", None, "denied", False, None, None),
+        ("split-decrypt-0", "decrypt_failure", old, DATA, "rv1", "batch_bootstrap", "read", None, None, "decrypt_failed", False, True, None),
+        ("split-decrypt-1", "decrypt_failure", now - timedelta(hours=1), DATA, "rv1", "batch_bootstrap", "read", None, None, "decrypt_failed", False, True, None),
+    ]
+    placeholders = ", ".join(["%s"] * len(COLUMNS))
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            for row in rows:
+                connection.execute(
+                    f"insert into vault_audit.audit_events ({', '.join(COLUMNS)}) values ({placeholders})",
+                    row,
+                )
+            counts = asyncio.run(AuditReader(audit_db["dsn"]).overview())["counts"]
+        finally:
+            connection.execute(
+                "delete from vault_audit.audit_events where stream_entry_id = any(%s)",
+                ([row[0] for row in rows],),
+            )
+    for figure, counterpart in WINDOW_COUNTERPARTS.items():
+        assert counts[figure] > 0, (figure, counts)
+        assert counts[figure] != counts[counterpart], (figure, counterpart, counts)

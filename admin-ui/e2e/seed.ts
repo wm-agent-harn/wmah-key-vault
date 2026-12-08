@@ -29,7 +29,7 @@ export const SEED_EXPECTED = {
 } as const
 
 const COLUMNS =
-  "stream_entry_id, event_type, occurred_at, secret_path, version, provenance, operation, prefix, actor, outcome, is_lifecycle, can_decrypt, reason"
+  "stream_entry_id, event_type, occurred_at, secret_path, version, provenance, operation, prefix, actor, outcome, is_lifecycle, can_decrypt, reason, prior_active_version, active_version"
 
 function quote(value: string | null): string {
   return value === null ? "null" : `'${value.replaceAll("'", "''")}'`
@@ -49,6 +49,9 @@ type Row = [
   lifecycle: boolean,
   canDecrypt: boolean | null,
   reason: string | null,
+  // An activation's transition (the audit row's expansion shows it); null when omitted.
+  priorActive?: string | null,
+  active?: string | null,
 ]
 
 const { demo, own, ghost, pager } = SEED_PATHS
@@ -174,6 +177,7 @@ const ROWS: Row[] = [
     true,
     null,
   ],
+  // The path's first activation: nothing was active before v1.
   [
     "s-demo-2",
     "secret_activate",
@@ -188,6 +192,8 @@ const ROWS: Row[] = [
     true,
     true,
     null,
+    null,
+    "v1",
   ],
   [
     "s-demo-1",
@@ -252,6 +258,8 @@ function rowSql(row: Row): string {
     lifecycle,
     canDecrypt,
     reason,
+    priorActive = null,
+    active = null,
   ] = row
   return `(${[
     quote(id),
@@ -267,6 +275,8 @@ function rowSql(row: Row): string {
     String(lifecycle),
     canDecrypt === null ? "null" : String(canDecrypt),
     quote(reason),
+    quote(priorActive),
+    quote(active),
   ].join(", ")})`
 }
 
@@ -279,7 +289,7 @@ export function seedSql(): string {
     `insert into vault_audit.audit_events (${COLUMNS})
        select 'p-' || lpad(i::text, 3, '0'), 'read_access',
               now() - interval '5 hours' - (i / 2) * interval '1 minute',
-              ${quote(pager)}, 'rv-p', 'batch_bootstrap', 'read', null, null, 'ok', false, true, null
+              ${quote(pager)}, 'rv-p', 'batch_bootstrap', 'read', null, null, 'ok', false, true, null, null, null
        from generate_series(1, ${SEED_PAGER_ROWS}) as i;`,
     "commit;",
   ].join("\n")

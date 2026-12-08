@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test"
 
+import { AUDIT_PATH } from "../src/lib/constants.ts"
 import {
   apiSignIn,
   apiWrite,
@@ -100,4 +101,49 @@ test.describe("no automatic re-reads", () => {
       await expect.poll(() => stream.length()).toBeGreaterThan(before)
     })
   }
+
+  test("audit: focus changes, reconnects and an hour of idling search nothing; each 새로고침 is one PostgreSQL read", async ({
+    page,
+    lane,
+    stream,
+    traffic,
+  }) => {
+    await page.clock.install()
+    await signIn(page, lane.keyedUrl, "alice", "#/audit")
+    await expect(page.getByTestId("audit-row-count")).toBeVisible()
+    await settle(page)
+    const before = await stream.length()
+    const since = Date.now()
+
+    // The window was resolved when the screen opened; an hour later it is still that one.
+    await blurAndRefocus(page)
+    await page.clock.fastForward(HOUR)
+    await blurAndRefocus(page)
+    await settle(page)
+    expect(
+      traffic
+        .apiRequests(since)
+        .map((request) => `${request.method} ${request.url}`)
+    ).toEqual([])
+    expect(await stream.length()).toBe(before)
+
+    // Control: 새로고침 searches again — the table's own path only, so a request under
+    // it (another endpoint) is never counted as a table read — and the vault stream,
+    // which an audit search does not touch, stays where it was. Twice, without moving the
+    // clock: the second press finds the window unchanged and re-reads it in place.
+    const searches = () =>
+      traffic
+        .apiRequests(since)
+        .filter((request) => new URL(request.url).pathname === AUDIT_PATH)
+    const refresh = page.getByRole("button", { name: "새로고침" })
+    for (const expected of [1, 2]) {
+      await refresh.click()
+      await expect.poll(() => searches().length).toBe(expected)
+      await expect(refresh).toBeEnabled()
+    }
+    await settle(page)
+    expect(searches()).toHaveLength(2)
+    expect(traffic.apiRequests(since)).toHaveLength(2)
+    expect(await stream.length()).toBe(before)
+  })
 })

@@ -207,10 +207,21 @@ def _audit_item(row: dict[str, Any]) -> dict[str, Any]:
 # `IS DISTINCT FROM`, never `<>`: CLI events carry provenance NULL, and `NULL <> 'admin_ui'`
 # is NULL — `<>` would drop exactly the rows the figure exists to count, permanently.
 # The excluded events are counted on their own line, so the split is visible.
+# Each signal is counted twice, over the window and over every row kept (access rows are
+# pruned by wmah-data's sink, lifecycle rows are not), so the overview's ledger can show both
+# columns from this one statement.
 _OVERVIEW_COUNTS_SQL = """
 select count(*)::int as total,
        count(*) filter (where is_lifecycle)::int as lifecycle,
        count(*) filter (where not is_lifecycle)::int as access,
+       count(*) filter (where event_type = 'read_access')::int as read_access,
+       count(*) filter (where can_decrypt is true)::int as keyed,
+       count(*) filter (where can_decrypt is false
+                        and provenance is distinct from %(admin_provenance)s)::int as keyless,
+       count(*) filter (where can_decrypt is false
+                        and provenance is not distinct from %(admin_provenance)s)::int
+         as keyless_admin_ui,
+       count(*) filter (where can_decrypt is null)::int as unobserved,
        count(*) filter (where event_type = 'read_access'
                         and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
          as read_access_24h,
@@ -226,7 +237,13 @@ select count(*)::int as total,
        count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
                         and can_decrypt is null)::int as unobserved_24h,
        count(*) filter (where event_type = 'permission_denied')::int as denied,
-       count(*) filter (where event_type = 'decrypt_failure')::int as decrypt_failures
+       count(*) filter (where event_type = 'permission_denied'
+                        and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
+         as denied_24h,
+       count(*) filter (where event_type = 'decrypt_failure')::int as decrypt_failures,
+       count(*) filter (where event_type = 'decrypt_failure'
+                        and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
+         as decrypt_failures_24h
 from vault_audit.audit_events
 """
 

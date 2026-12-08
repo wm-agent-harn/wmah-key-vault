@@ -304,7 +304,7 @@ export type AuditFilters = {
   action: string
   operation: string
   result: string
-  // `<input type="datetime-local">` values: a KST wall-clock time, no offset.
+  // Instants with an explicit offset (lib/audit-range.ts resolves them); "" = no bound.
   since: string
   until: string
 }
@@ -337,6 +337,17 @@ export function localInputToIso(value: string): string {
   return new Date(instant).toISOString()
 }
 
+const OFFSET_SUFFIX = /(Z|[+-]\d{2}:\d{2})$/
+
+/** An instant passed on as it is — refused here, not by the backend, when it is not a
+ * date and time or carries no offset. */
+function isoInstant(value: string): string {
+  if (Number.isNaN(Date.parse(value)) || !OFFSET_SUFFIX.test(value)) {
+    throw new RangeError("not an instant with an offset")
+  }
+  return value
+}
+
 export function auditSearchParams(
   filters: AuditFilters,
   page: { limit: number; cursor: string | null }
@@ -354,8 +365,8 @@ export function auditSearchParams(
     const value = filters[name].trim()
     if (value) params.set(name, value)
   }
-  if (filters.since) params.set("since", localInputToIso(filters.since))
-  if (filters.until) params.set("until", localInputToIso(filters.until))
+  if (filters.since) params.set("since", isoInstant(filters.since))
+  if (filters.until) params.set("until", isoInstant(filters.until))
   params.set("limit", String(page.limit))
   if (page.cursor !== null) params.set("cursor", page.cursor)
   return params

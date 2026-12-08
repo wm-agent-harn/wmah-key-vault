@@ -1,141 +1,104 @@
 import * as React from "react"
-import { useInfiniteQuery } from "@tanstack/react-query"
-import { SearchIcon } from "lucide-react"
+import { hashKey, useInfiniteQuery } from "@tanstack/react-query"
 
+import { AuditFilterBar } from "@/components/audit-filters"
 import { AuditTable } from "@/components/audit-table"
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { EMPTY_AUDIT_FILTERS, type AuditFilters } from "@/lib/api"
-import { AUDIT_PAGE_SIZE, DISPLAY_TIME_ZONE_LABEL } from "@/lib/constants"
+import type { AuditPage } from "@/lib/api-types"
+import {
+  appliedConditions,
+  describeWindow,
+  rangeLabel,
+  resolveWindow,
+  type AuditRange,
+  type AuditWindow,
+} from "@/lib/audit-range"
+import { AUDIT_DEFAULT_PRESET, AUDIT_PAGE_SIZE } from "@/lib/constants"
 import { queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
 
-const ANY = "__any__"
+// The first page carries the time it was read: 더 보기 adds older rows to the same
+// search, so it must not move the screen's 마지막 읽음.
+type ReadPage = AuditPage & { readAt?: number }
 
-// The values the vault writes into these columns (wm_runtime_vault/store.py).
-const CHOICES = {
-  action: [
-    "read_access",
-    "secret_write",
-    "secret_activate",
-    "secret_deactivate",
-    "secret_delete",
-    "permission_denied",
-    "decrypt_failure",
-  ],
-  operation: [
-    "list",
-    "inspect",
-    "read",
-    "reveal",
-    "write",
-    "activate",
-    "deactivate",
-    "delete",
-  ],
-  result: ["ok", "authorized", "denied", "decrypt_failed"],
-} as const
-
-type ChoiceField = keyof typeof CHOICES
-type TextField = "env" | "service" | "path" | "actor"
-
-const TEXT_FIELDS: { name: TextField; label: string; placeholder: string }[] = [
-  { name: "env", label: "env", placeholder: "prod" },
-  { name: "service", label: "service", placeholder: "wmah-data" },
-  { name: "path", label: "path", placeholder: "env/service/NAME" },
-  { name: "actor", label: "actor", placeholder: "운영자 이름" },
-]
-
-const CHOICE_LABELS: Record<ChoiceField, string> = {
-  action: "action (event_type)",
-  operation: "operation",
-  result: "result (outcome)",
-}
-
-function ChoiceSelect({
-  field,
-  value,
-  onChange,
+function AppliedBar({
+  appliedWindow,
+  conditions,
 }: {
-  field: ChoiceField
-  value: string
-  onChange: (value: string) => void
+  appliedWindow: AuditWindow
+  conditions: AuditFilters
 }) {
-  const items = [
-    { label: "전체", value: ANY },
-    ...CHOICES[field].map((choice) => ({ label: choice, value: choice })),
-  ]
+  const chips = appliedConditions(conditions)
   return (
-    <Field>
-      <FieldLabel id={`audit-${field}-label`}>
-        {CHOICE_LABELS[field]}
-      </FieldLabel>
-      <Select
-        items={items}
-        value={value || ANY}
-        onValueChange={(next) =>
-          onChange(next === ANY || next === null ? "" : String(next))
-        }
-      >
-        <SelectTrigger
-          className="w-full"
-          aria-labelledby={`audit-${field}-label`}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectGroup>
-            {items.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
-                {item.label}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-    </Field>
+    <div
+      data-testid="audit-applied"
+      data-since={appliedWindow.since}
+      data-until={appliedWindow.until}
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-l-2 border-primary bg-muted px-3 py-2 text-sm"
+    >
+      <span className="font-medium">
+        적용 중 · {rangeLabel(appliedWindow.range)}
+      </span>
+      <span className="tabular-nums">{describeWindow(appliedWindow)}</span>
+      <span>
+        {chips.length === 0
+          ? "조건 없음"
+          : chips.map((chip) => `${chip.field} = ${chip.value}`).join(" · ")}
+      </span>
+      <span className="text-muted-foreground">
+        기간과 조건을 모두 만족하는 이벤트 (시작 포함, 끝 제외)
+      </span>
+    </div>
   )
 }
 
 export function AuditView() {
   const api = useApi()
-  const [draft, setDraft] = React.useState<AuditFilters>(EMPTY_AUDIT_FILTERS)
-  const [applied, setApplied] =
+  // The window is resolved when it is applied and kept: rendering never reads the clock.
+  const [appliedWindow, setAppliedWindow] = React.useState<AuditWindow>(() =>
+    resolveWindow({ kind: "preset", id: AUDIT_DEFAULT_PRESET }, Date.now())
+  )
+  const [conditions, setConditions] =
     React.useState<AuditFilters>(EMPTY_AUDIT_FILTERS)
+  const filters: AuditFilters = {
+    ...conditions,
+    since: appliedWindow.since,
+    until: appliedWindow.until,
+  }
+  const searchKey = hashKey(queryKeys.audit(filters))
   const search = useInfiniteQuery({
-    queryKey: queryKeys.audit(applied),
-    queryFn: ({ pageParam }) =>
-      api.audit(applied, { limit: AUDIT_PAGE_SIZE, cursor: pageParam }),
+    queryKey: queryKeys.audit(filters),
+    queryFn: async ({ pageParam }): Promise<ReadPage> => {
+      const page = await api.audit(filters, {
+        limit: AUDIT_PAGE_SIZE,
+        cursor: pageParam,
+      })
+      return pageParam === null ? { ...page, readAt: Date.now() } : page
+    },
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.next_cursor,
   })
 
-  function set(name: keyof AuditFilters, value: string) {
-    setDraft((previous) => ({ ...previous, [name]: value }))
-  }
-
-  function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setApplied(draft)
-  }
-
-  function reset() {
-    setDraft(EMPTY_AUDIT_FILTERS)
-    setApplied(EMPTY_AUDIT_FILTERS)
+  /** Resolves the window now and searches. The same search again (a preset still inside
+   * its step) is re-read in place — every press is a read. */
+  function apply(range: AuditRange, nextConditions: AuditFilters) {
+    const nextWindow = resolveWindow(range, Date.now())
+    const nextKey = hashKey(
+      queryKeys.audit({
+        ...nextConditions,
+        since: nextWindow.since,
+        until: nextWindow.until,
+      })
+    )
+    setAppliedWindow(nextWindow)
+    setConditions(nextConditions)
+    if (nextKey === searchKey) void search.refetch()
   }
 
   const items = search.data?.pages.flatMap((page) => page.items) ?? []
@@ -146,77 +109,21 @@ export function AuditView() {
         description="PostgreSQL 감사 투영 검색 — 최신순, keyset 페이지."
       >
         <RefreshButton
-          onRefresh={() => search.refetch()}
+          onRefresh={() => apply(appliedWindow.range, conditions)}
           fetching={search.isFetching}
-          readAt={search.dataUpdatedAt}
+          readAt={search.data?.pages[0]?.readAt ?? 0}
         />
       </PageHeader>
       <Card>
         <CardContent>
-          <form
-            onSubmit={submit}
-            aria-label="감사 필터"
-            className="flex flex-col gap-4"
-          >
-            <FieldGroup>
-              <div className="grid gap-4 md:grid-cols-4">
-                {TEXT_FIELDS.map((field) => (
-                  <Field key={field.name}>
-                    <FieldLabel htmlFor={`audit-${field.name}`}>
-                      {field.label}
-                    </FieldLabel>
-                    <Input
-                      id={`audit-${field.name}`}
-                      value={draft[field.name]}
-                      placeholder={field.placeholder}
-                      onChange={(event) => set(field.name, event.target.value)}
-                    />
-                  </Field>
-                ))}
-                {(Object.keys(CHOICES) as ChoiceField[]).map((field) => (
-                  <ChoiceSelect
-                    key={field}
-                    field={field}
-                    value={draft[field]}
-                    onChange={(value) => set(field, value)}
-                  />
-                ))}
-                <Field>
-                  <FieldLabel htmlFor="audit-since">
-                    since (이후, {DISPLAY_TIME_ZONE_LABEL})
-                  </FieldLabel>
-                  <Input
-                    id="audit-since"
-                    type="datetime-local"
-                    value={draft.since}
-                    onChange={(event) => set("since", event.target.value)}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="audit-until">
-                    until (이전, {DISPLAY_TIME_ZONE_LABEL})
-                  </FieldLabel>
-                  <Input
-                    id="audit-until"
-                    type="datetime-local"
-                    value={draft.until}
-                    onChange={(event) => set("until", event.target.value)}
-                  />
-                </Field>
-              </div>
-            </FieldGroup>
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={reset}>
-                초기화
-              </Button>
-              <Button type="submit">
-                <SearchIcon data-icon="inline-start" />
-                검색
-              </Button>
-            </div>
-          </form>
+          <AuditFilterBar
+            appliedWindow={appliedWindow}
+            conditions={conditions}
+            onApply={apply}
+          />
         </CardContent>
       </Card>
+      <AppliedBar appliedWindow={appliedWindow} conditions={conditions} />
       {search.isPending && <Skeleton className="h-48 w-full" />}
       {search.isError && <ErrorAlert error={search.error} />}
       {search.isSuccess && (
@@ -225,7 +132,14 @@ export function AuditView() {
             <span data-testid="audit-row-count">{items.length}</span>건 표시
             {search.hasNextPage ? " · 더 있음" : " · 끝"}
           </p>
-          {items.length > 0 && <AuditTable items={items} />}
+          {items.length === 0 ? (
+            <p className="text-sm">
+              {describeWindow(appliedWindow)} 사이에 조건을 모두 만족하는
+              이벤트가 없습니다.
+            </p>
+          ) : (
+            <AuditTable key={searchKey} items={items} />
+          )}
           {search.hasNextPage && (
             <div className="flex justify-center">
               <Button
