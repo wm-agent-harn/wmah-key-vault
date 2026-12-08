@@ -19,7 +19,7 @@ export function stripWoffSources(css: string): string {
 }
 
 /** Geist is the font #104 replaced; nothing in the dist may carry it again. */
-export const GEIST = /geist/i
+const GEIST = /geist/i
 
 // `url(…)` in CSS, quoted or not; group 2 is the reference.
 const CSS_URL = /url\(\s*(["']?)([^"')]+)\1\s*\)/g
