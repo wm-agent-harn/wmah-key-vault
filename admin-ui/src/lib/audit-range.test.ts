@@ -4,6 +4,7 @@ import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import {
   appliedConditions,
   bucketBounds,
+  checkCustomRange,
   customBucketSeconds,
   customWindow,
   describeWindow,
@@ -95,6 +96,40 @@ describe("customWindow", () => {
 
   it("refuses an input it cannot read", () => {
     expect(() => customWindow("not a time", "", NOW)).toThrow(RangeError)
+  })
+})
+
+describe("checkCustomRange", () => {
+  it("passes open and readable inputs", () => {
+    expect(checkCustomRange("", "")).toEqual([])
+    expect(checkCustomRange("2026-12-01T09:00", "2026-12-02T18:30:15")).toEqual(
+      []
+    )
+  })
+
+  it.each([
+    ["a five-digit year", "20261-01-01T00:00"],
+    ["a day the month does not have", "2026-02-30T00:00"],
+    ["no date at all", "x"],
+  ])("refuses %s, on the field that holds it", (_case, bad) => {
+    expect(checkCustomRange(bad, "").map((problem) => problem.field)).toEqual([
+      "since",
+    ])
+    expect(
+      checkCustomRange("2026-12-01T09:00", bad).map((problem) => problem.field)
+    ).toEqual(["until"])
+    expect(checkCustomRange(bad, bad).map((problem) => problem.field)).toEqual([
+      "since",
+      "until",
+    ])
+    // What it refuses is what applying it would have thrown on.
+    expect(() => customWindow(bad, "", NOW)).toThrow(RangeError)
+  })
+
+  it("says why", () => {
+    const [problem] = checkCustomRange("20261-01-01T00:00", "")
+    expect(problem.message).toContain("연도는 네 자리")
+    expect(problem.message).toContain("그 달에 있는 날")
   })
 })
 

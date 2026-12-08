@@ -379,3 +379,46 @@ test("a time window is sent with its offset and bounds the rows", async ({
     "(적용 시각 기준)"
   )
 })
+
+test("a 직접 지정 value it cannot read is refused on its field, and nothing is searched", async ({
+  page,
+  lane,
+  traffic,
+}) => {
+  await signIn(page, lane.keyedUrl, "alice", "#/audit")
+  await expect(page.getByTestId("audit-row-count")).not.toHaveText("0")
+  await choosePreset(page, "직접 지정")
+  const since = page.getByLabel("since")
+  const until = page.getByLabel("until")
+  // A five-digit year: the browser takes it, no instant here has it.
+  await since.fill("20261-01-01T00:00")
+  await expect(since).toHaveValue("20261-01-01T00:00")
+  await until.fill("")
+
+  const pressedAt = Date.now()
+  await page.getByRole("button", { name: "기간 적용" }).click()
+  const refusal = page
+    .getByRole("form", { name: "직접 지정 기간" })
+    .getByRole("alert")
+  await expect(refusal).toHaveText(
+    "날짜와 시각으로 읽을 수 없습니다. 연도는 네 자리, 날짜는 그 달에 있는 날이어야 합니다."
+  )
+  await expect(since).toHaveAttribute("aria-invalid", "true")
+  await expect(until).not.toHaveAttribute("aria-invalid")
+  await expect(since).toHaveAccessibleDescription(await refusal.innerText())
+  await settle(page)
+  const audit = (from: number) =>
+    traffic
+      .apiRequests(from)
+      .filter((request) => new URL(request.url).pathname.startsWith(AUDIT_PATH))
+  expect(audit(pressedAt)).toEqual([])
+
+  // A value it can read searches as usual, and the refusal goes.
+  const sinceAt = Math.floor((Date.now() - 95 * 60_000) / 60_000) * 60_000
+  await since.fill(kstInputValue(sinceAt))
+  const searched = page.waitForRequest(isSearch)
+  await page.getByRole("button", { name: "기간 적용" }).click()
+  expect(bounds(await searched).since).toBe(new Date(sinceAt).toISOString())
+  await expect(refusal).toHaveCount(0)
+  await expect(since).not.toHaveAttribute("aria-invalid")
+})

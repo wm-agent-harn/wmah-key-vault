@@ -82,6 +82,40 @@ export function customWindow(
   }
 }
 
+export type RangeProblem = { field: "since" | "until"; message: string }
+
+/**
+ * Why 직접 지정 cannot search these inputs, one problem per field ([] when it can). The
+ * browser accepts what this screen cannot name an instant for — a year past 9999, a day the
+ * month does not have — so they are refused here, before anything is sent. "" is open.
+ */
+export function checkCustomRange(
+  sinceLocal: string,
+  untilLocal: string
+): RangeProblem[] {
+  const fields = [
+    ["since", sinceLocal],
+    ["until", untilLocal],
+  ] as const
+  return fields.flatMap(([field, value]) => {
+    if (value === "") return []
+    try {
+      localInputToIso(value)
+      return []
+    } catch (error) {
+      // localInputToIso refuses with a RangeError; anything else is a bug, not an input.
+      if (!(error instanceof RangeError)) throw error
+      return [
+        {
+          field,
+          message:
+            "날짜와 시각으로 읽을 수 없습니다. 연도는 네 자리, 날짜는 그 달에 있는 날이어야 합니다.",
+        },
+      ]
+    }
+  })
+}
+
 /** Resolves a choice at `nowMs` — on applying it, and again on every 새로고침. */
 export function resolveWindow(range: AuditRange, nowMs: number): AuditWindow {
   const bounds =
