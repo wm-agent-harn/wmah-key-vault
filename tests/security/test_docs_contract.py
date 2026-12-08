@@ -13,8 +13,10 @@ from wm_runtime_vault.cli_run import build_parser as build_run_parser
 from wm_runtime_vault.cli_vault import build_parser as build_vault_parser
 from wm_runtime_vault.manifest import load_runtime_vault_manifest
 from wm_runtime_vault.redis_client import redis_urls_from_env
-from wm_runtime_vault.store import _AUDIT_STREAM_ALLOWED_FIELDS, REVEAL_REASON_MAX_LENGTH
-
+from wm_runtime_vault.store import (
+    _AUDIT_STREAM_ALLOWED_FIELDS,
+    REVEAL_REASON_MAX_LENGTH,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 

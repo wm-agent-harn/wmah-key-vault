@@ -52,8 +52,8 @@ from wm_runtime_vault.admin.config import (
     ADMIN_SERVICE_SEGMENT,
     ALLOWED_HOSTNAMES,
     API_PREFIX,
-    AUDIT_BUCKETS_MAX,
     AUDIT_BUCKET_MIN_SECONDS,
+    AUDIT_BUCKETS_MAX,
     AUDIT_PAGE_DEFAULT_LIMIT,
     AUDIT_PAGE_MAX_LIMIT,
     AUTH_PREFIX,
@@ -87,7 +87,10 @@ from wm_runtime_vault.models import (
     RuntimeVaultSecretMetadata,
     RuntimeVaultVersionConflictError,
 )
-from wm_runtime_vault.redis_client import RedisClientFactory, RuntimeVaultRedisMasterError
+from wm_runtime_vault.redis_client import (
+    RedisClientFactory,
+    RuntimeVaultRedisMasterError,
+)
 from wm_runtime_vault.store import (
     REVEAL_REASON_MAX_LENGTH,
     RuntimeVaultStore,

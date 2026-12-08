@@ -34,8 +34,8 @@ from tests.integration._admin_harness import (  # noqa: E402,F401
     AdminClient,
     RealBackend,
     admin_config,
-    docker,
     container_ip,
+    docker,
     real_redis_urls,
     serve,
 )
@@ -52,8 +52,8 @@ from wm_runtime_vault.admin.audit_pg import (  # noqa: E402
 )
 from wm_runtime_vault.admin.config import (  # noqa: E402
     API_PREFIX,
-    AUDIT_BUCKETS_MAX,
     AUDIT_BUCKET_MIN_SECONDS,
+    AUDIT_BUCKETS_MAX,
     AUDIT_PAGE_MAX_LIMIT,
     DATABASE_URL_ENV,
 )
