@@ -129,6 +129,8 @@ test.describe("layout", () => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
     await apiWrite(bob, path, uniqueValue("layout-old"), false)
     await apiWrite(bob, path, uniqueValue("layout-new"), true)
+    // A newer version left inactive: its row carries the 활성화 switch, the old one 롤백.
+    await apiWrite(bob, path, uniqueValue("layout-pending"), false)
     await bob.context.dispose()
   })
 
@@ -343,8 +345,11 @@ test.describe("layout", () => {
     expect(page.viewportSize()?.width).toBe(WIDTHS[0])
     const densities = new Set<string>()
     const stacked: { screen: string; column: string; own: number }[] = []
-    const boundedRows: { screen: string; inactive: boolean; height: number }[] =
-      []
+    const boundedRows: {
+      screen: string
+      switchText: string | null
+      height: number
+    }[] = []
     const measured: { screen: string; name: string | null; density: string }[] =
       []
     const leftAligned: string[] = []
@@ -474,8 +479,13 @@ test.describe("layout", () => {
               ...(row.closest("table")?.querySelectorAll("thead th") ?? []),
             ].map((head) => head.textContent?.trim() ?? "")
             return {
-              // An inactive version row: it carries the 롤백 or 활성화 switch.
-              inactive: row.getAttribute("data-active") === "false",
+              // An inactive version row carries the switch: its text, or null.
+              switchText:
+                row
+                  .querySelector(
+                    "td:last-child button[aria-label$='롤백'], td:last-child button[aria-label$='활성화']"
+                  )
+                  ?.textContent?.trim() ?? null,
               height: row.getBoundingClientRect().height,
               // A cell's own height — its padding and its content — so a taller cell
               // elsewhere in the row (the actions, when they wrap) cannot mask it.
@@ -508,7 +518,7 @@ test.describe("layout", () => {
       for (const row of rows) {
         boundedRows.push({
           screen: screen.name,
-          inactive: row.inactive,
+          switchText: row.switchText,
           height: row.height,
         })
         for (const cell of row.cells)
@@ -523,6 +533,7 @@ test.describe("layout", () => {
         `inventory 활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
         "secret detail 버전",
         "secret detail 버전",
+        "secret detail 버전",
         `secret detail 활성화 (${DISPLAY_TIME_ZONE_LABEL})`,
       ].sort()
     )
@@ -531,17 +542,19 @@ test.describe("layout", () => {
       expect(cell.own, name).toBeGreaterThan(ROW_PX.default)
       expect(cell.own, name).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
     }
-    // This test's secret: the active version, the older one it replaced (whose switch is a
-    // rollback), and its inventory row.
-    expect(boundedRows.map((row) => [row.screen, row.inactive])).toEqual([
-      ["inventory", false],
-      ["secret detail", false],
-      ["secret detail", true],
-    ])
     for (const row of boundedRows) {
-      const name = `${row.screen} ${row.inactive ? "inactive" : "active"} row`
+      const name = `${row.screen} row ${row.switchText ?? "without a switch"}`
       expect(row.height, name).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
     }
+    // This test's secret, newest first: the inactive newer version (활성화), the active one,
+    // the older one it replaced (롤백); and its inventory row. Both switches were the rows'
+    // widest content, so both are measured.
+    expect(boundedRows.map((row) => [row.screen, row.switchText])).toEqual([
+      ["inventory", null],
+      ["secret detail", "활성화"],
+      ["secret detail", null],
+      ["secret detail", "롤백"],
+    ])
     // Both densities were measured: the audit table is the compact one.
     expect([...densities].sort()).toEqual(["compact", "default"])
     // ... and so is the histogram's bucket table, opened above.
