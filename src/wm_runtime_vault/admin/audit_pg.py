@@ -27,6 +27,7 @@ from wm_runtime_vault.admin.auth import b64url_decode, b64url_encode
 from wm_runtime_vault.admin.config import (
     ADMIN_PROVENANCE,
     ADMIN_SERVICE_SEGMENT,
+    DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS,
     OVERVIEW_WINDOW_HOURS,
     OWN_SECRET_RECENT_LIMIT,
     PG_CONNECT_TIMEOUT_SECONDS,
@@ -154,13 +155,17 @@ def _condition_clauses(
 
 
 class AuditReader:
-    def __init__(self, dsn: str) -> None:
+    def __init__(
+        self, dsn: str, *, statement_timeout_ms: int = DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS
+    ) -> None:
         self._dsn = dsn
+        self._statement_timeout_ms = statement_timeout_ms
 
     @asynccontextmanager
     async def read_only_connection(self) -> AsyncIterator[psycopg.AsyncConnection[dict[str, Any]]]:
         """The one way this app talks to PostgreSQL: a fresh, read-only, non-autocommit
-        connection, rolled back and closed when the block ends."""
+        connection, rolled back and closed when the block ends. Every statement in it is
+        cancelled past statement_timeout_ms (psycopg.errors.QueryCanceled)."""
         connection = await psycopg.AsyncConnection.connect(
             self._dsn,
             autocommit=False,
@@ -169,6 +174,10 @@ class AuditReader:
         )
         try:
             await connection.set_read_only(True)
+            # The transaction's first statement. Local to the transaction (is_local = true),
+            # which pgbouncer's transaction pooling keeps on one server connection — unlike
+            # a startup option, which it does not forward (module docstring).
+            await connection.execute(_STATEMENT_TIMEOUT_SQL, (str(self._statement_timeout_ms),))
             yield connection
             await connection.rollback()
         finally:
@@ -242,6 +251,10 @@ def _audit_item(row: dict[str, Any]) -> dict[str, Any]:
     item["own_secret"] = bool(path) and path.split("/")[1:2] == [ADMIN_SERVICE_SEGMENT]
     return item
 
+
+# PostgreSQL takes a unitless statement_timeout in milliseconds; is_local = true ends it with
+# the transaction.
+_STATEMENT_TIMEOUT_SQL = "select set_config('statement_timeout', %s, true)"
 
 # Ported from wmah-ops-console's vault read-model (vite.config.ts vaultReadModel, the KPI
 # query), with one deliberate change: the keyless count leaves out this app's own events.

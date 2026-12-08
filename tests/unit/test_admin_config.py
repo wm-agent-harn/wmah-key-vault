@@ -14,8 +14,10 @@ pytest.importorskip("psycopg")
 
 from wm_runtime_vault.admin import auth  # noqa: E402
 from wm_runtime_vault.admin.config import (  # noqa: E402
+    AUDIT_STATEMENT_TIMEOUT_ENV,
     COOKIE_SECURE_ENV,
     DATABASE_URL_ENV,
+    DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS,
     DEFAULT_COOKIE_SECURE,
     DEFAULT_SESSION_TTL_SECONDS,
     DEV_KEY_ENV,
@@ -47,6 +49,7 @@ REQUIRED = {
 }
 OPTIONAL = (
     SESSION_TTL_ENV,
+    AUDIT_STATEMENT_TIMEOUT_ENV,
     MASTER_KEY_FILE_ENV,
     DEV_KEY_ENV,
     UI_DIST_ENV,
@@ -88,6 +91,7 @@ def test_a_complete_environment_loads_with_the_documented_defaults(env) -> None:
     )
     assert [operator.user for operator in config.operators] == ["alice"]
     assert config.session_ttl_seconds == DEFAULT_SESSION_TTL_SECONDS < 12 * 60 * 60
+    assert config.audit_statement_timeout_ms == DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS
     assert config.master_key_source == "disabled" and config.ui_dist is None
     assert config.cookie_secure is DEFAULT_COOKIE_SECURE
     # The config's repr carries no credential: session key, DSN, Redis URLs, hashes.
@@ -131,6 +135,9 @@ def test_each_required_variable_missing_or_blank_refuses_to_start(env, name: str
         (DATABASE_URL_ENV, f"host=db password={CANARY} 'unterminated"),
         (SESSION_TTL_ENV, "0"),
         (SESSION_TTL_ENV, CANARY),
+        (AUDIT_STATEMENT_TIMEOUT_ENV, "0"),
+        (AUDIT_STATEMENT_TIMEOUT_ENV, "1.5"),
+        (AUDIT_STATEMENT_TIMEOUT_ENV, CANARY),
         (DEV_KEY_ENV, "true"),
         (COOKIE_SECURE_ENV, "true"),
         (COOKIE_SECURE_ENV, CANARY),
@@ -177,9 +184,11 @@ def test_the_cookie_secure_setting_is_explicit_and_blank_is_the_default(env) -> 
 
 def test_optional_values_are_read_when_set(env, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     env.setenv(SESSION_TTL_ENV, "900")
+    env.setenv(AUDIT_STATEMENT_TIMEOUT_ENV, "200")
     env.setenv(UI_DIST_ENV, str(tmp_path))
     config = load_config()
     assert config.session_ttl_seconds == 900 and config.ui_dist == tmp_path
+    assert config.audit_statement_timeout_ms == 200
 
 
 @pytest.mark.parametrize(

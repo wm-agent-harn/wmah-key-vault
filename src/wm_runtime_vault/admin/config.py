@@ -71,6 +71,7 @@ OPERATORS_ENV = "WMAH_VAULT_ADMIN_OPERATORS"
 SESSION_KEY_ENV = "WMAH_VAULT_ADMIN_SESSION_KEY"
 SESSION_TTL_ENV = "WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS"
 DATABASE_URL_ENV = "WMAH_VAULT_ADMIN_DATABASE_URL"
+AUDIT_STATEMENT_TIMEOUT_ENV = "WMAH_VAULT_ADMIN_AUDIT_STATEMENT_TIMEOUT_MS"
 MASTER_KEY_FILE_ENV = "WMAH_VAULT_ADMIN_MASTER_KEY_FILE"
 DEV_KEY_ENV = "WMAH_VAULT_ADMIN_DEV_KEY"
 UI_DIST_ENV = "WMAH_VAULT_ADMIN_UI_DIST"
@@ -121,6 +122,12 @@ OVERVIEW_WINDOW_HOURS = 24
 AUDIT_BUCKET_MIN_SECONDS = 60
 AUDIT_BUCKETS_MAX = 200
 PG_CONNECT_TIMEOUT_SECONDS = 5
+# PostgreSQL's statement_timeout for each audit SQL statement (user decision 2026-12-08;
+# not measured against the dev audit table). It bounds one statement, not one request: the
+# worst case is statements x this + PG_CONNECT_TIMEOUT_SECONDS — /overview 3 x 15 s + 5 s
+# ~ 50 s, /audit/buckets ~ 35 s, /audit ~ 20 s — against the ingress nginx's default 60 s
+# read timeout (wmah-infra sets none). Raise it only with that ingress timeout in mind.
+DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS = 15_000
 
 _REDIS_URL_SCHEMES = frozenset({"redis", "rediss", "unix"})
 
@@ -138,6 +145,7 @@ class AdminConfig:
     session_key: str = field(repr=False)
     session_ttl_seconds: int
     database_url: str = field(repr=False)
+    audit_statement_timeout_ms: int
     master_key_file: str | None
     dev_key: bool
     ui_dist: Path | None
@@ -165,6 +173,9 @@ def load_config() -> AdminConfig:
         session_key=_session_key(),
         session_ttl_seconds=_positive_int(SESSION_TTL_ENV, DEFAULT_SESSION_TTL_SECONDS),
         database_url=_database_url(),
+        audit_statement_timeout_ms=_positive_int(
+            AUDIT_STATEMENT_TIMEOUT_ENV, DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS
+        ),
         master_key_file=_optional(MASTER_KEY_FILE_ENV),
         dev_key=_flag(DEV_KEY_ENV),
         ui_dist=_ui_dist(),

@@ -15,6 +15,7 @@ proven below comes from the read-only transaction alone, not from a missing priv
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
 import subprocess
@@ -32,11 +33,14 @@ psycopg = pytest.importorskip("psycopg")
 from tests.integration._admin_harness import (  # noqa: E402,F401
     OPERATOR,
     AdminClient,
+    FakeBackend,
     RealBackend,
     admin_config,
+    backend,
     container_ip,
     docker,
     real_redis_urls,
+    running_app,
     serve,
 )
 from tests.integration._docker_lane import (  # noqa: E402
@@ -55,7 +59,9 @@ from wm_runtime_vault.admin.config import (  # noqa: E402
     AUDIT_BUCKET_MIN_SECONDS,
     AUDIT_BUCKETS_MAX,
     AUDIT_PAGE_MAX_LIMIT,
+    AUDIT_STATEMENT_TIMEOUT_ENV,
     DATABASE_URL_ENV,
+    DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS,
 )
 
 POSTGRES_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_POSTGRES_IMAGE", "postgres:17")
@@ -172,7 +178,13 @@ def audit_db() -> Iterator[dict[str, Any]]:
                     f"insert into vault_audit.audit_events ({', '.join(COLUMNS)}) values ({placeholders})",
                     row,
                 )
-        yield {"dsn": dsn, "container_id": container_id, "migrations": migrations}
+        yield {
+            "dsn": dsn,
+            # The harness's own account, to hold a lock the app's role must wait on.
+            "superuser_dsn": f"postgresql://postgres:{SUPERUSER_PASSWORD}@127.0.0.1:{port}/{DATABASE}",
+            "container_id": container_id,
+            "migrations": migrations,
+        }
     finally:
         docker("rm", "-f", "-v", container_id)
 
@@ -636,3 +648,70 @@ def test_audit_buckets_daily_stride_across_dst(audit_db: dict[str, Any]) -> None
     assert [later - earlier for earlier, later in zip(starts, starts[1:])] == [day, day, day]
     assert [bucket["events"] for bucket in body["buckets"]] == [0, 1, 2, 1]
     assert sum(bucket["events"] for bucket in body["buckets"]) == len(listed) == len(DST_ROWS)
+
+
+# --- statement timeout (kv#112) -----------------------------------------------------------
+
+
+def test_every_reader_transaction_carries_the_statement_timeout(audit_db: dict[str, Any]) -> None:
+    async def timeout_inside(reader: AuditReader) -> timedelta:
+        async with reader.read_only_connection() as connection:
+            row = await (
+                await connection.execute(
+                    "select current_setting('statement_timeout')::interval as timeout"
+                )
+            ).fetchone()
+            return row["timeout"]
+
+    assert asyncio.run(timeout_inside(AuditReader(audit_db["dsn"]))) == timedelta(
+        milliseconds=DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS
+    )
+    assert asyncio.run(
+        timeout_inside(AuditReader(audit_db["dsn"], statement_timeout_ms=1234))
+    ) == timedelta(milliseconds=1234)
+    # Control: the role's own sessions have none, so the value above is the reader's doing.
+    with psycopg.connect(audit_db["dsn"]) as connection:
+        assert connection.execute("show statement_timeout").fetchone()[0] == "0"
+
+
+LOCKED_TIMEOUT_MS = 200
+
+
+def test_an_audit_query_past_its_time_limit_is_a_503_of_its_own(
+    audit_db: dict[str, Any],
+    backend: FakeBackend | RealBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    timed = []
+    # The timeout reaches the app through the real env parser.
+    with running_app(
+        backend,
+        monkeypatch,
+        **{DATABASE_URL_ENV: audit_db["dsn"], AUDIT_STATEMENT_TIMEOUT_ENV: str(LOCKED_TIMEOUT_MS)},
+    ) as client:
+        client.signed_in()
+        # Another session holds the table, so each statement that reads it waits on the lock
+        # until statement_timeout cancels it. Opened inside the app's block: a failure here
+        # releases the lock before the server is asked to stop.
+        with psycopg.connect(audit_db["superuser_dsn"]) as locker:
+            locker.execute("lock table vault_audit.audit_events in access exclusive mode")
+            for path in (f"{API_PREFIX}/audit", f"{API_PREFIX}/overview"):
+                started = time.monotonic()
+                response = client.get(path)
+                timed.append((path, response, time.monotonic() - started))
+            locker.rollback()
+    for path, response, elapsed in timed:
+        assert response.status_code == 503, (path, response.text)
+        assert response.json()["error"] == "audit_query_timeout", path
+        assert elapsed < LOCKED_TIMEOUT_MS / 1000 + 2, (path, elapsed)
+        assert audit_db["dsn"] not in response.text and APP_PASSWORD not in response.text
+    # PostgreSQL is read first, so the overview stopped before its inventory read.
+    assert backend.entries() == []
+    refused = [
+        record.vault_admin_code
+        for record in caplog.records
+        if record.getMessage() == "vault_admin_request_refused"
+    ]
+    assert refused == ["audit_query_timeout", "audit_query_timeout"]

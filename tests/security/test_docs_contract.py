@@ -253,8 +253,34 @@ def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
         f"| 감사 분포 최소 구간 | {value('AUDIT_BUCKET_MIN_SECONDS')}초 |",
         f"| 세션 쿠키 `Secure` 기본값 (`{value('COOKIE_SECURE_ENV')}`) | "
         f"{'켜짐 (`1`)' if value('DEFAULT_COOKIE_SECURE') else '꺼짐 (`0`)'} ",
+        # The audit statement timeout (kv#112).
+        f"| 감사 쿼리 시간 제한 (`{value('AUDIT_STATEMENT_TIMEOUT_ENV')}`) | "
+        f"{value('DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS')}ms — ",
     ):
         assert row in runbook, row
+
+    # That timeout bounds one statement, not a request: the worst case the row quotes is the
+    # overview's statements x the default + the connect timeout, and the README states the
+    # same default.
+    timeout_seconds = value("DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS") / 1000  # type: ignore[operator]
+    connect_seconds = value("PG_CONNECT_TIMEOUT_SECONDS")
+    statements = sum(
+        1
+        for node in ast.walk(_function(ADMIN_SRC / "audit_pg.py", "overview"))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "execute"
+    )
+    worst = statements * timeout_seconds + connect_seconds  # type: ignore[operator]
+    assert (
+        f"개요 약 {worst:g}초(문장 {statements}개 × {timeout_seconds:g}초 + 연결 {connect_seconds}초)"
+        in runbook
+    )
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert (
+        f"| `{value('AUDIT_STATEMENT_TIMEOUT_ENV')}` | no | "
+        f"`{value('DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS')}` |"
+    ) in readme
 
     segment = value("ADMIN_SERVICE_SEGMENT")
     assert f"| 자기 시크릿 서비스 세그먼트 | `{segment}` — 경로 `*/{segment}/*` |" in runbook
@@ -356,6 +382,9 @@ def test_vault_admin_runbook_audit_vocabulary_matches_the_code() -> None:
         # Switching a path off (kv#90): the two refusals the runbook tells an operator about.
         (403, "own_secret_refused"),
         (409, "no_active_version"),
+        # An audit statement past its time limit (kv#112), told apart from a database down.
+        (503, "audit_query_timeout"),
+        (503, "audit_database_unavailable"),
     } <= quoted_codes
 
     store_strings = _string_constants(STORE_SRC)

@@ -73,6 +73,7 @@ journalctl _SYSTEMD_USER_UNIT=wmah-vault-admin.service -n 50 --no-pager
 | 개요 「최근 24시간」 창 | 24시간 |
 | 감사 분포 막대 최대 | 200개 |
 | 감사 분포 최소 구간 | 60초 |
+| 감사 쿼리 시간 제한 (`WMAH_VAULT_ADMIN_AUDIT_STATEMENT_TIMEOUT_MS`) | 15000ms — 감사 SQL 문장 하나마다 건다(2026-12-08 결정, dev 에서 재지 않은 값). 요청 하나의 최악은 개요 약 50초(문장 3개 × 15초 + 연결 5초), 분포 약 35초, 검색 약 20초다. ingress nginx 의 기본 60초(wmah-infra 는 따로 정하지 않음) 안이다. 올릴 때는 그 시간 제한을 함께 본다. 넘으면 `503 audit_query_timeout`(5절) |
 
 ## 1. 접속
 
@@ -484,6 +485,11 @@ since 를 비우면 처음부터, until 을 비우면 「기간 적용」이나 
 연다. since 가 비어 있거나 기간이 1분보다 짧으면 막대는 그리지 않는다(요청도 보내지 않는다). API 로 직접 부를
 때는 since·until·`bucket_seconds` 가 모두 필요하고, until 이 since 보다 늦지 않거나 `bucket_seconds` 가 기간보다
 길면 `400 invalid_range`, 막대가 0절의 최대보다 많아지면 `400 too_many_buckets` 다.
+
+검색·분포·개요의 감사 SQL 문장 하나가 0절의 「감사 쿼리 시간 제한」을 넘으면 PostgreSQL 이 그 문장을 취소하고
+`503 audit_query_timeout` 으로 답한다. DB 에 닿지 못한 `503 audit_database_unavailable` 과는 다르다.
+기간을 줄이거나 조건을 더해 다시 찾는다. 저널에는 `vault_admin_request_refused`
+(`code=audit_query_timeout`)가 남는다.
 
 평문 보기 행마다 사유를 본다. 사유가 티켓이나 사고를 가리키는지, 사고가 없던 시기에 본 것은 아닌지, 자기
 시크릿을 본 행은 없는지 확인한다. 더 이상 필요 없는 운영자는 목록에서 뺀다(2절).

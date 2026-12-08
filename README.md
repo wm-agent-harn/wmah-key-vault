@@ -478,6 +478,7 @@ python -m wm_runtime_vault.admin.credential alice      # prints one entry
 | `WMAH_VAULT_ADMIN_SESSION_KEY` | yes | — | HMAC key for sessions and CSRF tokens, at least 32 characters. Changing it signs everyone out. |
 | `WMAH_VAULT_ADMIN_DATABASE_URL` | yes | — | PostgreSQL DSN for audit search (wmah-data `vault_audit`, V042 or later) |
 | `WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS` | no | `3600` | Session lifetime — a quarter of ops-console's 12 h, since this session can reveal plaintext |
+| `WMAH_VAULT_ADMIN_AUDIT_STATEMENT_TIMEOUT_MS` | no | `15000` | PostgreSQL `statement_timeout` for each audit SQL statement, set inside each read-only transaction; a statement past it answers `503 audit_query_timeout`. It bounds one statement, not a request: at the default `/overview` can take about 50 s (3 statements plus the 5 s connect), so raise it only with the ingress's read timeout (nginx default 60 s) in mind |
 | `WMAH_VAULT_ADMIN_MASTER_KEY_FILE` | no | unset | Opt-in: the master key file, from a platform credential path (`/run/credentials/…`) |
 | `WMAH_VAULT_ADMIN_DEV_KEY` | no | unset | Opt-in with `1`: the dev key at `~/.wmah-key-vault/master.key` (dev only) |
 | `WMAH_VAULT_ADMIN_UI_DIST` | no | unset | Built UI directory, served at `/vault-admin/`; unset serves the API only |

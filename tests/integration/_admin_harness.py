@@ -43,6 +43,7 @@ from wm_runtime_vault.admin import auth
 from wm_runtime_vault.admin.app import create_app
 from wm_runtime_vault.admin.config import (
     API_PREFIX,
+    AUDIT_STATEMENT_TIMEOUT_ENV,
     COOKIE_SECURE_ENV,
     CSRF_HEADER_NAME,
     DATABASE_URL_ENV,
@@ -89,6 +90,7 @@ ADMIN_ENV_NAMES = (
     SESSION_KEY_ENV,
     SESSION_TTL_ENV,
     DATABASE_URL_ENV,
+    AUDIT_STATEMENT_TIMEOUT_ENV,
     MASTER_KEY_FILE_ENV,
     DEV_KEY_ENV,
     UI_DIST_ENV,
