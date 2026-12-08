@@ -496,11 +496,17 @@ def create_app(
         finally:
             del store
 
-    def session_body(token: str, user: str) -> dict[str, str]:
+    def session_body(token: str, user: str) -> dict[str, Any]:
         return {
             "user": user,
             "csrf": auth.csrf_token(config.session_key, token),
             "key_prefix": config.key_prefix,
+            # The limits GET /audit/buckets enforces, so the UI decides with the backend's
+            # numbers whether a window can be drawn, and how finely.
+            "audit_limits": {
+                "bucket_min_seconds": AUDIT_BUCKET_MIN_SECONDS,
+                "buckets_max": AUDIT_BUCKETS_MAX,
+            },
         }
 
     # --- auth ---------------------------------------------------------------------------
@@ -543,7 +549,7 @@ def create_app(
         return response
 
     @app.get(SESSION_PATH)
-    async def session(request: Request, user: str = Depends(_current_user)) -> dict[str, str]:
+    async def session(request: Request, user: str = Depends(_current_user)) -> dict[str, Any]:
         return session_body(request.state.vault_admin_session, user)
 
     @app.post(LOGOUT_PATH)
