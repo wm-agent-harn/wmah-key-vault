@@ -25,6 +25,10 @@ const MIN_GAP_PX = 8
 // Common rule 9 and the A direction's density line: a table row is 40 px, an audit row
 // (the compact density) 32 px.
 const ROW_PX = { default: 40, compact: 32 } as const
+// Common rule 9's square corners have one exception: the 「바로 활성화」 switch stays round,
+// as IBM Carbon's toggle is (user decision, 2026-12-08). Base UI draws it as
+// <span role="switch">, so the rule's selector names that role to measure it at all.
+const RADIUS_EXCEPTIONS = ["[data-slot=switch]"] as const
 
 const path = uniquePath("wmah-layout")
 
@@ -325,9 +329,11 @@ test.describe("layout", () => {
     for (const screen of SCREENS) {
       await goTo(page, screen.hash)
       await expect(page.locator(screen.ready).first()).toBeVisible()
-      const { tables, rounded } = await page.evaluate(() => {
+      const { tables, rounded } = await page.evaluate((allowed) => {
         const height = (element: Element) =>
           element.getBoundingClientRect().height
+        const excepted = (element: Element) =>
+          allowed.some((selector) => element.matches(selector))
         return {
           tables: [...document.querySelectorAll("table")]
             .filter((table) => table.getClientRects().length > 0)
@@ -359,7 +365,7 @@ test.describe("layout", () => {
             }),
           rounded: [
             ...document.querySelectorAll(
-              "button, input, select, textarea, [data-slot=card], [data-slot=badge], [data-slot=alert]"
+              "button, input, select, textarea, [role=switch], [data-slot=card], [data-slot=badge], [data-slot=alert]"
             ),
           ]
             .filter((element) => {
@@ -371,10 +377,22 @@ test.describe("layout", () => {
                 style.borderBottomLeftRadius,
               ].some((radius) => radius !== "0px")
             })
-            .map((element) => element.outerHTML.slice(0, 120)),
+            .map((element) => ({
+              html: element.outerHTML.slice(0, 120),
+              excepted: excepted(element),
+            })),
         }
-      })
-      expect(rounded, screen.name).toEqual([])
+      }, RADIUS_EXCEPTIONS)
+      expect(
+        rounded.filter((element) => !element.excepted),
+        screen.name
+      ).toEqual([])
+      // The exception is measured: on the write screen it is the one rounded element.
+      if (screen.name === "write")
+        expect(
+          rounded.filter((element) => element.excepted),
+          screen.name
+        ).toHaveLength(1)
       for (const table of tables) {
         densities.add(table.density)
         const rowPx = ROW_PX[table.density]
