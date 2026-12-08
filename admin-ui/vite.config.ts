@@ -1,10 +1,18 @@
-import { resolve } from "node:path"
+import { readdirSync, readFileSync } from "node:fs"
+import { join, relative, resolve, sep } from "node:path"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
-import { defineConfig, type Plugin } from "vite"
+import { defineConfig, type Plugin, type ResolvedConfig } from "vite"
 
 import { API_PREFIX, AUTH_PREFIX, BASE_PATH } from "./src/lib/constants.ts"
-import { FONT_FILE, stripWoffSources, WOFF_FILE } from "./src/lib/dist-rules.ts"
+import {
+  distSummary,
+  distViolations,
+  FONT_FILE,
+  stripWoffSources,
+  WOFF_FILE,
+  type DistFile,
+} from "./src/lib/dist-rules.ts"
 
 // `npm run dev` only: where the dev server forwards API and sign-in requests — a running
 // `python -m wm_runtime_vault.admin`, e.g. http://127.0.0.1:<WMAH_VAULT_ADMIN_PORT>.
@@ -34,11 +42,55 @@ function woff2Only(): Plugin {
   }
 }
 
+// Checks the files actually written — public/ copies included — so the build, and the e2e
+// lane that runs it, fail on Geist, a woff file or a CSS url() without its file (#112).
+function distRules(): Plugin {
+  let config: ResolvedConfig
+  let written = false
+  return {
+    name: "dist-rules",
+    apply: "build",
+    configResolved(resolved) {
+      config = resolved
+    },
+    buildStart() {
+      written = false
+    },
+    writeBundle() {
+      written = true
+    },
+    closeBundle(error) {
+      // A failed build still calls closeBundle, and not always with the error, so only a
+      // build that reached writeBundle is checked; its own failure stays the one reported.
+      if (error || !written) return
+      const outDir = resolve(config.root, config.build.outDir)
+      const files: DistFile[] = readdirSync(outDir, {
+        recursive: true,
+        withFileTypes: true,
+      })
+        .filter((entry) => entry.isFile())
+        .map((entry) => {
+          const file = join(entry.parentPath, entry.name)
+          const content = readFileSync(file)
+          return {
+            path: relative(outDir, file).split(sep).join("/"),
+            bytes: content.length,
+            text: content.toString("utf8"),
+          }
+        })
+      const violations = distViolations(files, config.base)
+      if (violations.length > 0)
+        throw new Error(`dist rules failed:\n  ${violations.join("\n  ")}`)
+      config.logger.info(distSummary(files))
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   // The backend serves the build at /vault-admin/ (WMAH_VAULT_ADMIN_UI_DIST).
   base: `${BASE_PATH}/`,
-  plugins: [react(), tailwindcss(), woff2Only()],
+  plugins: [react(), tailwindcss(), woff2Only(), distRules()],
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "./src"),
