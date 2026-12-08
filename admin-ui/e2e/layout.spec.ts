@@ -326,9 +326,17 @@ test.describe("layout", () => {
   }) => {
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     const densities = new Set<string>()
+    const measured: { screen: string; name: string | null; density: string }[] =
+      []
+    const leftAligned: string[] = []
     for (const screen of SCREENS) {
       await goTo(page, screen.hash)
       await expect(page.locator(screen.ready).first()).toBeVisible()
+      if (screen.name === "audit") {
+        // The histogram's bucket table is drawn only once opened.
+        await page.getByRole("button", { name: "표로 보기" }).click()
+        await expect(page.locator("tr[data-bucket-row]").first()).toBeVisible()
+      }
       const { tables, rounded } = await page.evaluate((allowed) => {
         const height = (element: Element) =>
           element.getBoundingClientRect().height
@@ -349,7 +357,32 @@ test.describe("layout", () => {
                 oneLine = height(copy)
                 copy.remove()
               }
+              // A path or a version reads from the left (not 버전 수, a count).
+              const headTexts = [...table.querySelectorAll("thead th")].map(
+                (head) => head.textContent?.trim() ?? ""
+              )
+              const left = headTexts.flatMap((head, index) =>
+                head.startsWith("경로") || head === "버전" ? [index] : []
+              )
               return {
+                name:
+                  table
+                    .closest("[data-slot=table-container]")
+                    ?.getAttribute("aria-label") ?? null,
+                leftHeads: left.map((index) => headTexts[index]),
+                notLeft: [...table.querySelectorAll("tbody tr")].flatMap(
+                  (row) =>
+                    left
+                      .map((index) => row.children[index])
+                      .filter(
+                        (cell) =>
+                          cell !== undefined &&
+                          !["start", "left"].includes(
+                            getComputedStyle(cell).textAlign
+                          )
+                      )
+                      .map((cell) => cell.textContent)
+                ),
                 density:
                   table.closest("[data-density=compact]") === null
                     ? ("default" as const)
@@ -395,8 +428,17 @@ test.describe("layout", () => {
         ).toHaveLength(1)
       for (const table of tables) {
         densities.add(table.density)
+        measured.push({
+          screen: screen.name,
+          name: table.name,
+          density: table.density,
+        })
+        leftAligned.push(
+          ...table.leftHeads.map((head) => `${screen.name} ${head}`)
+        )
         const rowPx = ROW_PX[table.density]
         expect(table.centred, screen.name).toEqual([])
+        expect(table.notLeft, `${screen.name} 경로·버전 cells`).toEqual([])
         expect(table.heads.length, screen.name).toBeGreaterThan(0)
         for (const head of table.heads) {
           expect(head, `${screen.name} header row`).toBeCloseTo(rowPx, 1)
@@ -408,6 +450,21 @@ test.describe("layout", () => {
     }
     // Both densities were measured: the audit table is the compact one.
     expect([...densities].sort()).toEqual(["compact", "default"])
+    // ... and so is the histogram's bucket table, opened above.
+    expect(measured).toContainEqual({
+      screen: "audit",
+      name: "구간별 건수 표",
+      density: "compact",
+    })
+    // The left-alignment check read the path and version columns it is about.
+    expect(leftAligned).toEqual(
+      expect.arrayContaining([
+        "inventory 경로",
+        "secret detail 버전",
+        "audit 경로 / prefix",
+        "audit 버전",
+      ])
+    )
   })
 })
 
