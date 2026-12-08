@@ -338,7 +338,8 @@ systemctl --user restart wmah-vault-admin.service
    - 상주 서비스는 각자의 wmah-infra 배포 문서대로 재기동한다.
    - Prefect 배치는 매 실행이 `wmah-secret-run` 을 거친다(`wmah-infra/prefect/prefect.yaml.template` 의
      `secret_run_bin`·`manifest_path`). 다음 실행부터 새 버전을 쓴다.
-   - manifest 에서 `version:` 으로 고정한 바인딩은 활성 전환을 따르지 않는다. 그 manifest 를 고쳐야 한다.
+   - manifest 에서 `version:` 또는 `selector:` 로 고정한 바인딩은 활성 전환을 따르지 않는다.
+     그 manifest 를 고쳐야 한다.
    - 검증: `wmah-secret --dev-key --redis-key-prefix wmah env check <manifest> --env <env>` 로 필수 바인딩이
      풀리는지 보고(README), 소비자의 정상 동작을 확인한다. 감사에서 `path=<경로>`, `action=read_access` 로
      거르면 러너의 읽기(`operation=read`, provenance `gateway_bootstrap`/`batch_bootstrap`)의 버전 열에 새

@@ -121,15 +121,16 @@ export function ActivateDialog({
               <span data-testid="activate-target">{shown?.target}</span>
             </span>
             {/* When it applies (common rule 4). A consumer is handed the active version only
-                when wmah-secret-run starts it, and a binding pinned with `version:` never
-                follows a switch (runbook §3 step 3); the app's own secrets say so in the
-                warning below. */}
+                when wmah-secret-run starts it, and a binding pinned with `version:` or
+                `selector:` never follows a switch (runbook §3 step 3); the app's own
+                secrets say so in the warning below. */}
             {shown !== null && !shown.ownSecret && (
               <span className="mt-2 block" data-testid="activate-applies">
                 이 경로를 읽는 소비자는 다음에 기동할 때부터{" "}
                 <span className="font-mono">{shown.target}</span> 버전을
                 받습니다. 이미 실행 중인 프로세스와 manifest 에서{" "}
-                <span className="font-mono">version:</span> 으로 고정한 바인딩은
+                <span className="font-mono">version:</span> 또는{" "}
+                <span className="font-mono">selector:</span> 로 고정한 바인딩은
                 바뀌지 않습니다.
               </span>
             )}

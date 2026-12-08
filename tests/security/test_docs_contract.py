@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_MANIFEST = ROOT / "examples" / "minimal.manifest.yaml"
 ADMIN_SRC = ROOT / "src" / "wm_runtime_vault" / "admin"
 STORE_SRC = ROOT / "src" / "wm_runtime_vault" / "store.py"
+MANIFEST_SRC = ROOT / "src" / "wm_runtime_vault" / "manifest.py"
 RUNBOOK = ROOT / "docs" / "operations" / "vault-admin-runbook.md"
 
 
@@ -431,6 +432,19 @@ def test_vault_admin_runbook_documents_switching_a_path_off() -> None:
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
     }
     assert "secret_deactivate" in _string_constants(STORE_SRC)
+
+
+def test_vault_admin_runbook_names_every_manifest_key_that_pins_a_version() -> None:
+    """kv#112: a binding pinned with `version:` or `selector:` (read when `version` is
+    absent, manifest.py) never follows an activation. The runbook §3 line that says so
+    names both keys, and both are keys the manifest parser reads."""
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    rotation = runbook.split("## 3. 회전", 1)[1].split("\n## ", 1)[0]
+    pin_lines = [line for line in rotation.splitlines() if "고정한 바인딩" in line]
+    assert len(pin_lines) == 1, pin_lines
+    keys = re.findall(r"`([a-z_]+):`", pin_lines[0])
+    assert keys == ["version", "selector"], pin_lines[0]
+    assert set(keys) <= _string_constants(MANIFEST_SRC)
 
 
 def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_risk() -> None:
