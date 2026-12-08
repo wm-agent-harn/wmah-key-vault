@@ -13,10 +13,9 @@ import {
   resolveWindow,
   retentionBoundary,
 } from "@/lib/audit-range"
+import type { AuditLimits } from "@/lib/api-types"
 import {
   ACCESS_RETENTION_DAYS,
-  AUDIT_BUCKET_MIN_SECONDS,
-  AUDIT_BUCKETS_MAX,
   AUDIT_OPEN_UNTIL_STEP_SECONDS,
   AUDIT_PRESETS,
   CUSTOM_BUCKET_STEPS_SECONDS,
@@ -176,6 +175,8 @@ describe("appliedConditions", () => {
 
 const MINUTE = 60_000
 const DAY = 86_400_000
+// The session's audit_limits as the backend serves them today (admin/config.py).
+const LIMITS: AuditLimits = { bucket_min_seconds: 60, buckets_max: 200 }
 
 describe("customBucketSeconds", () => {
   // Every span from one minute to two years: on the ladder's edges, either side of them,
@@ -196,13 +197,13 @@ describe("customBucketSeconds", () => {
   ]
 
   it.each(spans)("cuts %i ms into at most CUSTOM_BUCKETS_MAX bars", (span) => {
-    const step = customBucketSeconds(NOW - span, NOW)
+    const step = customBucketSeconds(NOW - span, NOW, LIMITS)
     expect(Math.ceil(span / (step * 1000))).toBeLessThanOrEqual(
       CUSTOM_BUCKETS_MAX
     )
-    expect(CUSTOM_BUCKETS_MAX).toBeLessThanOrEqual(AUDIT_BUCKETS_MAX)
+    expect(CUSTOM_BUCKETS_MAX).toBeLessThanOrEqual(LIMITS.buckets_max)
     // Never narrower than the backend accepts, never longer than the window.
-    expect(step).toBeGreaterThanOrEqual(AUDIT_BUCKET_MIN_SECONDS)
+    expect(step).toBeGreaterThanOrEqual(LIMITS.bucket_min_seconds)
     expect(step * 1000).toBeLessThanOrEqual(span)
     // Enough bars to read once the window is long enough for them.
     if (span >= 48 * MINUTE) {
@@ -211,15 +212,39 @@ describe("customBucketSeconds", () => {
   })
 
   it("takes the smallest step that fits", () => {
-    expect(customBucketSeconds(NOW - 48 * MINUTE, NOW)).toBe(60)
-    expect(customBucketSeconds(NOW - 49 * MINUTE, NOW)).toBe(120)
-    expect(customBucketSeconds(NOW - DAY, NOW)).toBe(1800)
+    expect(customBucketSeconds(NOW - 48 * MINUTE, NOW, LIMITS)).toBe(60)
+    expect(customBucketSeconds(NOW - 49 * MINUTE, NOW, LIMITS)).toBe(120)
+    expect(customBucketSeconds(NOW - DAY, NOW, LIMITS)).toBe(1800)
   })
 
   it("steps whole days past the ladder", () => {
-    const step = customBucketSeconds(NOW - 2 * 365 * DAY, NOW)
+    const step = customBucketSeconds(NOW - 2 * 365 * DAY, NOW, LIMITS)
     expect(step % 86400).toBe(0)
     expect(step).toBeGreaterThan(CUSTOM_BUCKET_STEPS_SECONDS.at(-1) ?? 0)
+  })
+
+  // A backend that allows fewer buckets than the ladder's CUSTOM_BUCKETS_MAX.
+  const fewer: AuditLimits = { ...LIMITS, buckets_max: 10 }
+
+  it.each(spans)(
+    "cuts %i ms into no more bars than the session's buckets_max",
+    (span) => {
+      expect(fewer.buckets_max).toBeLessThan(CUSTOM_BUCKETS_MAX)
+      const step = customBucketSeconds(NOW - span, NOW, fewer)
+      expect(Math.ceil(span / (step * 1000))).toBeLessThanOrEqual(
+        fewer.buckets_max
+      )
+    }
+  )
+
+  it("never steps narrower than the session's bucket_min_seconds", () => {
+    const wider: AuditLimits = { ...LIMITS, bucket_min_seconds: 300 }
+    for (const span of spans) {
+      expect(
+        customBucketSeconds(NOW - span, NOW, wider)
+      ).toBeGreaterThanOrEqual(wider.bucket_min_seconds)
+    }
+    expect(customBucketSeconds(NOW - 48 * MINUTE, NOW, wider)).toBe(300)
   })
 })
 
@@ -228,7 +253,8 @@ describe("histogramBucketSeconds", () => {
     for (const preset of AUDIT_PRESETS) {
       expect(
         histogramBucketSeconds(
-          resolveWindow({ kind: "preset", id: preset.id }, NOW)
+          resolveWindow({ kind: "preset", id: preset.id }, NOW),
+          LIMITS
         )
       ).toBe(preset.stepSeconds)
     }
@@ -239,15 +265,20 @@ describe("histogramBucketSeconds", () => {
       { kind: "custom", sinceLocal: "2026-12-01T09:00", untilLocal: "" },
       NOW
     )
-    expect(histogramBucketSeconds(window)).toBe(
-      customBucketSeconds(Date.parse(window.since), Date.parse(window.until))
+    expect(histogramBucketSeconds(window, LIMITS)).toBe(
+      customBucketSeconds(
+        Date.parse(window.since),
+        Date.parse(window.until),
+        LIMITS
+      )
     )
   })
 
   it("draws nothing with an open since", () => {
     expect(
       histogramBucketSeconds(
-        resolveWindow({ kind: "custom", sinceLocal: "", untilLocal: "" }, NOW)
+        resolveWindow({ kind: "custom", sinceLocal: "", untilLocal: "" }, NOW),
+        LIMITS
       )
     ).toBeNull()
   })
@@ -258,10 +289,24 @@ describe("histogramBucketSeconds", () => {
       since: "2026-12-05T10:00:00.000Z",
       until: iso,
     })
-    expect(AUDIT_BUCKET_MIN_SECONDS).toBe(60)
-    expect(histogramBucketSeconds(at("2026-12-05T10:00:59.999Z"))).toBeNull()
-    expect(histogramBucketSeconds(at("2026-12-05T09:00:00.000Z"))).toBeNull()
-    expect(histogramBucketSeconds(at("2026-12-05T10:01:00.000Z"))).toBe(60)
+    expect(LIMITS.bucket_min_seconds).toBe(60)
+    expect(
+      histogramBucketSeconds(at("2026-12-05T10:00:59.999Z"), LIMITS)
+    ).toBeNull()
+    expect(
+      histogramBucketSeconds(at("2026-12-05T09:00:00.000Z"), LIMITS)
+    ).toBeNull()
+    expect(histogramBucketSeconds(at("2026-12-05T10:01:00.000Z"), LIMITS)).toBe(
+      60
+    )
+    // The narrowest bucket is the session's, not a number of the UI's own.
+    const wider: AuditLimits = { ...LIMITS, bucket_min_seconds: 120 }
+    expect(
+      histogramBucketSeconds(at("2026-12-05T10:01:59.999Z"), wider)
+    ).toBeNull()
+    expect(histogramBucketSeconds(at("2026-12-05T10:02:00.000Z"), wider)).toBe(
+      120
+    )
   })
 })
 

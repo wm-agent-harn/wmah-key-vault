@@ -23,14 +23,10 @@ import {
 import type { AuditFilters } from "@/lib/api"
 import type { AuditBucket, AuditBuckets } from "@/lib/api-types"
 import { bucketBounds, retentionBoundary, type Bounds } from "@/lib/audit-range"
-import {
-  ACCESS_RETENTION_DAYS,
-  AUDIT_BUCKET_MIN_SECONDS,
-  DISPLAY_TIME_ZONE_TAG,
-} from "@/lib/constants"
+import { ACCESS_RETENTION_DAYS, DISPLAY_TIME_ZONE_TAG } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
-import { useApi } from "@/session"
+import { useApi, useSession } from "@/session"
 
 // A failure (permission_denied or decrypt_failure, the overview's 거부·실패 signals) is the
 // one red on the chart, and never red alone: it is hatched and named in the legend.
@@ -325,6 +321,7 @@ export function AuditHistogram({
   onNarrow: (bounds: Bounds) => void
 }) {
   const api = useApi()
+  const limits = useSession().audit_limits
   const query = useQuery({
     queryKey: queryKeys.auditBuckets(filters, step ?? 0),
     queryFn: () => api.auditBuckets(filters, step ?? 0),
@@ -346,7 +343,7 @@ export function AuditHistogram({
       <CardContent>
         {step === null ? (
           <p data-testid="histogram-hidden" className="text-sm">
-            since 가 비어 있거나 기간이 {AUDIT_BUCKET_MIN_SECONDS}초보다 짧아
+            since 가 비어 있거나 기간이 {limits.bucket_min_seconds}초보다 짧아
             분포를 그리지 않습니다. 표는 그대로 검색합니다.
           </p>
         ) : (

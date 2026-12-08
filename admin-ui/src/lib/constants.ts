@@ -30,11 +30,9 @@ export const OWN_SERVICE_SEGMENT = "wmah-vault-admin"
 export const REVEAL_REASON_MAX_LENGTH = 500
 export const AUDIT_PAGE_MAX_LIMIT = 200
 
-// The audit histogram's counts (PostgreSQL only): the narrowest bucket it accepts, and the
-// most buckets one window may be cut into.
+// The audit histogram's counts (PostgreSQL only). The narrowest bucket it accepts and the
+// most buckets one window may be cut into come with the session (`audit_limits`).
 export const AUDIT_BUCKETS_PATH = `${AUDIT_PATH}/buckets`
-export const AUDIT_BUCKET_MIN_SECONDS = 60
-export const AUDIT_BUCKETS_MAX = 200
 
 // --- UI choices -------------------------------------------------------------------------
 
@@ -62,8 +60,10 @@ export const PROD_ENV = "prod"
 // The window behind the overview's "최근 24시간" column, as the backend counts it.
 export const OVERVIEW_WINDOW_HOURS = 24
 
-// How long wmah-data's audit sink keeps access rows in PostgreSQL (its default,
-// `VAULT_SINK_ACCESS_RETENTION_DAYS`); reveals and lifecycle rows are kept for good.
+// How long wmah-data's audit sink keeps access rows in PostgreSQL: the sink's default for
+// `VAULT_SINK_ACCESS_RETENTION_DAYS`, which wmah-data enforces and key-vault does not, so
+// this is the one restatement of it (a deployment that overrides the env is not followed);
+// reveals and lifecycle rows are kept for good.
 export const ACCESS_RETENTION_DAYS = 90
 
 // The audit screen's windows. Each resolves to [floor(now − seconds, step), ceil(now, step))

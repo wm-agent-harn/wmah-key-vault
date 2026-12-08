@@ -124,6 +124,20 @@ describe("source rules", () => {
     expect(count(text, label)).toBe(1 + allowed.length)
   })
 
+  it("takes the bucket limits from the session, and restates only wmah-data's retention", () => {
+    const constants = SOURCES["/src/lib/constants.ts"]
+    // The backend enforces both and serves them as the session's audit_limits.
+    for (const name of ["AUDIT_BUCKET_MIN_SECONDS", "AUDIT_BUCKETS_MAX"]) {
+      const found = Object.entries(SOURCES)
+        .filter(([, text]) => text.includes(name))
+        .map(([file]) => file)
+      expect(found, name).toEqual([])
+    }
+    // wmah-data's sink enforces it; key-vault does not, so the UI keeps one labelled copy.
+    expect(constants).toMatch(/export const ACCESS_RETENTION_DAYS = \d+/)
+    expect(constants).toContain("VAULT_SINK_ACCESS_RETENTION_DAYS")
+  })
+
   it("colours the key banner from the refusal, not a literal", () => {
     const shell = SOURCES["/src/components/app-shell.tsx"]
     const tag = shell.match(/<\w+\b[^<>]*data-testid="key-banner"[^<>]*>/)

@@ -1,9 +1,17 @@
 // Response shapes of the vault admin API (src/wm_runtime_vault/admin/app.py).
 
+// The limits GET /audit/buckets enforces: the narrowest bucket it accepts, and the most
+// buckets one window may be cut into.
+export type AuditLimits = {
+  bucket_min_seconds: number
+  buckets_max: number
+}
+
 export type Session = {
   user: string
   csrf: string
   key_prefix: string
+  audit_limits: AuditLimits
 }
 
 export type VersionView = {

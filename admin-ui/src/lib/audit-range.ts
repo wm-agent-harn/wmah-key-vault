@@ -3,9 +3,9 @@
 // derives a bound from the clock while it renders.
 
 import { localInputToIso, type AuditFilters } from "@/lib/api"
+import type { AuditLimits } from "@/lib/api-types"
 import {
   ACCESS_RETENTION_DAYS,
-  AUDIT_BUCKET_MIN_SECONDS,
   AUDIT_OPEN_UNTIL_STEP_SECONDS,
   AUDIT_PRESETS,
   CUSTOM_BUCKET_STEPS_SECONDS,
@@ -92,33 +92,42 @@ export function resolveWindow(range: AuditRange, nowMs: number): AuditWindow {
 }
 
 /**
- * 직접 지정's bar width: the smallest ladder step that cuts `[since, until)` into at most
- * CUSTOM_BUCKETS_MAX bars — past the ladder, whole days. For a window of at least
- * AUDIT_BUCKET_MIN_SECONDS the step is never longer than the window.
+ * 직접 지정's bar width: the smallest ladder step, no narrower than the backend's
+ * `bucket_min_seconds`, that cuts `[since, until)` into at most CUSTOM_BUCKETS_MAX bars,
+ * or the backend's `buckets_max` if that is fewer — past the ladder, whole days. While
+ * `bucket_min_seconds` is a ladder step, a window at least that long never gets a step
+ * longer than itself.
  */
-export function customBucketSeconds(sinceMs: number, untilMs: number): number {
+export function customBucketSeconds(
+  sinceMs: number,
+  untilMs: number,
+  limits: AuditLimits
+): number {
   const span = (untilMs - sinceMs) / MS_PER_SECOND
+  const most = Math.min(CUSTOM_BUCKETS_MAX, limits.buckets_max)
   for (const step of CUSTOM_BUCKET_STEPS_SECONDS) {
-    if (Math.ceil(span / step) <= CUSTOM_BUCKETS_MAX) return step
+    if (step >= limits.bucket_min_seconds && Math.ceil(span / step) <= most)
+      return step
   }
-  return (
-    Math.ceil(span / CUSTOM_BUCKETS_MAX / SECONDS_PER_DAY) * SECONDS_PER_DAY
-  )
+  return Math.ceil(span / most / SECONDS_PER_DAY) * SECONDS_PER_DAY
 }
 
 /**
  * The bucket step the histogram reads the window in, or null when it is not drawn: an
- * open `since` (from the first row kept) or a window shorter than the narrowest bucket —
- * which the backend would refuse, so nothing is sent.
+ * open `since` (from the first row kept) or a window shorter than the narrowest bucket the
+ * backend accepts (`limits`, from the session) — it would refuse it, so nothing is sent.
  */
-export function histogramBucketSeconds(window: AuditWindow): number | null {
+export function histogramBucketSeconds(
+  window: AuditWindow,
+  limits: AuditLimits
+): number | null {
   if (!window.since || !window.until) return null
   const sinceMs = Date.parse(window.since)
   const untilMs = Date.parse(window.until)
-  if (untilMs - sinceMs < AUDIT_BUCKET_MIN_SECONDS * MS_PER_SECOND) return null
+  if (untilMs - sinceMs < limits.bucket_min_seconds * MS_PER_SECOND) return null
   return window.range.kind === "preset"
     ? presetOf(window.range.id).stepSeconds
-    : customBucketSeconds(sinceMs, untilMs)
+    : customBucketSeconds(sinceMs, untilMs, limits)
 }
 
 /** A bucket's `[start, end)`: one step from its start, the last one cut at `until`. */

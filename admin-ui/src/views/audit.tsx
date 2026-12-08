@@ -32,7 +32,7 @@ import {
 } from "@/lib/audit-range"
 import { AUDIT_DEFAULT_PRESET, AUDIT_PAGE_SIZE } from "@/lib/constants"
 import { queryKeys } from "@/lib/query"
-import { useApi } from "@/session"
+import { useApi, useSession } from "@/session"
 
 // The first page carries the time it was read: 더 보기 adds older rows to the same
 // search, so it must not move the screen's 마지막 읽음.
@@ -71,6 +71,7 @@ function AppliedBar({
 
 export function AuditView() {
   const api = useApi()
+  const limits = useSession().audit_limits
   const queryClient = useQueryClient()
   // The window is resolved when it is applied and kept: rendering never reads the clock.
   const [appliedWindow, setAppliedWindow] = React.useState<AuditWindow>(() =>
@@ -87,7 +88,7 @@ export function AuditView() {
   }
   const searchKey = hashKey(queryKeys.audit(filters))
   // The histogram counts the same search over the same window; null = not drawn, not read.
-  const step = histogramBucketSeconds(appliedWindow)
+  const step = histogramBucketSeconds(appliedWindow, limits)
   const bucketsKey = hashKey(queryKeys.auditBuckets(filters, step ?? 0))
   const search = useInfiniteQuery({
     queryKey: queryKeys.audit(filters),
@@ -110,7 +111,7 @@ export function AuditView() {
       since: nextWindow.since,
       until: nextWindow.until,
     }
-    const nextStep = histogramBucketSeconds(nextWindow)
+    const nextStep = histogramBucketSeconds(nextWindow, limits)
     setAppliedWindow(nextWindow)
     setConditions(nextConditions)
     if (hashKey(queryKeys.audit(nextFilters)) === searchKey) {
