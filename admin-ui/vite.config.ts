@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
+import { gzipSync } from "node:zlib"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig, type Plugin, type ResolvedConfig } from "vite"
@@ -43,7 +44,8 @@ function woff2Only(): Plugin {
 }
 
 // Checks the files actually written — public/ copies included — so the build, and the e2e
-// lane that runs it, fail on Geist, a woff file or a CSS url() without its file (#112).
+// lane that runs it, fail on Geist, a woff file, a CSS url() without its file or a size
+// over its budget (#112).
 function distRules(): Plugin {
   let config: ResolvedConfig
   let written = false
@@ -75,6 +77,7 @@ function distRules(): Plugin {
           return {
             path: relative(outDir, file).split(sep).join("/"),
             bytes: content.length,
+            gzipBytes: gzipSync(content).length,
             text: content.toString("utf8"),
           }
         })

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  DIST_CSS_MAX_BYTES,
+  DIST_JS_CHUNK_MAX_BYTES,
+  DIST_JS_GZIP_MAX_BYTES,
+  DIST_TOTAL_MAX_BYTES,
   distSummary,
   distViolations,
   stripWoffSources,
@@ -44,16 +48,21 @@ describe("stripWoffSources", () => {
 
 const BASE = "/vault-admin/"
 
-function file(path: string, text = ""): DistFile {
-  return { path, bytes: text.length, text }
+// Sizes follow the text unless a test states them.
+function file(
+  path: string,
+  text = "",
+  sizes: Partial<Pick<DistFile, "bytes" | "gzipBytes">> = {}
+): DistFile {
+  return { path, bytes: text.length, gzipBytes: text.length, text, ...sizes }
 }
 
 // A dist as the build writes it: the woff2 a CSS url() names, the public/ copy.
 const CLEAN: DistFile[] = [
   file("index.html", `<script src="/vault-admin/assets/index-A1.js"></script>`),
   file("vite.svg", "<svg></svg>"),
-  file("assets/index-A1.js", "x".repeat(300)),
-  file("assets/vendor-B2.js", "x".repeat(500)),
+  file("assets/index-A1.js", "x".repeat(300), { gzipBytes: 30 }),
+  file("assets/vendor-B2.js", "x".repeat(500), { gzipBytes: 50 }),
   file("assets/x-400-normal-C3.woff2", "wOF2"),
   file(
     "assets/index-D4.css",
@@ -61,6 +70,11 @@ const CLEAN: DistFile[] = [
       `.icon{background:url("data:image/svg+xml;base64,PHN2Zy8+")}`
   ),
 ]
+
+// CLEAN's sizes, as the budgets read them.
+const CLEAN_BYTES = CLEAN.reduce((sum, f) => sum + f.bytes, 0)
+const CLEAN_JS_GZIP = 30 + 50
+const CLEAN_CSS = CLEAN.find((f) => f.path.endsWith(".css"))!.bytes
 
 describe("distViolations", () => {
   it("passes a clean dist", () => {
@@ -118,14 +132,78 @@ describe("distViolations", () => {
       "assets/extra-E5.css: url(/assets/x-400-normal-C3.woff2) names no file of the dist",
     ])
   })
+
+  it("passes a dist exactly at every size budget", () => {
+    const dist = [
+      file("assets/index-A1.js", "", {
+        bytes: DIST_JS_CHUNK_MAX_BYTES,
+        gzipBytes: DIST_JS_GZIP_MAX_BYTES,
+      }),
+      file("assets/index-D4.css", "", { bytes: DIST_CSS_MAX_BYTES }),
+      file("assets/x-400-normal-C3.woff2", "", {
+        bytes:
+          DIST_TOTAL_MAX_BYTES - DIST_JS_CHUNK_MAX_BYTES - DIST_CSS_MAX_BYTES,
+      }),
+    ]
+
+    expect(distViolations(dist, BASE)).toEqual([])
+  })
+
+  it("flags a JS chunk over its budget", () => {
+    const dist = [
+      ...CLEAN,
+      file("assets/big-G7.js", "", {
+        bytes: DIST_JS_CHUNK_MAX_BYTES + 1,
+        gzipBytes: 0,
+      }),
+    ]
+
+    expect(distViolations(dist, BASE)).toEqual([
+      `assets/big-G7.js: ${DIST_JS_CHUNK_MAX_BYTES + 1} B, over the ${DIST_JS_CHUNK_MAX_BYTES} B JS chunk budget`,
+    ])
+  })
+
+  it("flags the JS over its gzip budget", () => {
+    const dist = [
+      ...CLEAN,
+      file("assets/big-G7.js", "", { gzipBytes: DIST_JS_GZIP_MAX_BYTES }),
+    ]
+
+    expect(distViolations(dist, BASE)).toEqual([
+      `JS gzip ${CLEAN_JS_GZIP + DIST_JS_GZIP_MAX_BYTES} B, over the ${DIST_JS_GZIP_MAX_BYTES} B budget`,
+    ])
+  })
+
+  it("flags the CSS over its budget", () => {
+    const dist = [
+      ...CLEAN,
+      file("assets/big-G7.css", "", { bytes: DIST_CSS_MAX_BYTES }),
+    ]
+
+    expect(distViolations(dist, BASE)).toEqual([
+      `CSS ${CLEAN_CSS + DIST_CSS_MAX_BYTES} B, over the ${DIST_CSS_MAX_BYTES} B budget`,
+    ])
+  })
+
+  it("flags the dist over its total budget", () => {
+    const dist = [
+      ...CLEAN,
+      file("assets/big-G7.woff2", "", { bytes: DIST_TOTAL_MAX_BYTES }),
+    ]
+
+    expect(distViolations(dist, BASE)).toEqual([
+      `dist ${CLEAN_BYTES + DIST_TOTAL_MAX_BYTES} B, over the ${DIST_TOTAL_MAX_BYTES} B budget`,
+    ])
+  })
 })
 
 describe("distSummary", () => {
-  it("counts files, the largest JS chunk, CSS bytes, woff and Geist", () => {
-    const css = CLEAN.find((f) => f.path.endsWith(".css"))!
-
+  it("counts files, each size against its budget, woff and Geist", () => {
     expect(distSummary(CLEAN)).toBe(
-      `dist rules: 6 files, JS max chunk 500 B, CSS ${css.bytes} B, woff 0, geist 0`
+      `dist rules: 6 files, ${CLEAN_BYTES} B of ${DIST_TOTAL_MAX_BYTES}, ` +
+        `JS max chunk 500 B of ${DIST_JS_CHUNK_MAX_BYTES}, ` +
+        `JS gzip ${CLEAN_JS_GZIP} B of ${DIST_JS_GZIP_MAX_BYTES}, ` +
+        `CSS ${CLEAN_CSS} B of ${DIST_CSS_MAX_BYTES}, woff 0, geist 0`
     )
   })
 })
