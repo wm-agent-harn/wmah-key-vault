@@ -157,6 +157,19 @@ test.describe("overview", () => {
     const fromAudit = pgRows(
       "select count(distinct secret_path) from vault_audit.audit_events where is_lifecycle and event_type = 'secret_write'"
     )
+    // The lane has no sink, so writes by other specs reach Redis but never this table; the
+    // two counts can then meet by chance (e.g. when only some specs ran). One more path in
+    // Redis alone keeps them apart, whatever ran before.
+    if (Number(fromAudit[0]) === (await stream.pathCount())) {
+      const bob = await apiSignIn(lane.keyedUrl, "bob")
+      await apiWrite(
+        bob,
+        uniquePath("wmah-overview"),
+        uniqueValue("apart"),
+        false
+      )
+      await bob.context.dispose()
+    }
     const mark = await stream.mark()
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     const secrets = page.locator('[data-kpi="secrets"]')
