@@ -50,11 +50,13 @@ from tests.integration._docker_lane import (  # noqa: E402
 )
 from wm_runtime_vault.admin.app import create_app  # noqa: E402
 from wm_runtime_vault.admin.audit_pg import (  # noqa: E402
+    _OVERVIEW_COUNTS_SQL,
     AuditBucketsQuery,
     AuditFilters,
     AuditReader,
 )
 from wm_runtime_vault.admin.config import (  # noqa: E402
+    ADMIN_PROVENANCE,
     API_PREFIX,
     AUDIT_BUCKET_MIN_SECONDS,
     AUDIT_BUCKETS_MAX,
@@ -515,6 +517,27 @@ def test_the_24h_column_counts_one_closed_window_the_search_reproduces(
             connection.execute(
                 "delete from vault_audit.audit_events where secret_path = %s", (BOUNDARY_PATH,)
             )
+
+
+def test_the_overview_counts_are_one_row_with_both_bounds_on_an_empty_table(
+    audit_db: dict[str, Any],
+) -> None:
+    # No GROUP BY: with no row to count the statement still returns its one row, bounds
+    # included, and overview() reads the window from it. Emptied inside a transaction that
+    # is rolled back, so the other tests keep their rows.
+    params = {"window_hours": OVERVIEW_WINDOW_HOURS, "admin_provenance": ADMIN_PROVENANCE}
+    with psycopg.connect(audit_db["dsn"], row_factory=psycopg.rows.dict_row) as connection:
+        try:
+            connection.execute("delete from vault_audit.audit_events")
+            rows = connection.execute(_OVERVIEW_COUNTS_SQL, params).fetchall()
+        finally:
+            connection.rollback()
+    assert len(rows) == 1, rows
+    figures = dict(rows[0])
+    counted_at = figures.pop("counted_at")
+    assert counted_at.tzinfo is not None and counted_at.microsecond == 0
+    assert figures.pop("window_since") == counted_at - timedelta(hours=OVERVIEW_WINDOW_HOURS)
+    assert figures and set(figures.values()) == {0}, figures
 
 
 # --- audit buckets (kv#107) ---------------------------------------------------------------
