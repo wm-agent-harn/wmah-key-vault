@@ -7,9 +7,15 @@ import {
   AUDIT_PAGE_SIZE,
   AUDIT_PATH,
   AUDIT_PRESETS,
+  DISPLAY_TIME_ZONE,
   DISPLAY_TIME_ZONE_LABEL,
 } from "../src/lib/constants.ts"
-import { kstInputValue, kstTimestamp } from "./kst.ts"
+import {
+  browserTimeZone,
+  kstInputValue,
+  kstTimestamp,
+  NON_KST_ZONE,
+} from "./kst.ts"
 import { SEED_PAGER_ROWS, SEED_PATHS, SEED_REVEAL_REASON } from "./seed.ts"
 import {
   apiSignIn,
@@ -327,57 +333,65 @@ test("a row opens to every field the API returned, and an activation states its 
   await expect(page.locator("tr[data-entry-detail]")).toHaveCount(0)
 })
 
-test("a time window is sent with its offset and bounds the rows", async ({
-  page,
-  lane,
-}) => {
-  await signIn(page, lane.keyedUrl, "alice", "#/audit")
-  await expect(page.getByTestId("audit-row-count")).not.toHaveText("0")
-  // datetime-local inputs are read as KST wall clocks (common rule 8), whatever zone the
-  // browser is in: the request must carry the instants they name, with an offset.
-  const minuteAgo = (minutes: number) =>
-    Math.floor((Date.now() - minutes * 60_000) / 60_000) * 60_000
-  const [sinceAt, untilAt] = [minuteAgo(95), minuteAgo(55)]
-  await choosePreset(page, "직접 지정")
-  // ... and say so beside them.
-  for (const label of [
-    `since (이후, ${DISPLAY_TIME_ZONE_LABEL})`,
-    `until (이전, ${DISPLAY_TIME_ZONE_LABEL})`,
-  ]) {
-    await expect(page.getByLabel(label, { exact: true })).toBeVisible()
-  }
-  await page.getByLabel("since").fill(kstInputValue(sinceAt))
-  await page.getByLabel("until").fill(kstInputValue(untilAt))
-  const searched = page.waitForRequest(isSearch)
-  await page.getByRole("button", { name: "기간 적용" }).click()
-  const { since, until } = bounds(await searched)
-  expect(since).toBe(new Date(sinceAt).toISOString())
-  expect(until).toBe(new Date(untilAt).toISOString())
-  const expected = pgRows(
-    `select stream_entry_id from vault_audit.audit_events where occurred_at >= '${since}' ` +
-      `and occurred_at < '${until}' order by occurred_at desc, stream_entry_id desc`
-  )
-  expect(expected.length).toBeGreaterThan(0)
-  await expect(page.getByTestId("audit-row-count")).toHaveText(
-    String(expected.length)
-  )
-  expect(await rowIds(page)).toEqual(expected)
+// The browser runs outside KST here, so a datetime-local value read on the browser's own
+// clock would send another instant — on a KST host too.
+test.describe("직접 지정 outside KST", () => {
+  test.use({ timezoneId: NON_KST_ZONE })
 
-  // An empty until ends at the end of the minute 기간 적용 was pressed in, and says so.
-  await page.getByLabel("until").fill("")
-  const pressedAt = Date.now()
-  const open = page.waitForRequest(isSearch)
-  await page.getByRole("button", { name: "기간 적용" }).click()
-  const resolved = bounds(await open)
-  expect(resolved.since).toBe(since)
-  expect(resolved.until).toMatch(/Z$/)
-  expect(
-    Date.parse(resolved.until) % (AUDIT_OPEN_UNTIL_STEP_SECONDS * MS_PER_SECOND)
-  ).toBe(0)
-  expect(Date.parse(resolved.until)).toBeGreaterThanOrEqual(pressedAt)
-  await expect(page.getByTestId("audit-applied")).toContainText(
-    "(적용 시각 기준)"
-  )
+  test("a time window is sent with its offset and bounds the rows", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", "#/audit")
+    expect(await browserTimeZone(page)).not.toBe(DISPLAY_TIME_ZONE)
+    await expect(page.getByTestId("audit-row-count")).not.toHaveText("0")
+    // datetime-local inputs are read as KST wall clocks (common rule 8), whatever zone the
+    // browser is in: the request must carry the instants they name, with an offset.
+    const minuteAgo = (minutes: number) =>
+      Math.floor((Date.now() - minutes * 60_000) / 60_000) * 60_000
+    const [sinceAt, untilAt] = [minuteAgo(95), minuteAgo(55)]
+    await choosePreset(page, "직접 지정")
+    // ... and say so beside them.
+    for (const label of [
+      `since (이후, ${DISPLAY_TIME_ZONE_LABEL})`,
+      `until (이전, ${DISPLAY_TIME_ZONE_LABEL})`,
+    ]) {
+      await expect(page.getByLabel(label, { exact: true })).toBeVisible()
+    }
+    await page.getByLabel("since").fill(kstInputValue(sinceAt))
+    await page.getByLabel("until").fill(kstInputValue(untilAt))
+    const searched = page.waitForRequest(isSearch)
+    await page.getByRole("button", { name: "기간 적용" }).click()
+    const { since, until } = bounds(await searched)
+    expect(since).toBe(new Date(sinceAt).toISOString())
+    expect(until).toBe(new Date(untilAt).toISOString())
+    const expected = pgRows(
+      `select stream_entry_id from vault_audit.audit_events where occurred_at >= '${since}' ` +
+        `and occurred_at < '${until}' order by occurred_at desc, stream_entry_id desc`
+    )
+    expect(expected.length).toBeGreaterThan(0)
+    await expect(page.getByTestId("audit-row-count")).toHaveText(
+      String(expected.length)
+    )
+    expect(await rowIds(page)).toEqual(expected)
+
+    // An empty until ends at the end of the minute 기간 적용 was pressed in, and says so.
+    await page.getByLabel("until").fill("")
+    const pressedAt = Date.now()
+    const open = page.waitForRequest(isSearch)
+    await page.getByRole("button", { name: "기간 적용" }).click()
+    const resolved = bounds(await open)
+    expect(resolved.since).toBe(since)
+    expect(resolved.until).toMatch(/Z$/)
+    expect(
+      Date.parse(resolved.until) %
+        (AUDIT_OPEN_UNTIL_STEP_SECONDS * MS_PER_SECOND)
+    ).toBe(0)
+    expect(Date.parse(resolved.until)).toBeGreaterThanOrEqual(pressedAt)
+    await expect(page.getByTestId("audit-applied")).toContainText(
+      "(적용 시각 기준)"
+    )
+  })
 })
 
 test("a 직접 지정 value it cannot read is refused on its field, and nothing is searched", async ({
