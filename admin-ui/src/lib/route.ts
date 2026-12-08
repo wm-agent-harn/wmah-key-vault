@@ -11,7 +11,7 @@
 
 import { useSyncExternalStore } from "react"
 
-import { isOffsetInstant } from "@/lib/api"
+import { isOffsetInstant, isoToLocalInput, localInputToIso } from "@/lib/api"
 
 export type SecretRef = { env: string; service: string; secretName: string }
 
@@ -40,14 +40,31 @@ function secretFrom(segments: string[]): SecretRef | null {
   }
 }
 
-const MS_PER_SECOND = 1000
+// What follows a bound's date and time: an optional fraction, then the offset.
+const FRACTION_AND_OFFSET = /(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
 
-/** A bound 직접 지정 can hold exactly: an instant with an offset, on a whole second (its
- * KST wall clock to the second names it, so 새로고침 resends the same instant). */
+/** A bound 직접 지정 can hold exactly: an instant with an offset whose date and time are
+ * real ones (V8 reads `2026-02-30` as 2 March, which the backend refuses), and which the
+ * KST round trip 새로고침 makes — isoToLocalInput, then localInputToIso — gives back: a
+ * whole second, in a KST year of four digits. */
 function linkBoundMs(value: string): number | null {
   if (!isOffsetInstant(value)) return null
+  const spelled = value.replace(FRACTION_AND_OFFSET, "")
+  const spelledAsUtc = Date.parse(`${spelled}Z`)
+  if (
+    Number.isNaN(spelledAsUtc) ||
+    !new Date(spelledAsUtc).toISOString().startsWith(spelled)
+  )
+    return null
   const epochMs = Date.parse(value)
-  return Number.isInteger(epochMs / MS_PER_SECOND) ? epochMs : null
+  try {
+    const reread = Date.parse(localInputToIso(isoToLocalInput(value)))
+    return reread === epochMs ? epochMs : null
+  } catch (error) {
+    // localInputToIso refuses with a RangeError; anything else is a bug, not a link.
+    if (!(error instanceof RangeError)) throw error
+    return null
+  }
 }
 
 /** Both bounds, in order, or no link at all: anything else opens the default window.

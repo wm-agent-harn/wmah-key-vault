@@ -124,6 +124,24 @@ describe("routes", () => {
         "a raw + read as a space",
         `#/audit?since=2026-12-07T10:02:03+09:00&until=${UNTIL}`,
       ],
+      // 새로고침 reads the bounds back through 직접 지정's KST inputs, which hold neither a
+      // year past 9999 nor a day the month does not have (V8 reads 30 February as 2 March).
+      [
+        "until in the year 10000",
+        link({ since: SINCE, until: "+010000-01-01T00:00:00Z" }),
+      ],
+      [
+        "until in the year 10000 on the KST clock",
+        link({ since: SINCE, until: "9999-12-31T15:00:00Z" }),
+      ],
+      [
+        "since on a day the month does not have",
+        link({ since: "2026-02-30T00:00:00Z", until: UNTIL }),
+      ],
+      [
+        "since at hour 24",
+        link({ since: "2026-12-06T24:00:00Z", until: UNTIL }),
+      ],
     ])("open the default window for %s", (_case, hash) => {
       expect(parseRoute(hash)).toEqual({ name: "audit" })
     })
