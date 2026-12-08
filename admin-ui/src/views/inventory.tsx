@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query"
-import { FilePlusIcon, KeyRoundIcon } from "lucide-react"
+import { KeyRoundIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
 import { ActiveBadge, OwnSecretBadge } from "@/components/secret-badges"
-import { Button } from "@/components/ui/button"
 import {
   Empty,
   EmptyDescription,
@@ -22,6 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { DISPLAY_TIME_ZONE_LABEL } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
@@ -46,14 +46,8 @@ export function InventoryView() {
         <RefreshButton
           onRefresh={() => inventory.refetch()}
           fetching={inventory.isFetching}
+          readAt={inventory.dataUpdatedAt}
         />
-        <Button
-          size="sm"
-          render={<a href={routeHref({ name: "write", secret: null })} />}
-          nativeButton={false}
-        >
-          <FilePlusIcon data-icon="inline-start" />새 시크릿
-        </Button>
       </PageHeader>
       {inventory.isPending && <Skeleton className="h-48 w-full" />}
       {inventory.isError && <ErrorAlert error={inventory.error} />}
@@ -84,7 +78,7 @@ export function InventoryView() {
               <TableHead>경로</TableHead>
               <TableHead>상태</TableHead>
               <TableHead className="text-right">버전 수</TableHead>
-              <TableHead>활성화 시각</TableHead>
+              <TableHead>활성화 시각 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
               <TableHead>활성화한 사람</TableHead>
             </TableRow>
           </TableHeader>
@@ -94,7 +88,6 @@ export function InventoryView() {
                 key={secret.path}
                 data-path={secret.path}
                 data-own-secret={secret.own_secret}
-                className="data-[own-secret=true]:bg-destructive/5"
               >
                 <TableCell className="font-mono">
                   <a

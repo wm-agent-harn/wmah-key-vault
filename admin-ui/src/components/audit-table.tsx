@@ -1,4 +1,4 @@
-import { Badge } from "@/components/ui/badge"
+import { Status } from "@/components/status"
 import {
   Table,
   TableBody,
@@ -8,7 +8,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import type { AuditItem } from "@/lib/api-types"
-import { ADMIN_PROVENANCE } from "@/lib/constants"
+import { ADMIN_PROVENANCE, DISPLAY_TIME_ZONE_LABEL } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
 
 /** "keyless" when the event happened without the master key; "keyless-admin" when that
@@ -22,19 +22,19 @@ export function keylessKind(
 
 function KeyCell({ item }: { item: AuditItem }) {
   const kind = keylessKind(item)
-  if (kind === "keyless") return <Badge variant="destructive">키 없음</Badge>
+  if (kind === "keyless") return <Status kind="risk">키 없음</Status>
   if (kind === "keyless-admin")
-    return <Badge variant="secondary">키 없음 ({ADMIN_PROVENANCE})</Badge>
-  if (item.can_decrypt === true) return <Badge variant="outline">키 있음</Badge>
+    return <Status kind="neutral">키 없음 ({ADMIN_PROVENANCE})</Status>
+  if (item.can_decrypt === true) return <Status kind="ok">키 있음</Status>
   return <span className="text-muted-foreground">—</span>
 }
 
 export function AuditTable({ items }: { items: AuditItem[] }) {
   return (
-    <Table scrollLabel="감사 이벤트 표">
+    <Table scrollLabel="감사 이벤트 표" density="compact">
       <TableHeader>
         <TableRow>
-          <TableHead>시각</TableHead>
+          <TableHead>시각 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
           <TableHead>이벤트</TableHead>
           <TableHead>operation</TableHead>
           <TableHead>결과</TableHead>
@@ -55,7 +55,6 @@ export function AuditTable({ items }: { items: AuditItem[] }) {
               data-entry-id={item.stream_entry_id}
               data-keyless={kind ?? undefined}
               data-own-secret={item.own_secret || undefined}
-              className="data-[keyless=keyless]:bg-destructive/10 data-[own-secret=true]:bg-destructive/5"
             >
               <TableCell className="tabular-nums">
                 {formatTimestamp(item.occurred_at)}
@@ -67,9 +66,9 @@ export function AuditTable({ items }: { items: AuditItem[] }) {
                 {item.secret_path ??
                   (item.prefix ? `${item.prefix}/*` : "(전체)")}
                 {item.own_secret && (
-                  <Badge variant="outline" className="ml-1">
+                  <Status kind="warning" className="ml-2">
                     자기 시크릿
-                  </Badge>
+                  </Status>
                 )}
               </TableCell>
               <TableCell className="font-mono">{item.version ?? "—"}</TableCell>

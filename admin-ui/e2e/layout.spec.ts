@@ -1,0 +1,394 @@
+import type { Locator, Page } from "@playwright/test"
+
+import {
+  DISPLAY_TIME_ZONE,
+  DISPLAY_TIME_ZONE_LABEL,
+} from "../src/lib/constants.ts"
+import {
+  apiSignIn,
+  apiWrite,
+  expect,
+  signIn,
+  test,
+  uniquePath,
+  uniqueValue,
+} from "./fixtures.ts"
+
+// The #104 visual system, measured in the browser: the fonts actually rendered, no screen
+// wider than the window, the banner landmark, and the layout fixes of the #104 review.
+
+// Desktop, the sidebar's breakpoint side of a tablet, and a phone.
+const WIDTHS = [1280, 720, 400] as const
+const HEIGHT = 800
+// Shorter than the sidebar's content (328 px at 1280 wide), so the column must scroll.
+const SHORT_VIEWPORT = { width: 1280, height: 300 }
+// Tailwind gap-2: the space between the last-read stamp and 새로고침.
+const MIN_GAP_PX = 8
+// Common rule 9 and the A direction's density line: a table row is 40 px, an audit row
+// (the compact density) 32 px.
+const ROW_PX = { default: 40, compact: 32 } as const
+
+const path = uniquePath("wmah-layout")
+
+const SCREENS = [
+  { name: "overview", hash: "#/overview", ready: '[data-kpi="secrets"]' },
+  {
+    name: "inventory",
+    hash: "#/inventory",
+    ready: '[data-testid="inventory-count"]',
+  },
+  {
+    name: "secret detail",
+    hash: `#/secrets/${path}`,
+    ready: "tr[data-version]",
+  },
+  { name: "write", hash: "#/write", ready: "#write-value" },
+  { name: "audit", hash: "#/audit", ready: '[data-testid="audit-row-count"]' },
+] as const
+
+/** Moves between screens in place: the session-long list cache is kept. */
+async function goTo(page: Page, hash: string) {
+  await page.evaluate((next) => {
+    window.location.hash = next
+  }, hash)
+}
+
+type RenderedFont = {
+  familyName: string
+  postScriptName: string
+  isCustomFont: boolean
+  glyphCount: number
+}
+
+/** The font that drew most of a node's text, as Chromium reports it. */
+async function dominantFont(page: Page, selector: string) {
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await cdp.send("DOM.enable")
+    await cdp.send("CSS.enable")
+    const { root } = await cdp.send("DOM.getDocument")
+    const { nodeId } = await cdp.send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector,
+    })
+    const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId })
+    return fonts.reduce<RenderedFont | null>(
+      (most, font) =>
+        most === null || font.glyphCount > most.glyphCount ? font : most,
+      null
+    )
+  } finally {
+    await cdp.detach()
+  }
+}
+
+function isFont(
+  font: RenderedFont | null,
+  familyName: string,
+  postScriptName: string
+): boolean {
+  return (
+    font !== null &&
+    font.isCustomFont &&
+    (font.familyName.startsWith(familyName) ||
+      font.postScriptName.startsWith(postScriptName))
+  )
+}
+
+/** Distance between two boxes; negative when they overlap on both axes. */
+async function gapBetween(a: Locator, b: Locator): Promise<number> {
+  const first = await a.boundingBox()
+  const second = await b.boundingBox()
+  if (first === null || second === null) throw new Error("not laid out")
+  return Math.max(
+    second.x - (first.x + first.width),
+    first.x - (second.x + second.width),
+    second.y - (first.y + first.height),
+    first.y - (second.y + second.height)
+  )
+}
+
+test.describe("layout", () => {
+  test.beforeAll(async ({ lane }) => {
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, path, uniqueValue("layout-old"), false)
+    await apiWrite(bob, path, uniqueValue("layout-new"), true)
+    await bob.context.dispose()
+  })
+
+  test("Hangul text is IBM Plex Sans KR and the key prefix IBM Plex Mono", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    await expect(page.getByRole("heading", { name: "개요" })).toBeVisible()
+    // Fonts load as a screen needs their unicode ranges; the check is on what was drawn.
+    await expect
+      .poll(async () =>
+        isFont(
+          await dominantFont(page, "main h1"),
+          "IBM Plex Sans KR",
+          "IBMPlexSansKR"
+        )
+      )
+      .toBe(true)
+    await expect
+      .poll(async () =>
+        isFont(
+          await dominantFont(page, '[data-testid="key-prefix"] > span'),
+          "IBM Plex Mono",
+          "IBMPlexMono"
+        )
+      )
+      .toBe(true)
+  })
+
+  test("no screen is wider than the window", async ({ page, lane }) => {
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT })
+      for (const screen of SCREENS) {
+        await goTo(page, screen.hash)
+        await expect(page.locator(screen.ready).first()).toBeVisible()
+        // Every screen that shows read data says when it was read.
+        if (screen.name !== "write") {
+          await expect(page.getByTestId("last-read").first()).toBeVisible()
+        }
+        const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }))
+        expect(scrollWidth, `${screen.name} at ${width}px`).toBeLessThanOrEqual(
+          innerWidth
+        )
+      }
+    }
+  })
+
+  test("the main menu sits in the banner landmark", async ({ page, lane }) => {
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    await expect(
+      page.getByRole("banner").getByRole("navigation", { name: "주 메뉴" })
+    ).toBeVisible()
+  })
+
+  test("the recent-audit card keeps its stamp and 새로고침 apart (review #3)", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", `#/secrets/${path}`)
+    const card = page
+      .locator('[data-slot="card"]')
+      .filter({ hasText: "이 경로의 최근 감사" })
+    const stamp = card.getByTestId("last-read")
+    const refresh = card.getByRole("button", { name: "새로고침" })
+    await expect(stamp).toBeVisible()
+    await expect(refresh).toBeVisible()
+    expect(await gapBetween(stamp, refresh)).toBeGreaterThanOrEqual(MIN_GAP_PX)
+  })
+
+  test("the menu shows where 새 시크릿 and 새 버전 쓰기 are (review #13)", async ({
+    page,
+    lane,
+  }) => {
+    const style = (link: Locator) =>
+      link.evaluate((element) => {
+        const computed = getComputedStyle(element)
+        return {
+          boxShadow: computed.boxShadow,
+          textDecorationLine: computed.textDecorationLine,
+        }
+      })
+    await signIn(page, lane.keyedUrl, "alice", "#/write")
+    const newSecret = page.getByRole("link", { name: "새 시크릿", exact: true })
+    await expect(newSecret).toHaveAttribute("aria-current", "page")
+    const current = await style(newSecret)
+
+    await page.getByRole("link", { name: "개요", exact: true }).click()
+    await expect(page.getByRole("heading", { name: "개요" })).toBeVisible()
+    await expect(newSecret).not.toHaveAttribute("aria-current", "page")
+    expect(current).not.toEqual(await style(newSecret))
+
+    // A new version of a secret is written inside the inventory.
+    await goTo(page, `#/write/${path}`)
+    await expect(
+      page.getByRole("heading", { name: "새 버전 쓰기" })
+    ).toBeVisible()
+    await expect(
+      page
+        .getByRole("navigation", { name: "주 메뉴" })
+        .getByRole("link", { name: "인벤토리" })
+    ).toHaveAttribute("aria-current", "page")
+    await expect(newSecret).not.toHaveAttribute("aria-current", "page")
+  })
+
+  test("a short window scrolls the menu column, not the page (review #15)", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    await page.setViewportSize(SHORT_VIEWPORT)
+    await goTo(page, "#/audit")
+    await expect(page.getByTestId("audit-row-count")).toBeVisible()
+    const header = page.getByRole("banner")
+    // Preconditions that make the check able to fail: the column overflows (with or
+    // without the fix), and so does the page, so the window could scroll instead.
+    expect(
+      await header.evaluate(
+        (element) => element.scrollHeight > element.clientHeight
+      )
+    ).toBe(true)
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollHeight > window.innerHeight
+      )
+    ).toBe(true)
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+
+    const signOut = page.getByRole("button", { name: "로그아웃" })
+    await signOut.scrollIntoViewIfNeeded()
+    await expect(signOut).toBeInViewport()
+    expect(
+      await header.evaluate((element) => element.scrollTop)
+    ).toBeGreaterThan(0)
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  })
+
+  test("tables keep the ledger density, no centred cell, square corners (rule 9)", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    const densities = new Set<string>()
+    for (const screen of SCREENS) {
+      await goTo(page, screen.hash)
+      await expect(page.locator(screen.ready).first()).toBeVisible()
+      const { tables, rounded } = await page.evaluate(() => {
+        const height = (element: Element) =>
+          element.getBoundingClientRect().height
+        return {
+          tables: [...document.querySelectorAll("table")]
+            .filter((table) => table.getClientRects().length > 0)
+            .map((table) => {
+              // A row's height follows its content, so a copy of the first row with one
+              // character per cell measures the height the table gives a one-line row.
+              const first = table.querySelector("tbody tr")
+              let oneLine: number | null = null
+              if (first !== null) {
+                const copy = first.cloneNode(true) as HTMLTableRowElement
+                for (const cell of copy.children) cell.textContent = "x"
+                first.parentElement?.append(copy)
+                oneLine = height(copy)
+                copy.remove()
+              }
+              return {
+                density:
+                  table.closest("[data-density=compact]") === null
+                    ? ("default" as const)
+                    : ("compact" as const),
+                heads: [...table.querySelectorAll("thead tr")].map(height),
+                oneLine,
+                centred: [...table.querySelectorAll("th, td")]
+                  .filter((cell) =>
+                    getComputedStyle(cell).textAlign.includes("center")
+                  )
+                  .map((cell) => cell.textContent),
+              }
+            }),
+          rounded: [
+            ...document.querySelectorAll(
+              "button, input, select, textarea, [data-slot=card], [data-slot=badge], [data-slot=alert]"
+            ),
+          ]
+            .filter((element) => {
+              const style = getComputedStyle(element)
+              return [
+                style.borderTopLeftRadius,
+                style.borderTopRightRadius,
+                style.borderBottomRightRadius,
+                style.borderBottomLeftRadius,
+              ].some((radius) => radius !== "0px")
+            })
+            .map((element) => element.outerHTML.slice(0, 120)),
+        }
+      })
+      expect(rounded, screen.name).toEqual([])
+      for (const table of tables) {
+        densities.add(table.density)
+        const rowPx = ROW_PX[table.density]
+        expect(table.centred, screen.name).toEqual([])
+        expect(table.heads.length, screen.name).toBeGreaterThan(0)
+        for (const head of table.heads) {
+          expect(head, `${screen.name} header row`).toBeCloseTo(rowPx, 1)
+        }
+        if (table.oneLine !== null) {
+          expect(table.oneLine, `${screen.name} row`).toBeCloseTo(rowPx, 1)
+        }
+      }
+    }
+    // Both densities were measured: the audit table is the compact one.
+    expect([...densities].sort()).toEqual(["compact", "default"])
+  })
+})
+
+// Common rule 8: every time is absolute and in KST, whatever zone the browser is in. The
+// browser runs in another zone here, so a browser-local time would show.
+test.describe("times in KST", () => {
+  test.use({ timezoneId: "America/New_York" })
+
+  const KST_CLOCK = new Intl.DateTimeFormat("ko-KR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZone: DISPLAY_TIME_ZONE,
+  })
+  const KST_STAMP = new Intl.DateTimeFormat("ko-KR", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZone: DISPLAY_TIME_ZONE,
+  })
+
+  test("the read stamp and the time columns show KST", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", `#/secrets/${path}`)
+    expect(
+      await page.evaluate(
+        () => Intl.DateTimeFormat().resolvedOptions().timeZone
+      )
+    ).toBe("America/New_York")
+
+    const stamp = page.getByTestId("last-read").first()
+    await expect(stamp).toHaveText(new RegExp(` ${DISPLAY_TIME_ZONE_LABEL}$`))
+    const time = stamp.locator("time")
+    const readAt = new Date((await time.getAttribute("datetime")) ?? "")
+    // The time alone on the day of the read, with the date once that day is over.
+    expect([KST_CLOCK.format(readAt), KST_STAMP.format(readAt)]).toContain(
+      await time.textContent()
+    )
+
+    for (const name of ["생성", "활성화"]) {
+      await expect(
+        page.getByRole("columnheader", {
+          name: `${name} (${DISPLAY_TIME_ZONE_LABEL})`,
+          exact: true,
+        })
+      ).toBeVisible()
+    }
+    // The audit screen lists the lane's seeded rows.
+    await goTo(page, "#/audit")
+    await expect(
+      page.getByRole("columnheader", {
+        name: `시각 (${DISPLAY_TIME_ZONE_LABEL})`,
+        exact: true,
+      })
+    ).toBeVisible()
+  })
+})

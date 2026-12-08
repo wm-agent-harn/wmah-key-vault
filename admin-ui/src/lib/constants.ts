@@ -32,6 +32,12 @@ export const AUDIT_PAGE_MAX_LIMIT = 200
 
 // --- UI choices -------------------------------------------------------------------------
 
+// Every time on screen is an absolute time in KST, whatever zone the browser is in, and
+// 직접 지정 inputs are read (and labelled) in it too. Asia/Seoul has kept no daylight saving
+// time since 1988, so the one label names every instant the audit holds.
+export const DISPLAY_TIME_ZONE = "Asia/Seoul"
+export const DISPLAY_TIME_ZONE_LABEL = "KST"
+
 // How long a revealed value stays on screen before it is dropped from the DOM.
 export const REVEAL_AUTO_HIDE_SECONDS = 30
 export const REVEAL_COUNTDOWN_TICK_MS = 1000

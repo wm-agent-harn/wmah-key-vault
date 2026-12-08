@@ -25,6 +25,7 @@ import {
   SECRETS_PATH,
   SESSION_PATH,
 } from "@/lib/constants"
+import { instantOfWallClock } from "@/lib/format"
 
 export type Method = "GET" | "POST"
 
@@ -236,6 +237,31 @@ export function describeApiError(error: ApiError): ErrorDescription {
   return make("server", `서버 오류 (${status})`, "서버 로그를 확인하세요.")
 }
 
+export type MasterKeyCode = (typeof MASTER_KEY_CODES)[number]
+
+export type KeyBanner = {
+  variant: "warning" | "destructive"
+  title: string
+  detail: string
+}
+
+/**
+ * The shell's banner after a refusal for want of the master key — only for the codes in
+ * MASTER_KEY_CODES, the ones the client reports through onMasterKeyUnavailable. Running
+ * without the opt-in is a deployment's choice (warning); a configured key that fails to
+ * load is a fault (destructive).
+ */
+export function keyBannerFrom(error: ApiError): KeyBanner {
+  const { title, detail } = describeApiError(error)
+  const code = error.code as MasterKeyCode
+  switch (code) {
+    case "master_key_disabled":
+      return { variant: "warning", title, detail }
+    case "master_key_unavailable":
+      return { variant: "destructive", title, detail }
+  }
+}
+
 // --- requests -------------------------------------------------------------------------
 
 /** The fetch options for one request. Every non-GET carries the CSRF token. */
@@ -278,7 +304,7 @@ export type AuditFilters = {
   action: string
   operation: string
   result: string
-  // `<input type="datetime-local">` values: local wall-clock time, no offset.
+  // `<input type="datetime-local">` values: a KST wall-clock time, no offset.
   since: string
   until: string
 }
@@ -295,14 +321,20 @@ export const EMPTY_AUDIT_FILTERS: AuditFilters = {
   until: "",
 }
 
-/** A datetime-local value as an instant with an explicit offset — the backend refuses
- * a time without one. */
+// A datetime-local value: `2026-12-03T09:14`, seconds optional.
+const LOCAL_INPUT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/
+
+/** A datetime-local value — a KST wall clock, like every time on screen — as an instant
+ * with an explicit offset: the backend refuses a time without one. */
 export function localInputToIso(value: string): string {
-  const instant = new Date(value)
-  if (Number.isNaN(instant.getTime())) {
-    throw new RangeError("not a date and time")
-  }
-  return instant.toISOString()
+  const fields = LOCAL_INPUT.exec(value)
+  if (fields === null) throw new RangeError("not a date and time")
+  const [year, month, day, hour, minute, second] = fields
+    .slice(1)
+    .map((field) => Number(field ?? "0"))
+  const instant = instantOfWallClock({ year, month, day, hour, minute, second })
+  if (Number.isNaN(instant)) throw new RangeError("not a date and time")
+  return new Date(instant).toISOString()
 }
 
 export function auditSearchParams(

@@ -1,12 +1,7 @@
 import * as React from "react"
 import type { QueryClient } from "@tanstack/react-query"
 
-import {
-  ApiClient,
-  ApiError,
-  describeApiError,
-  type ErrorDescription,
-} from "@/lib/api"
+import { ApiClient, ApiError, keyBannerFrom, type KeyBanner } from "@/lib/api"
 import type { Session } from "@/lib/api-types"
 
 type SessionState =
@@ -24,7 +19,7 @@ type SessionApi = {
 type SessionContextValue = SessionApi & {
   state: SessionState
   // Shown under the header once a keyed operation is refused for want of the master key.
-  keyBanner: ErrorDescription | null
+  keyBanner: KeyBanner | null
 }
 
 const SessionContext = React.createContext<SessionContextValue | undefined>(
@@ -39,7 +34,7 @@ const SessionContext = React.createContext<SessionContextValue | undefined>(
 function createSessionApi(
   queryClient: QueryClient,
   setState: React.Dispatch<React.SetStateAction<SessionState>>,
-  setKeyBanner: React.Dispatch<React.SetStateAction<ErrorDescription | null>>
+  setKeyBanner: React.Dispatch<React.SetStateAction<KeyBanner | null>>
 ): SessionApi {
   let current: Session | null = null
 
@@ -62,7 +57,7 @@ function createSessionApi(
     onCsrfRejected: async () => {
       adopt(await api.readSession())
     },
-    onMasterKeyUnavailable: (error) => setKeyBanner(describeApiError(error)),
+    onMasterKeyUnavailable: (error) => setKeyBanner(keyBannerFrom(error)),
   })
 
   const signOut = async () => {
@@ -84,9 +79,7 @@ export function SessionProvider({
   children: React.ReactNode
 }) {
   const [state, setState] = React.useState<SessionState>({ status: "loading" })
-  const [keyBanner, setKeyBanner] = React.useState<ErrorDescription | null>(
-    null
-  )
+  const [keyBanner, setKeyBanner] = React.useState<KeyBanner | null>(null)
   const [sessionApi] = React.useState(() =>
     createSessionApi(queryClient, setState, setKeyBanner)
   )

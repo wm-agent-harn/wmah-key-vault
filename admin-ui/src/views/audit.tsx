@@ -20,7 +20,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { EMPTY_AUDIT_FILTERS, type AuditFilters } from "@/lib/api"
-import { AUDIT_PAGE_SIZE } from "@/lib/constants"
+import { AUDIT_PAGE_SIZE, DISPLAY_TIME_ZONE_LABEL } from "@/lib/constants"
 import { queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
 
@@ -148,6 +148,7 @@ export function AuditView() {
         <RefreshButton
           onRefresh={() => search.refetch()}
           fetching={search.isFetching}
+          readAt={search.dataUpdatedAt}
         />
       </PageHeader>
       <Card>
@@ -181,7 +182,9 @@ export function AuditView() {
                   />
                 ))}
                 <Field>
-                  <FieldLabel htmlFor="audit-since">since (이후)</FieldLabel>
+                  <FieldLabel htmlFor="audit-since">
+                    since (이후, {DISPLAY_TIME_ZONE_LABEL})
+                  </FieldLabel>
                   <Input
                     id="audit-since"
                     type="datetime-local"
@@ -190,7 +193,9 @@ export function AuditView() {
                   />
                 </Field>
                 <Field>
-                  <FieldLabel htmlFor="audit-until">until (이전)</FieldLabel>
+                  <FieldLabel htmlFor="audit-until">
+                    until (이전, {DISPLAY_TIME_ZONE_LABEL})
+                  </FieldLabel>
                   <Input
                     id="audit-until"
                     type="datetime-local"

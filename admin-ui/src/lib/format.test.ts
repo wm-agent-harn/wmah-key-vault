@@ -2,7 +2,16 @@ import { describe, expect, it } from "vitest"
 
 import { keylessKind } from "@/components/audit-table"
 import { isPaletteShortcut } from "@/components/command-palette"
-import { isOwnSecretPath, isOwnSecretService, isRollback } from "@/lib/format"
+import {
+  formatClock,
+  formatReadStamp,
+  formatTimestamp,
+  instantOfWallClock,
+  isOwnSecretPath,
+  isOwnSecretService,
+  isRollback,
+  wallClockOf,
+} from "@/lib/format"
 import { createQueryClient } from "@/lib/query"
 
 describe("own secrets", () => {
@@ -75,5 +84,104 @@ describe("createQueryClient", () => {
     expect(queries?.refetchOnReconnect).toBe(false)
     expect(queries?.refetchInterval).toBe(false)
     expect(queries?.retry).toBe(false)
+  })
+})
+
+// Instants written with KST's offset. The suite runs in whatever zone the host is in; the
+// screen shows KST in every one of them.
+const kst = (wallClock: string) => Date.parse(`${wallClock}+09:00`)
+
+describe("formatClock", () => {
+  it("is the KST time of day, 24-hour, to the second", () => {
+    expect(formatClock(kst("2026-12-03T09:04:07"))).toBe("09:04:07")
+    expect(formatClock(kst("2026-12-03T21:30:00"))).toBe("21:30:00")
+    expect(formatClock(Date.parse("2026-12-03T15:00:00Z"))).toBe("00:00:00")
+  })
+})
+
+describe("formatTimestamp", () => {
+  it("is the date and time in KST", () => {
+    expect(formatTimestamp("2026-12-02T15:30:00Z")).toBe(
+      "2026. 12. 03. 00:30:00"
+    )
+    expect(formatTimestamp("2026-12-03T09:14:27+09:00")).toBe(
+      "2026. 12. 03. 09:14:27"
+    )
+  })
+
+  it("keeps what it cannot read, and shows none as a dash", () => {
+    expect(formatTimestamp("not a time")).toBe("not a time")
+    expect(formatTimestamp(null)).toBe("—")
+  })
+})
+
+describe("wall clocks in KST", () => {
+  it("are what an instant shows in KST", () => {
+    expect(wallClockOf(Date.parse("2026-12-31T15:00:00Z"))).toEqual({
+      year: 2027,
+      month: 1,
+      day: 1,
+      hour: 0,
+      minute: 0,
+      second: 0,
+    })
+  })
+
+  it("name the instant back", () => {
+    for (const iso of [
+      "2026-12-05T10:00:00.000Z",
+      "2026-01-31T23:59:30.000Z",
+      "2026-07-01T00:00:00.000Z",
+    ]) {
+      expect(instantOfWallClock(wallClockOf(Date.parse(iso)))).toBe(
+        Date.parse(iso)
+      )
+    }
+  })
+
+  it("name no instant for a day or hour that does not exist", () => {
+    const valid = wallClockOf(kst("2026-02-28T10:00:00"))
+    expect(instantOfWallClock({ ...valid, day: 30 })).toBeNaN()
+    expect(instantOfWallClock({ ...valid, month: 13 })).toBeNaN()
+    expect(instantOfWallClock({ ...valid, hour: 24 })).toBeNaN()
+  })
+})
+
+describe("formatReadStamp", () => {
+  it("is the time alone on the day of the read", () => {
+    expect(
+      formatReadStamp(kst("2026-12-03T09:04:07"), kst("2026-12-03T23:59:59"))
+    ).toBe("09:04:07")
+    expect(
+      formatReadStamp(kst("2026-12-04T00:00:01"), kst("2026-12-04T00:00:02"))
+    ).toBe("00:00:01")
+  })
+
+  it("adds the date once the day of the read is over", () => {
+    // Read at 23:59:59, shown two seconds later — across midnight.
+    expect(
+      formatReadStamp(kst("2026-12-03T23:59:59"), kst("2026-12-04T00:00:01"))
+    ).toBe("2026. 12. 03. 23:59:59")
+    // Read the previous day, less than 24 hours before.
+    expect(
+      formatReadStamp(kst("2026-12-03T09:04:07"), kst("2026-12-04T08:00:00"))
+    ).toBe("2026. 12. 03. 09:04:07")
+  })
+
+  it("adds the date across a year boundary", () => {
+    expect(
+      formatReadStamp(kst("2026-12-31T23:30:00"), kst("2027-01-01T00:10:00"))
+    ).toBe("2026. 12. 31. 23:30:00")
+  })
+
+  it("judges the day in KST, not in UTC", () => {
+    // Same KST day (12-03), different UTC days (12-02 and 12-03).
+    expect(
+      formatReadStamp(kst("2026-12-03T00:30:00"), kst("2026-12-03T10:00:00"))
+    ).toBe("00:30:00")
+    // Different KST days (12-02 and 12-03), the same UTC day (12-02).
+    expect(
+      formatReadStamp(kst("2026-12-02T23:30:00"), kst("2026-12-03T08:00:00"))
+    ).toBe("2026. 12. 02. 23:30:00")
   })
 })

@@ -1,3 +1,4 @@
+import { expectAccessible } from "./accessibility.ts"
 import {
   apiSignIn,
   apiWrite,
@@ -41,11 +42,20 @@ test.describe("without the master key", () => {
     await page.getByRole("button", { name: "저장" }).click()
     const banner = page.getByTestId("key-banner")
     await expect(banner).toContainText("조회는 계속")
+    // No opt-in is the deployment's choice, not a fault: a warning, not red (A14).
+    await expect(banner).toHaveAttribute("data-variant", "warning")
     await expect(
       page.locator('[data-error-code="master_key_disabled"]')
     ).toBeVisible()
     await settle(page)
     expect(await stream.since(mark)).toEqual([])
+
+    // The warning banner and the refusal's ErrorAlert together, in both schemes — the
+    // keyed lane (a11y.spec) never shows the warning variant.
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme })
+      await expectAccessible(page, `refused write (${colorScheme})`)
+    }
 
     // Reads still work, and the banner stays up while they do.
     await page.getByRole("link", { name: "인벤토리" }).click()

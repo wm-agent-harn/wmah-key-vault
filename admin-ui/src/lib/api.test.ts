@@ -6,6 +6,7 @@ import {
   buildRequestInit,
   describeApiError,
   EMPTY_AUDIT_FILTERS,
+  keyBannerFrom,
   localInputToIso,
   NETWORK_ERROR_CODE,
   parseRetryAfter,
@@ -104,6 +105,22 @@ describe("describeApiError", () => {
   })
 })
 
+describe("keyBannerFrom", () => {
+  // A deployment without the opt-in is a choice; a configured key that fails to load is
+  // a fault. The text is describeApiError's, so the banner and the ErrorAlert agree.
+  it.each([
+    ["master_key_disabled", "warning", "마스터 키 없이 운영 중입니다"],
+    ["master_key_unavailable", "destructive", "마스터 키를 읽을 수 없습니다"],
+  ] as const)("%s is a %s banner", (code, variant, title) => {
+    const error = new ApiError(503, code, "server text", null)
+    const banner = keyBannerFrom(error)
+    expect(banner.variant).toBe(variant)
+    expect(banner.title).toBe(title)
+    expect(banner.detail).toBe(describeApiError(error).detail)
+    expect(banner.detail).toContain("조회는 계속")
+  })
+})
+
 describe("parseRetryAfter", () => {
   const now = Date.parse("2026-10-05T00:00:00Z")
 
@@ -167,16 +184,41 @@ describe("auditSearchParams", () => {
     })
   })
 
-  it("sends times with an explicit offset", () => {
+  it("sends times as instants with an explicit offset, read as KST", () => {
     const params = auditSearchParams(
       { ...EMPTY_AUDIT_FILTERS, since: "2026-10-05T09:30" },
       { limit: 10, cursor: null }
     )
-    expect(params.get("since")).toBe(new Date("2026-10-05T09:30").toISOString())
-    expect(params.get("since")).toMatch(/Z$/)
+    expect(params.get("since")).toBe("2026-10-05T00:30:00.000Z")
   })
 
   it("refuses a time it cannot read rather than dropping the filter", () => {
     expect(() => localInputToIso("not a time")).toThrow(RangeError)
+  })
+})
+
+describe("localInputToIso", () => {
+  it("reads a datetime-local value as a KST wall clock", () => {
+    expect(localInputToIso("2026-10-05T09:30")).toBe("2026-10-05T00:30:00.000Z")
+    expect(localInputToIso("2026-12-03T00:14:27")).toBe(
+      "2026-12-02T15:14:27.000Z"
+    )
+  })
+
+  it("keeps a year below 100 as written", () => {
+    // Not 1950. That far back the zone's offset is its local mean time, not +09:00.
+    expect(localInputToIso("0050-06-01T12:00")).toMatch(/^0050-06-01T03:/)
+  })
+
+  it("refuses a value that names no time", () => {
+    for (const value of [
+      "not a time",
+      "2026-02-30T10:00",
+      "2026-10-05T24:00",
+      "2026-10-05T09:30Z",
+      "2026-10-05",
+    ]) {
+      expect(() => localInputToIso(value), value).toThrow(RangeError)
+    }
   })
 })

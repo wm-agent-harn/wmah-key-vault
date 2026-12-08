@@ -315,7 +315,7 @@ systemctl --user restart wmah-vault-admin.service
 
 회전은 **새 버전 쓰기 → 활성 전환 → 소비자 재기동·검증 → 이전 버전 유지** 순서다(i27). UI 에는 삭제가 없다(i23).
 
-1. **새 버전 쓰기.** 「쓰기」(새 시크릿) 또는 시크릿 화면의 「새 버전 쓰기」. 버전 이름은 앱이
+1. **새 버전 쓰기.** 메뉴의 「새 시크릿」 또는 시크릿 화면의 「새 버전 쓰기」. 버전 이름은 앱이
    `rv_<UTC 시각>` 으로 붙인다(`store.py` `canonical_runtime_vault_version`). 「바로 활성화」를 끄면 버전만
    저장되고 활성 버전은 그대로다. 감사에는 `secret_write` 가 남는다. 값은 비어 있으면 안 되고 UTF-8 텍스트로
    최대 크기(0절 표)까지다(`400 value_required`, `413 value_too_large`).
@@ -435,7 +435,7 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
 
 「감사」 화면은 PostgreSQL `vault_audit.audit_events` 투영을 최신 순으로 한 페이지씩 보여 주고, 「더 보기」로 다음
 페이지를 연다(keyset 페이지, `admin/audit_pg.py`). 필터는 env, service, path, actor, action(`event_type`),
-operation, result(`outcome`), since, until 이다. UI 의 since/until 은 **운영자 PC 의 현지 시각**으로 넣는다.
+operation, result(`outcome`), since, until 이다. UI 의 since/until 은 **KST** 로 넣는다(운영자 PC 의 시간대와 무관).
 since 는 포함, until 은 제외다(`admin-ui/src/lib/api.ts`, `admin/audit_pg.py`).
 
 API 로 직접 볼 때(4절처럼 주소창): `since`·`until` 에는 오프셋이 있어야 한다. `Z` 를 쓰거나 `+` 를
@@ -617,7 +617,8 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 - 롤백 중에 한 평문 보기는 PG 에 사유 없이 적재되어 90일 prune 대상이 된다. 롤백 중에는 평문 보기를 피하고,
   했다면 따로 기록한다.
 
-시각: API 와 PG 의 `occurred_at` 은 UTC 다. UI 는 PC 의 시간대로 보여 준다(`admin-ui/src/lib/format.ts`).
+시각: API 와 PG 의 `occurred_at` 은 UTC 다. UI 는 PC 의 시간대와 무관하게 모든 시각을 KST 로 보여 주고 「KST」라고
+표기한다(`admin-ui/src/lib/constants.ts` `DISPLAY_TIME_ZONE`, `admin-ui/src/lib/format.ts`).
 
 ## 8. 수용 위험 기록
 

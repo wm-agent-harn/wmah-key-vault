@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import { FilePlusIcon, KeyRoundIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
-import { Badge } from "@/components/ui/badge"
+import { Status } from "@/components/status"
 import {
   Command,
   CommandDialog,
@@ -121,7 +121,7 @@ function PaletteContent({ go }: { go: (run: () => void) => void }) {
                 <KeyRoundIcon aria-hidden="true" />
                 <span className="truncate font-mono">{secret.path}</span>
                 {secret.own_secret && (
-                  <Badge variant="outline">자기 시크릿</Badge>
+                  <Status kind="warning">자기 시크릿</Status>
                 )}
               </CommandItem>
             ))}
