@@ -331,7 +331,8 @@ systemctl --user restart wmah-vault-admin.service
      활성화」에는 2단계의 확인 창(현재 → 대상)이 없어서, 바꾸기 전에 현재 버전(롤백 대상)을 보고 적어 둘 수 없다
      (`admin-ui/src/views/write.tsx`). kv#77 이전 코드가 남긴 행에는 이 필드가 여전히 없다(4절 2단계).
 2. **활성 전환.** 버전 표에서 새 버전 행의 「<버전> 활성화」 → 확인 창(현재 → 대상, 그리고 3단계의 적용 시점)
-   → 「<버전> 활성화」. 확인 창은 「취소」에 포커스를 두고 열린다. 감사의 `secret_activate` 에 `prior_active_version`(이 전환이 대체한 버전)이
+   → 「<버전> 활성화」. 확인 창은 「취소」에 포커스를 두고 열린다. 감사의
+   `secret_activate` 에 `prior_active_version`(이 전환이 대체한 버전)이
    남는다. 확인 창의 현재 버전을 적어 둔다. 그 버전이 롤백 대상이다.
 3. **소비자 재기동·검증.** 소비자는 기동할 때만 `wmah-secret-run` 이 manifest 를 풀어 **활성 버전**을 주입받는다
    (README 「Manifest format」). 그래서 전환만으로는 아무것도 바뀌지 않는다.
@@ -425,8 +426,8 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
    `git grep -lF 'prod/wmah-data/DATABASE_URL' -- manifests` 로 본다(2026-10-12 기준 10개, LAG 관리 앱 포함).
    관리 앱이 멈추면 UI 로 되돌릴 수 없다. 이때도 2절 「UI 없이 복구」처럼 CLI `activate` 로 다시 켠다.
 5. **다시 켜기.** 버전 표에서 켤 버전 행의 「<버전> 활성화」를 누른다. 확인 창은 4절 3단계와 같고 현재 버전은
-   「(없음)」이다. 끄기 전 버전으로 되돌리려면 `secret_deactivate` 행의 `prior_active_version` 을 고른다. 4절처럼
-   주소창에서 본다.
+   「(없음)」이다. 끄기 전 버전으로 되돌리려면 `secret_deactivate`
+   행의 `prior_active_version` 을 고른다. 4절처럼 주소창에서 본다.
 
    ```
    http://localhost:18443/vault-admin/api/audit?path=<env>/<service>/<NAME>&action=secret_deactivate&limit=5
@@ -446,8 +447,8 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
 
 「감사」 화면은 PostgreSQL `vault_audit.audit_events` 투영을 최신 순으로 한 페이지씩 보여 주고, 「더 보기」로 다음
 페이지를 연다(keyset 페이지, `admin/audit_pg.py`). 필터는 env, service, path, actor, action(`event_type`),
-operation, result(`outcome`), since, until 이다. UI 의 since/until(「직접 지정」)은 **KST** 로 넣는다(운영자 PC 의 시간대와 무관).
-since 는 포함, until 은 제외다(`admin-ui/src/lib/api.ts`, `admin/audit_pg.py`).
+operation, result(`outcome`), since, until 이다. UI 의 since/until(「직접 지정」)은 **KST** 로 넣는다(운영자
+PC 의 시간대와 무관). since 는 포함, until 은 제외다(`admin-ui/src/lib/api.ts`, `admin/audit_pg.py`).
 
 API 로 직접 볼 때(4절처럼 주소창): `since`·`until` 에는 오프셋이 있어야 한다. `Z` 를 쓰거나 `+` 를
 `%2B` 로 적는다. 그냥 `+` 를 쓰면 공백으로 풀려 422, 오프셋이 없으면 `400 invalid_time` 이다(실측).
@@ -513,9 +514,9 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 
 90일보다 오래된 기간을 리뷰하면 평문 보기와 lifecycle 행만 남아 있다. 감사 화면의 기간이 그보다 앞에서
 시작하면 분포 막대에 점선이 그어지고 「이 앞은 평문 보기·lifecycle 행만 남음 (access 90일 보존)」이 붙는다.
-점선 앞의 막대가 낮거나 비어 있는 것은 조용해서가 아니라 access 행이 지워졌기 때문이다. 90일은 wmah-data sink 의 기본값을 UI 가 옮겨 적은
-것이다(`admin-ui/src/lib/constants.ts` `ACCESS_RETENTION_DAYS`). 배포가 `VAULT_SINK_ACCESS_RETENTION_DAYS` 를
-바꾸면 이 표시는 따라가지 않는다.
+점선 앞의 막대가 낮거나 비어 있는 것은 조용해서가 아니라 access 행이 지워졌기 때문이다. 90일은 wmah-data
+sink 의 기본값을 UI 가 옮겨 적은 것이다(`admin-ui/src/lib/constants.ts` `ACCESS_RETENTION_DAYS`). 배포가
+`VAULT_SINK_ACCESS_RETENTION_DAYS` 를 바꾸면 이 표시는 따라가지 않는다.
 
 ### 신선도 — 화면이 최신인가
 
@@ -532,8 +533,8 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 인벤토리의 「활성 후 경과일」은 **지금 활성 버전이 활성화된 뒤** 지난 날 수다(인벤토리를 읽은 시각 기준, 날
 단위 내림). 롤백도 활성화라서 롤백하면 0일부터 다시 센다. 활성 버전이 없으면 「—」다. 머리글을 누르면 오래된
 것부터 → 최근 것부터 → 원래 순서로 바뀐다(활성 버전 없는 경로는 늘 맨 뒤). 90일을 **넘으면**(91일부터) 막대가
-경고색으로 바뀌고 「90일 넘음」 경고가 붙는다. 90일은 AWS Config `secretsmanager-secret-periodic-rotation` 규칙과 Security Hub
-SecretsManager.4 의 기본값이다. 표시일 뿐이다: 회전을 강제하거나 알리지 않는다. 회전 절차는 3절이다.
+경고색으로 바뀌고 「90일 넘음」 경고가 붙는다. 90일은 AWS Config `secretsmanager-secret-periodic-rotation` 규칙과
+Security Hub SecretsManager.4 의 기본값이다. 표시일 뿐이다: 회전을 강제하거나 알리지 않는다. 회전 절차는 3절이다.
 
 ### 「키 없는 접근」 KPI 읽기
 

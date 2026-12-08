@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import importlib.metadata
 import re
+import unicodedata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -486,6 +487,51 @@ def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_ri
     for row in rows:
         decision = row.rsplit("|", 2)[-2]
         assert re.search(r"\bi\d+\b|kv#\d+", decision), row
+
+
+def test_vault_admin_runbook_prose_wraps_at_116_columns() -> None:
+    """kv#112: edits had left prose lines of up to 142 columns. Every prose line — outside
+    code fences, list-indented ones included, and tables — fits 116 display columns (East
+    Asian Wide and Fullwidth characters, Hangul and 「」 among them, take two), except the
+    long lines that predate the kv#112 ledger work."""
+    # Prose unchanged since a1bbc75 peaked at 114 columns (p90 110, p95 112) when kv#112
+    # measured it; 116 is that peak plus one Hangul glyph.
+    max_columns = 116
+    # The pre-existing long lines, one stable substring each. kv#112's plan counted 8; two of
+    # those (`# 매개변수가 다른 항목 …`, `wmah_read_secret WM_RUNTIME_VAULT_REDIS_URL …`)
+    # sit inside list-indented ```bash fences: code, not prose.
+    allowed = (
+        "**그러면 터널로 들어간다.**",
+        "보다 약한 매개변수의 목록으로는 기동을 거부한다(kv#85)",
+        "공개 포트로도 초당 약 1회 추측할 수 있다",
+        "- [ ] (kv#86 이전 버전에서 올릴 때)",
+        "「바로 활성화」 쓰기로 남겼다",
+        "예를 들어 아래 명령은 64자를 만든다(실측)",
+    )
+
+    def columns(line: str) -> int:
+        return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in line)
+
+    prose: list[str] = []
+    fenced = False
+    for line in RUNBOOK.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and not line.lstrip().startswith("|"):
+            prose.append(line)
+    assert not fenced, "the runbook leaves a code fence open"
+
+    # Each allowed line is still there, once, and still needs the exception.
+    for key in allowed:
+        matches = [line for line in prose if key in line]
+        assert len(matches) == 1, (key, matches)
+        assert columns(matches[0]) > max_columns, key
+    too_long = [
+        (columns(line), line)
+        for line in prose
+        if columns(line) > max_columns and not any(key in line for key in allowed)
+    ]
+    assert too_long == []
 
 
 def _uvicorn_run_keywords() -> dict[str, object]:
