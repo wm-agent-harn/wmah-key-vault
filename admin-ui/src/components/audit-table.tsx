@@ -12,7 +12,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import type { AuditItem } from "@/lib/api-types"
-import { ADMIN_PROVENANCE, DISPLAY_TIME_ZONE_LABEL } from "@/lib/constants"
+import { ADMIN_PROVENANCE, DISPLAY_TIME_ZONE_TAG } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
 
 const COLUMN_COUNT = 11
@@ -85,7 +85,7 @@ export function AuditTable({ items }: { items: AuditItem[] }) {
           <TableHead>
             <span className="sr-only">원본</span>
           </TableHead>
-          <TableHead>시각 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
+          <TableHead>시각 {DISPLAY_TIME_ZONE_TAG}</TableHead>
           <TableHead>이벤트</TableHead>
           <TableHead>operation</TableHead>
           <TableHead>결과</TableHead>

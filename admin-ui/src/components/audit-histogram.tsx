@@ -26,7 +26,7 @@ import { bucketBounds, retentionBoundary, type Bounds } from "@/lib/audit-range"
 import {
   ACCESS_RETENTION_DAYS,
   AUDIT_BUCKET_MIN_SECONDS,
-  DISPLAY_TIME_ZONE_LABEL,
+  DISPLAY_TIME_ZONE_TAG,
 } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
@@ -75,7 +75,7 @@ function barsOf(data: AuditBuckets): Bar[] {
 function barName(bar: Bar): string {
   return (
     `${formatTimestamp(bar.bounds.since)}–${formatTimestamp(bar.bounds.until)} ` +
-    `(${DISPLAY_TIME_ZONE_LABEL}) 성공 ${bar.succeeded}건, 실패 ${bar.failed}건, ` +
+    `${DISPLAY_TIME_ZONE_TAG} 성공 ${bar.succeeded}건, 실패 ${bar.failed}건, ` +
     "이 구간으로 좁히기"
   )
 }
@@ -93,7 +93,7 @@ export function LatestReplicated({ at }: { at: string | null }) {
         <>
           가장 최근 복제된 이벤트{" "}
           <time dateTime={at}>{formatTimestamp(at)}</time>{" "}
-          {DISPLAY_TIME_ZONE_LABEL}
+          {DISPLAY_TIME_ZONE_TAG}
         </>
       )}
     </p>
@@ -221,8 +221,8 @@ function BucketTable({ bars }: { bars: Bar[] }) {
     <Table scrollLabel="구간별 건수 표" density="compact">
       <TableHeader>
         <TableRow>
-          <TableHead>시작 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
-          <TableHead>끝 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
+          <TableHead>시작 {DISPLAY_TIME_ZONE_TAG}</TableHead>
+          <TableHead>끝 {DISPLAY_TIME_ZONE_TAG}</TableHead>
           <TableHead className="text-right">합계</TableHead>
           <TableHead className="text-right">성공</TableHead>
           <TableHead className="text-right">실패</TableHead>
@@ -275,14 +275,14 @@ function Chart({
       <div className="flex justify-between gap-2 text-xs text-muted-foreground tabular-nums">
         <span>{formatTimestamp(data.since)}</span>
         <span>
-          {formatTimestamp(data.until)} ({DISPLAY_TIME_ZONE_LABEL})
+          {formatTimestamp(data.until)} {DISPLAY_TIME_ZONE_TAG}
         </span>
       </div>
       <Legend />
       {boundaryMs !== null && (
         <p data-testid="retention-boundary" className="text-sm">
           점선 {formatTimestamp(new Date(boundaryMs).toISOString())}{" "}
-          {DISPLAY_TIME_ZONE_LABEL} — 이 앞은 평문 보기·lifecycle 행만 남음
+          {DISPLAY_TIME_ZONE_TAG} — 이 앞은 평문 보기·lifecycle 행만 남음
           (access {ACCESS_RETENTION_DAYS}일 보존)
         </p>
       )}

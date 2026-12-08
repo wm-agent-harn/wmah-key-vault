@@ -430,7 +430,9 @@ test.describe("times in KST", () => {
     ).toBe("America/New_York")
 
     const stamp = page.getByTestId("last-read").first()
-    await expect(stamp).toHaveText(new RegExp(` ${DISPLAY_TIME_ZONE_LABEL}$`))
+    await expect(stamp).toHaveText(
+      new RegExp(` \\(${DISPLAY_TIME_ZONE_LABEL}\\)$`)
+    )
     const time = stamp.locator("time")
     const readAt = new Date((await time.getAttribute("datetime")) ?? "")
     // The time alone on the day of the read, with the date once that day is over.

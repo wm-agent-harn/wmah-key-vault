@@ -45,7 +45,7 @@ import {
 import type { SecretView as SecretData } from "@/lib/api-types"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import {
-  DISPLAY_TIME_ZONE_LABEL,
+  DISPLAY_TIME_ZONE_TAG,
   SECRET_RECENT_AUDIT_LIMIT,
 } from "@/lib/constants"
 import {
@@ -74,8 +74,8 @@ const STATE_LABELS: Record<VersionState, string> = {
 const VERSION_COLUMNS: { head: string; className?: string }[] = [
   { head: "버전" },
   { head: "상태" },
-  { head: `생성 (${DISPLAY_TIME_ZONE_LABEL})` },
-  { head: `활성화 (${DISPLAY_TIME_ZONE_LABEL})` },
+  { head: `생성 ${DISPLAY_TIME_ZONE_TAG}` },
+  { head: `활성화 ${DISPLAY_TIME_ZONE_TAG}` },
   { head: "동작", className: "text-right" },
 ]
 

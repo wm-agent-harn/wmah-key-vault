@@ -10,7 +10,7 @@ import {
   AUDIT_PRESETS,
   CUSTOM_BUCKET_STEPS_SECONDS,
   CUSTOM_BUCKETS_MAX,
-  DISPLAY_TIME_ZONE_LABEL,
+  DISPLAY_TIME_ZONE_TAG,
   type AuditPresetId,
 } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
@@ -149,7 +149,7 @@ export function describeWindow(window: AuditWindow): string {
     window.range.kind === "custom" && window.range.untilLocal === ""
       ? " (적용 시각 기준)"
       : ""
-  return `${since} ~ ${formatTimestamp(window.until)}${resolvedUntil} (${DISPLAY_TIME_ZONE_LABEL})`
+  return `${since} ~ ${formatTimestamp(window.until)}${resolvedUntil} ${DISPLAY_TIME_ZONE_TAG}`
 }
 
 // The search conditions besides the window, in the order the chips show them.

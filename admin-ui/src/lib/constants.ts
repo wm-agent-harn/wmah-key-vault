@@ -43,6 +43,9 @@ export const AUDIT_BUCKETS_MAX = 200
 // time since 1988, so the one label names every instant the audit holds.
 export const DISPLAY_TIME_ZONE = "Asia/Seoul"
 export const DISPLAY_TIME_ZONE_LABEL = "KST"
+// The one notation a time on screen carries — after a stamp, in a column head, in a
+// caption. Only the 직접 지정 input labels name the zone inside their own parentheses.
+export const DISPLAY_TIME_ZONE_TAG = `(${DISPLAY_TIME_ZONE_LABEL})`
 
 // How long a revealed value stays on screen before it is dropped from the DOM.
 export const REVEAL_AUTO_HIDE_SECONDS = 30

@@ -671,7 +671,7 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 - 롤백 중에 한 평문 보기는 PG 에 사유 없이 적재되어 90일 prune 대상이 된다. 롤백 중에는 평문 보기를 피하고,
   했다면 따로 기록한다.
 
-시각: API 와 PG 의 `occurred_at` 은 UTC 다. UI 는 PC 의 시간대와 무관하게 모든 시각을 KST 로 보여 주고 「KST」라고
+시각: API 와 PG 의 `occurred_at` 은 UTC 다. UI 는 PC 의 시간대와 무관하게 모든 시각을 KST 로 보여 주고 「(KST)」로
 표기한다(`admin-ui/src/lib/constants.ts` `DISPLAY_TIME_ZONE`, `admin-ui/src/lib/format.ts`).
 
 ## 8. 수용 위험 기록

@@ -28,7 +28,7 @@ import type { AuditBuckets, MasterKeySource, Overview } from "@/lib/api-types"
 import { presetOf, resolvePreset } from "@/lib/audit-range"
 import {
   ACCESS_RETENTION_DAYS,
-  DISPLAY_TIME_ZONE_LABEL,
+  DISPLAY_TIME_ZONE_TAG,
   LEDGER_SERIES_PRESET,
   OVERVIEW_WINDOW_HOURS,
 } from "@/lib/constants"
@@ -247,7 +247,7 @@ function OwnSecretWrites({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>시각 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
+                <TableHead>시각 {DISPLAY_TIME_ZONE_TAG}</TableHead>
                 <TableHead>이벤트</TableHead>
                 <TableHead>경로</TableHead>
                 <TableHead>버전</TableHead>

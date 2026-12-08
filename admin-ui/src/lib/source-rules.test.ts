@@ -103,6 +103,27 @@ describe("source rules", () => {
     expect(hour12).toEqual([])
   })
 
+  it("names the zone as DISPLAY_TIME_ZONE_TAG, bar the 직접 지정 input labels", () => {
+    const label = "DISPLAY_TIME_ZONE_LABEL"
+    // Each input names the zone it is read in inside its own parentheses.
+    const allowed = [
+      "since (이후, {DISPLAY_TIME_ZONE_LABEL})",
+      "until (이전, {DISPLAY_TIME_ZONE_LABEL})",
+    ]
+    const filters = "/src/components/audit-filters.tsx"
+    const found = Object.entries(SOURCES)
+      .filter(
+        ([file, text]) =>
+          file !== "/src/lib/constants.ts" && text.includes(label)
+      )
+      .map(([file]) => file)
+    expect(found).toEqual([filters])
+    const text = SOURCES[filters]
+    for (const literal of allowed) expect(text).toContain(literal)
+    // The import, and the two labels.
+    expect(count(text, label)).toBe(1 + allowed.length)
+  })
+
   it("colours the key banner from the refusal, not a literal", () => {
     const shell = SOURCES["/src/components/app-shell.tsx"]
     const tag = shell.match(/<\w+\b[^<>]*data-testid="key-banner"[^<>]*>/)

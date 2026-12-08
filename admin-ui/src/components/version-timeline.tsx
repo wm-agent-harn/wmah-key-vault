@@ -16,7 +16,7 @@ import { EMPTY_AUDIT_FILTERS, type ApiClient } from "@/lib/api"
 import type { VersionView } from "@/lib/api-types"
 import {
   AUDIT_PAGE_MAX_LIMIT,
-  DISPLAY_TIME_ZONE_LABEL,
+  DISPLAY_TIME_ZONE_TAG,
   VERSION_HISTORY_MAX_PAGES,
 } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
@@ -152,7 +152,7 @@ function HistoryList({ entries }: { entries: HistoryEntry[] }) {
   return (
     <ol
       data-testid="version-history-list"
-      aria-label={`활성 전환 이력 (${DISPLAY_TIME_ZONE_LABEL})`}
+      aria-label={`활성 전환 이력 ${DISPLAY_TIME_ZONE_TAG}`}
       className="flex flex-col gap-1 text-sm"
     >
       {entries.map((entry) => (
@@ -203,7 +203,7 @@ export function VersionTimeline({
         </CardTitle>
         <CardDescription>
           PostgreSQL 감사 투영의 활성 전환·끄기 행 · 줄마다 버전, 빗금은 꺼짐,
-          화살표 표시는 롤백 · 시각은 {DISPLAY_TIME_ZONE_LABEL}
+          화살표 표시는 롤백 · 시각 {DISPLAY_TIME_ZONE_TAG}
         </CardDescription>
         <CardAction>
           <RefreshButton
