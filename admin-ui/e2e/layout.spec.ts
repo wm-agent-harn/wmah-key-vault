@@ -31,10 +31,10 @@ const ROW_PX = { default: 40, compact: 32 } as const
 const RADIUS_EXCEPTIONS = ["[data-slot=switch]"] as const
 // Rule 9's one row exception (user decision, 2026-12-08): one text-xs line under one text-sm
 // line; a third line or more padding exceeds it. Measured at 1280 on 2026-12-08: each
-// two-line cell's own height (padding + content) 48 px, the active version row 49 px and
-// the active inventory row 48.5 px. The cells are bounded, not every row: an inactive
-// version row is 76.5 px at 1280 because its action cell wraps 「<버전>로 롤백」 and 평문
-// 보기 onto two lines (since #105, e4c1c3f) — a follow-up, outside this bound.
+// two-line cell's own height (padding + content) 48 px, every version row 48.5–49 px and
+// the active inventory row 48.5 px. Every version row is bounded, the inactive ones too:
+// their switch reads 롤백 or 활성화 without the version (user decision, 2026-12-08), since
+// 「<버전>로 롤백」 and 평문 보기 did not fit one line and wrapped the row to 76.5 px.
 const STACKED_ROW_MAX_PX = 49
 // The columns whose cells stack a second, text-xs line: key_id under the version, who
 // activated under when (the versions table and the inventory).
@@ -185,8 +185,8 @@ test.describe("layout", () => {
     page,
     lane,
   }) => {
-    // The widest rows it has: versions named rv_<UTC time>, 직전 활성, and a rollback
-    // button that names its version.
+    // The widest rows it has: versions named rv_<UTC time>, 직전 활성, a rollback and an
+    // activation switch.
     const versions = uniquePath("wmah-layout", "VERSIONS")
     const bob = await apiSignIn(lane.keyedUrl, "bob")
     await apiWrite(bob, versions, uniqueValue("first"), true)
@@ -343,7 +343,8 @@ test.describe("layout", () => {
     expect(page.viewportSize()?.width).toBe(WIDTHS[0])
     const densities = new Set<string>()
     const stacked: { screen: string; column: string; own: number }[] = []
-    const activeRows: { screen: string; height: number }[] = []
+    const boundedRows: { screen: string; inactive: boolean; height: number }[] =
+      []
     const measured: { screen: string; name: string | null; density: string }[] =
       []
     const leftAligned: string[] = []
@@ -473,8 +474,8 @@ test.describe("layout", () => {
               ...(row.closest("table")?.querySelectorAll("thead th") ?? []),
             ].map((head) => head.textContent?.trim() ?? "")
             return {
-              // The inventory row carries no data-active: it is this test's active secret.
-              active: row.getAttribute("data-active") !== "false",
+              // An inactive version row: it carries the 롤백 or 활성화 switch.
+              inactive: row.getAttribute("data-active") === "false",
               height: row.getBoundingClientRect().height,
               // A cell's own height — its padding and its content — so a taller cell
               // elsewhere in the row (the actions, when they wrap) cannot mask it.
@@ -505,14 +506,16 @@ test.describe("layout", () => {
         }
       )
       for (const row of rows) {
-        if (row.active)
-          activeRows.push({ screen: screen.name, height: row.height })
+        boundedRows.push({
+          screen: screen.name,
+          inactive: row.inactive,
+          height: row.height,
+        })
         for (const cell of row.cells)
           stacked.push({ screen: screen.name, ...cell })
       }
     }
-    // Rule 9's one row exception, measured on every two-line cell, and on the rows whose
-    // actions fit one line.
+    // Rule 9's one row exception, measured on every two-line cell and on every version row.
     expect(
       stacked.map((cell) => `${cell.screen} ${cell.column}`).sort()
     ).toEqual(
@@ -528,12 +531,17 @@ test.describe("layout", () => {
       expect(cell.own, name).toBeGreaterThan(ROW_PX.default)
       expect(cell.own, name).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
     }
-    expect(activeRows.map((row) => row.screen)).toEqual([
-      "inventory",
-      "secret detail",
+    // This test's secret: the active version, the older one it replaced (whose switch is a
+    // rollback), and its inventory row.
+    expect(boundedRows.map((row) => [row.screen, row.inactive])).toEqual([
+      ["inventory", false],
+      ["secret detail", false],
+      ["secret detail", true],
     ])
-    for (const row of activeRows)
-      expect(row.height, row.screen).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
+    for (const row of boundedRows) {
+      const name = `${row.screen} ${row.inactive ? "inactive" : "active"} row`
+      expect(row.height, name).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
+    }
     // Both densities were measured: the audit table is the compact one.
     expect([...densities].sort()).toEqual(["compact", "default"])
     // ... and so is the histogram's bucket table, opened above.

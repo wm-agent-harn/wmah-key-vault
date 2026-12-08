@@ -180,10 +180,11 @@ function Versions({
                         ) : (
                           <ZapIcon data-icon="inline-start" />
                         )}
-                        <span>
-                          <span className="font-mono">{version.version}</span>
-                          {rollback ? "로 롤백" : " 활성화"}
-                        </span>
+                        {/* The text names the action only: the 버전 cell on the same line
+                            and the accessible name above carry the version, and so the
+                            actions fit one line at 1280 (rule 9's row bound, #112 item 10;
+                            a versioned label wrapped the row to 76.5 px). */}
+                        {rollback ? "롤백" : "활성화"}
                       </Button>
                     )}
                     <Button

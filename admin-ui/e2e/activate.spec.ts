@@ -78,16 +78,20 @@ test.describe("secret detail and activation", () => {
       await expect(row).toHaveAttribute("data-version-state", state)
       await expect(row.locator(`[data-status="${state}"]`)).toHaveText(label)
     }
-    // A switch back to an older version is a rollback, to a newer one an activation; the
-    // button says which, and to what — in its text, not only its name.
+    // A switch back to an older version is a rollback, to a newer one an activation. The
+    // button's text says which; its name adds to what. The version stays out of the text
+    // so the row's actions fit one line at 1280 (#112 item 10): the row's 버전 cell shows it.
     for (const written of [v1, v2]) {
+      const row = page.locator(`tr[data-version="${written.version}"]`)
       await expect(
-        page.getByRole("button", { name: `${written.version}로 롤백` })
-      ).toHaveText(`${written.version}로 롤백`)
+        row.getByRole("button", { name: `${written.version}로 롤백` })
+      ).toHaveText("롤백")
     }
     await expect(
-      page.getByRole("button", { name: `${v4.version} 활성화` })
-    ).toHaveText(`${v4.version} 활성화`)
+      page
+        .locator(`tr[data-version="${v4.version}"]`)
+        .getByRole("button", { name: `${v4.version} 활성화` })
+    ).toHaveText("활성화")
     // The active version offers no switch.
     await expect(
       page
