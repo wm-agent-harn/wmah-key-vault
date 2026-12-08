@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { AUDIT_PATH } from "../src/lib/constants.ts"
+import { AUDIT_BUCKETS_PATH, AUDIT_PATH } from "../src/lib/constants.ts"
 import {
   apiSignIn,
   apiWrite,
@@ -10,6 +10,7 @@ import {
   test,
   uniquePath,
   uniqueValue,
+  type Traffic,
 } from "./fixtures.ts"
 
 // Every read the UI makes is an audit event, so the UI must not read on its own. Each
@@ -20,6 +21,13 @@ import {
 
 const path = uniquePath("wmah-refresh")
 const HOUR = "01:00:00"
+
+/** The requests sent to exactly this API path (never another path under it). */
+function sentTo(traffic: Traffic, since: number, pathname: string) {
+  return traffic
+    .apiRequests(since)
+    .filter((request) => new URL(request.url).pathname === pathname)
+}
 
 async function blurAndRefocus(page: Page) {
   // A real tab switch, which Chromium reports to the page as hidden → visible…
@@ -56,17 +64,26 @@ test.describe("no automatic re-reads", () => {
     await bob.context.dispose()
   })
 
+  // `seriesReads`: the PostgreSQL bucket reads one 새로고침 makes besides the screen's own
+  // (the overview's ledger sparklines).
   const screens = [
-    { name: "overview", hash: "#/overview", ready: '[data-kpi="secrets"]' },
+    {
+      name: "overview",
+      hash: "#/overview",
+      ready: '[data-testid="series-keyless"]',
+      seriesReads: 1,
+    },
     {
       name: "inventory",
       hash: "#/inventory",
       ready: `tr[data-path="${path}"]`,
+      seriesReads: 0,
     },
     {
       name: "secret detail",
       hash: `#/secrets/${path}`,
       ready: "tr[data-active=true]",
+      seriesReads: 0,
     },
   ]
 
@@ -99,6 +116,13 @@ test.describe("no automatic re-reads", () => {
       // Control: an explicit refresh is a read, and this measurement sees it.
       await page.getByRole("button", { name: "새로고침" }).first().click()
       await expect.poll(() => stream.length()).toBeGreaterThan(before)
+      await expect
+        .poll(() => sentTo(traffic, since, AUDIT_BUCKETS_PATH).length)
+        .toBe(screen.seriesReads)
+      await settle(page)
+      expect(sentTo(traffic, since, AUDIT_BUCKETS_PATH)).toHaveLength(
+        screen.seriesReads
+      )
     })
   }
 
@@ -111,6 +135,7 @@ test.describe("no automatic re-reads", () => {
     await page.clock.install()
     await signIn(page, lane.keyedUrl, "alice", "#/audit")
     await expect(page.getByTestId("audit-row-count")).toBeVisible()
+    await expect(page.getByTestId("histogram-total")).toBeVisible()
     await settle(page)
     const before = await stream.length()
     const since = Date.now()
@@ -127,23 +152,23 @@ test.describe("no automatic re-reads", () => {
     ).toEqual([])
     expect(await stream.length()).toBe(before)
 
-    // Control: 새로고침 searches again — the table's own path only, so a request under
-    // it (another endpoint) is never counted as a table read — and the vault stream,
-    // which an audit search does not touch, stays where it was. Twice, without moving the
-    // clock: the second press finds the window unchanged and re-reads it in place.
-    const searches = () =>
-      traffic
-        .apiRequests(since)
-        .filter((request) => new URL(request.url).pathname === AUDIT_PATH)
+    // Control: 새로고침 searches again and counts again — each on its own path, matched
+    // exactly — and the vault stream, which neither touches, stays where it was. Twice,
+    // without moving the clock: the second press finds the window unchanged and re-reads
+    // table and histogram in place.
+    const searches = () => sentTo(traffic, since, AUDIT_PATH)
+    const counts = () => sentTo(traffic, since, AUDIT_BUCKETS_PATH)
     const refresh = page.getByRole("button", { name: "새로고침" })
     for (const expected of [1, 2]) {
       await refresh.click()
       await expect.poll(() => searches().length).toBe(expected)
+      await expect.poll(() => counts().length).toBe(expected)
       await expect(refresh).toBeEnabled()
     }
     await settle(page)
     expect(searches()).toHaveLength(2)
-    expect(traffic.apiRequests(since)).toHaveLength(2)
+    expect(counts()).toHaveLength(2)
+    expect(traffic.apiRequests(since)).toHaveLength(4)
     expect(await stream.length()).toBe(before)
   })
 })

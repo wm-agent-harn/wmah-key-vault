@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 import traceback
 from collections.abc import Awaitable, Callable, Iterator
@@ -40,12 +41,19 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from wm_runtime_vault.admin import auth
 from wm_runtime_vault.admin._log import log_event
-from wm_runtime_vault.admin.audit_pg import AuditCursor, AuditFilters, AuditReader
+from wm_runtime_vault.admin.audit_pg import (
+    AuditBucketsQuery,
+    AuditCursor,
+    AuditFilters,
+    AuditReader,
+)
 from wm_runtime_vault.admin.config import (
     ADMIN_PROVENANCE,
     ADMIN_SERVICE_SEGMENT,
     ALLOWED_HOSTNAMES,
     API_PREFIX,
+    AUDIT_BUCKETS_MAX,
+    AUDIT_BUCKET_MIN_SECONDS,
     AUDIT_PAGE_DEFAULT_LIMIT,
     AUDIT_PAGE_MAX_LIMIT,
     AUTH_PREFIX,
@@ -714,6 +722,60 @@ def create_app(
                 since=since,
                 until=until,
                 cursor=position,
+            )
+        )
+
+    @app.get(f"{API_PREFIX}/audit/buckets")
+    async def audit_buckets(
+        _user: str = Depends(_current_user),
+        env: str | None = None,
+        service: str | None = None,
+        path: str | None = None,
+        actor: str | None = None,
+        action: str | None = None,
+        operation: str | None = None,
+        result: str | None = None,
+        since: datetime = Query(),
+        until: datetime = Query(),
+        bucket_seconds: int = Query(ge=AUDIT_BUCKET_MIN_SECONDS),
+    ) -> dict[str, Any]:
+        # PostgreSQL only, like the search: counting the projection never reads the vault.
+        for name, moment in (("since", since), ("until", until)):
+            if moment.tzinfo is None:
+                raise ApiError(400, "invalid_time", f"{name} must carry a UTC offset")
+        try:
+            _refuse_nul(*(v for v in (env, service, path, actor, action, operation, result) if v))
+        except ValueError:
+            raise ApiError(
+                400, "invalid_filter", "filters must not contain NUL (0x00)"
+            ) from None
+        span_seconds = (until - since).total_seconds()
+        # A stride longer than the window is refused too: it can only ever be one bar, and
+        # past PostgreSQL's interval range it would surface as a driver error (a 500).
+        if span_seconds <= 0 or bucket_seconds > span_seconds:
+            raise ApiError(
+                400,
+                "invalid_range",
+                "until must be after since, and bucket_seconds no longer than until - since",
+            )
+        if math.ceil(span_seconds / bucket_seconds) > AUDIT_BUCKETS_MAX:
+            raise ApiError(
+                400,
+                "too_many_buckets",
+                f"a window is cut into at most {AUDIT_BUCKETS_MAX} buckets",
+            )
+        return await audit.buckets(
+            AuditBucketsQuery(
+                since=since,
+                until=until,
+                bucket_seconds=bucket_seconds,
+                env=env,
+                service=service,
+                path=path,
+                actor=actor,
+                action=action,
+                operation=operation,
+                result=result,
             )
         )
 

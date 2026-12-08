@@ -116,6 +116,10 @@ OWN_SECRET_RECENT_LIMIT = 20
 PROVENANCE_TOP_LIMIT = 4
 # The window behind every "(24h)" figure, as ops-console's vault read-model counts it.
 OVERVIEW_WINDOW_HOURS = 24
+# The audit histogram (GET {API_PREFIX}/audit/buckets): the narrowest bucket, and the most
+# buckets one window may be cut into.
+AUDIT_BUCKET_MIN_SECONDS = 60
+AUDIT_BUCKETS_MAX = 200
 PG_CONNECT_TIMEOUT_SECONDS = 5
 
 _REDIS_URL_SCHEMES = frozenset({"redis", "rediss", "unix"})

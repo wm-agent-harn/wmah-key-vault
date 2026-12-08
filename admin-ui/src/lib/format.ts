@@ -1,4 +1,8 @@
-import { DISPLAY_TIME_ZONE, OWN_SERVICE_SEGMENT } from "@/lib/constants"
+import {
+  DISPLAY_TIME_ZONE,
+  OWN_SERVICE_SEGMENT,
+  ROTATION_AGE_WARN_DAYS,
+} from "@/lib/constants"
 
 /** `<env>/wmah-vault-admin/<NAME>` — the app's own secrets, applied at its next restart. */
 export function isOwnSecretPath(path: string | null): boolean {
@@ -196,4 +200,26 @@ export function isRollback(
   const candidate = versions.find((item) => item.version === target)
   if (!active || !candidate) return false
   return candidate.created_at < active.created_at
+}
+
+const MS_PER_DAY = 86_400_000
+
+/**
+ * 활성 후 경과일: whole days from the active version's activation to `readAtMs` (the read
+ * the screen shows), never below 0 (a clock behind the server's). A rollback re-stamps the
+ * version it returns to, so it starts the count again. No activation → null.
+ */
+export function rotationAgeDays(
+  activatedAt: string | null,
+  readAtMs: number
+): number | null {
+  if (activatedAt === null) return null
+  const activated = Date.parse(activatedAt)
+  if (Number.isNaN(activated)) return null
+  return Math.max(0, Math.floor((readAtMs - activated) / MS_PER_DAY))
+}
+
+/** More than ROTATION_AGE_WARN_DAYS whole days: 90 is fine, 91 is past it. */
+export function rotationAgeWarn(days: number | null): boolean {
+  return days !== null && days > ROTATION_AGE_WARN_DAYS
 }

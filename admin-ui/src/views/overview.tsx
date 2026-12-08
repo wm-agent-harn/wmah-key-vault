@@ -1,8 +1,10 @@
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, type UseQueryResult } from "@tanstack/react-query"
 import { TriangleAlertIcon } from "lucide-react"
 
+import { LatestReplicated } from "@/components/audit-histogram"
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
+import { Sparkline } from "@/components/sparkline"
 import { Status, type StatusKind } from "@/components/status"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
@@ -21,14 +23,17 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { MasterKeySource, Overview } from "@/lib/api-types"
+import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
+import type { AuditBuckets, MasterKeySource, Overview } from "@/lib/api-types"
+import { presetOf, resolvePreset } from "@/lib/audit-range"
 import {
   ACCESS_RETENTION_DAYS,
   DISPLAY_TIME_ZONE_LABEL,
+  LEDGER_SERIES_PRESET,
   OVERVIEW_WINDOW_HOURS,
 } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
-import { LEDGER_ROWS, ledgerVerdict } from "@/lib/ledger"
+import { LEDGER_ROWS, ledgerVerdict, type LedgerRow } from "@/lib/ledger"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
 import { useApi } from "@/session"
@@ -79,7 +84,32 @@ function InventoryFigures({ inventory }: { inventory: Overview["inventory"] }) {
   )
 }
 
-function Ledger({ data }: { data: Overview }) {
+// The ledger's sparklines: the whole audit projection over this preset, in its steps.
+const SERIES_PRESET = presetOf(LEDGER_SERIES_PRESET)
+
+type Series = UseQueryResult<AuditBuckets>
+
+function SeriesCell({ row, series }: { row: LedgerRow; series: Series }) {
+  const count = row.series
+  if (count === undefined || !series.isSuccess) {
+    return <span className="text-muted-foreground">—</span>
+  }
+  const values = series.data.buckets.map((bucket) => bucket[count])
+  return (
+    <span className="inline-flex items-center justify-end gap-2">
+      <Sparkline
+        values={values}
+        spanLabel={SERIES_PRESET.label}
+        stepSeconds={series.data.bucket_seconds}
+      />
+      <span data-testid={`series-${row.id}`} className="min-w-8">
+        {values.reduce((sum, value) => sum + value, 0)}
+      </span>
+    </span>
+  )
+}
+
+function Ledger({ data, series }: { data: Overview; series: Series }) {
   return (
     <Table scrollLabel="점검 원장 표">
       <TableHeader>
@@ -88,6 +118,7 @@ function Ledger({ data }: { data: Overview }) {
           <TableHead className="text-right">
             최근 {OVERVIEW_WINDOW_HOURS}시간
           </TableHead>
+          <TableHead className="text-right">{SERIES_PRESET.label}</TableHead>
           <TableHead className="text-right">
             전체{" "}
             <span className="font-normal text-muted-foreground">
@@ -129,6 +160,9 @@ function Ledger({ data }: { data: Overview }) {
                 ) : (
                   <span className="text-muted-foreground">—</span>
                 )}
+              </TableCell>
+              <TableCell className="text-right">
+                <SeriesCell row={row} series={series} />
               </TableCell>
               <TableCell className="text-right">
                 <span data-kpi={row.total.kpi}>
@@ -254,7 +288,7 @@ function OwnSecretWrites({
   )
 }
 
-function OverviewBody({ data }: { data: Overview }) {
+function OverviewBody({ data, series }: { data: Overview; series: Series }) {
   return (
     <div className="flex flex-col gap-4">
       <p className="flex flex-wrap items-center gap-2 text-sm">
@@ -285,12 +319,17 @@ function OverviewBody({ data }: { data: Overview }) {
         <CardHeader>
           <CardTitle>점검 원장</CardTitle>
           <CardDescription>
-            판정은 최근 {OVERVIEW_WINDOW_HOURS}시간 수치로 내립니다. 전체는
-            PostgreSQL 감사 투영에 남은 모든 행입니다.
+            판정은 최근 {OVERVIEW_WINDOW_HOURS}시간 수치로 내립니다.{" "}
+            {SERIES_PRESET.label} 칸은 {SERIES_PRESET.label} 추이와 그 합계,
+            전체는 PostgreSQL 감사 투영에 남은 모든 행입니다.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <Ledger data={data} />
+        <CardContent className="flex flex-col gap-3">
+          <Ledger data={data} series={series} />
+          {series.isError && <ErrorAlert error={series.error} />}
+          {series.isSuccess && (
+            <LatestReplicated at={series.data.latest_event_at} />
+          )}
         </CardContent>
       </Card>
 
@@ -317,6 +356,21 @@ export function OverviewView() {
     staleTime: Infinity,
     gcTime: Infinity,
   })
+  // The ledger's sparklines: PostgreSQL only, read with the overview and on its 새로고침.
+  // The window is resolved when the read is made, never while rendering.
+  const series = useQuery({
+    queryKey: queryKeys.overviewSeries,
+    queryFn: () =>
+      api.auditBuckets(
+        {
+          ...EMPTY_AUDIT_FILTERS,
+          ...resolvePreset(LEDGER_SERIES_PRESET, Date.now()),
+        },
+        SERIES_PRESET.stepSeconds
+      ),
+    staleTime: Infinity,
+    gcTime: Infinity,
+  })
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -324,8 +378,11 @@ export function OverviewView() {
         description="다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
       >
         <RefreshButton
-          onRefresh={() => overview.refetch()}
-          fetching={overview.isFetching}
+          onRefresh={() => {
+            void overview.refetch()
+            void series.refetch()
+          }}
+          fetching={overview.isFetching || series.isFetching}
           readAt={overview.dataUpdatedAt}
         />
       </PageHeader>
@@ -341,7 +398,9 @@ export function OverviewView() {
           </AlertDescription>
         </Alert>
       )}
-      {overview.isSuccess && <OverviewBody data={overview.data} />}
+      {overview.isSuccess && (
+        <OverviewBody data={overview.data} series={series} />
+      )}
     </div>
   )
 }

@@ -41,6 +41,11 @@ const DESTRUCTIVE_ALLOWED: { file: string; reason: string }[] = [
     file: "/src/views/write.tsx",
     reason: "own-secret write alert — before the write",
   },
+  {
+    file: "/src/components/audit-histogram.tsx",
+    reason:
+      "failure segment (permission_denied, decrypt_failure) — also hatched and named in the legend",
+  },
 ]
 
 // Times on screen are absolute (마지막 읽음 HH:MM:SS); nothing ages a time in words.

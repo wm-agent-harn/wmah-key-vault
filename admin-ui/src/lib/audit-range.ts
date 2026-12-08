@@ -4,8 +4,12 @@
 
 import { localInputToIso, type AuditFilters } from "@/lib/api"
 import {
+  ACCESS_RETENTION_DAYS,
+  AUDIT_BUCKET_MIN_SECONDS,
   AUDIT_OPEN_UNTIL_STEP_SECONDS,
   AUDIT_PRESETS,
+  CUSTOM_BUCKET_STEPS_SECONDS,
+  CUSTOM_BUCKETS_MAX,
   DISPLAY_TIME_ZONE_LABEL,
   type AuditPresetId,
 } from "@/lib/constants"
@@ -23,6 +27,7 @@ export type Bounds = { since: string; until: string }
 export type AuditWindow = Bounds & { range: AuditRange }
 
 const MS_PER_SECOND = 1000
+const SECONDS_PER_DAY = 86400
 
 function floorTo(epochMs: number, stepSeconds: number): number {
   const step = stepSeconds * MS_PER_SECOND
@@ -34,7 +39,7 @@ function ceilTo(epochMs: number, stepSeconds: number): number {
   return Math.ceil(epochMs / step) * step
 }
 
-function presetOf(id: AuditPresetId) {
+export function presetOf(id: AuditPresetId) {
   const preset = AUDIT_PRESETS.find((item) => item.id === id)
   if (preset === undefined) throw new RangeError(`no audit preset ${id}`)
   return preset
@@ -79,6 +84,58 @@ export function resolveWindow(range: AuditRange, nowMs: number): AuditWindow {
       ? resolvePreset(range.id, nowMs)
       : customWindow(range.sinceLocal, range.untilLocal, nowMs)
   return { range, ...bounds }
+}
+
+/**
+ * 직접 지정's bar width: the smallest ladder step that cuts `[since, until)` into at most
+ * CUSTOM_BUCKETS_MAX bars — past the ladder, whole days. For a window of at least
+ * AUDIT_BUCKET_MIN_SECONDS the step is never longer than the window.
+ */
+export function customBucketSeconds(sinceMs: number, untilMs: number): number {
+  const span = (untilMs - sinceMs) / MS_PER_SECOND
+  for (const step of CUSTOM_BUCKET_STEPS_SECONDS) {
+    if (Math.ceil(span / step) <= CUSTOM_BUCKETS_MAX) return step
+  }
+  return (
+    Math.ceil(span / CUSTOM_BUCKETS_MAX / SECONDS_PER_DAY) * SECONDS_PER_DAY
+  )
+}
+
+/**
+ * The bucket step the histogram reads the window in, or null when it is not drawn: an
+ * open `since` (from the first row kept) or a window shorter than the narrowest bucket —
+ * which the backend would refuse, so nothing is sent.
+ */
+export function histogramBucketSeconds(window: AuditWindow): number | null {
+  if (!window.since || !window.until) return null
+  const sinceMs = Date.parse(window.since)
+  const untilMs = Date.parse(window.until)
+  if (untilMs - sinceMs < AUDIT_BUCKET_MIN_SECONDS * MS_PER_SECOND) return null
+  return window.range.kind === "preset"
+    ? presetOf(window.range.id).stepSeconds
+    : customBucketSeconds(sinceMs, untilMs)
+}
+
+/** A bucket's `[start, end)`: one step from its start, the last one cut at `until`. */
+export function bucketBounds(
+  start: string,
+  stepSeconds: number,
+  until: string
+): Bounds {
+  const startMs = Date.parse(start)
+  const endMs = Math.min(
+    startMs + stepSeconds * MS_PER_SECOND,
+    Date.parse(until)
+  )
+  return {
+    since: new Date(startMs).toISOString(),
+    until: new Date(endMs).toISOString(),
+  }
+}
+
+/** Where pruned access rows end: before it only reveals and lifecycle rows are left. */
+export function retentionBoundary(nowMs: number): number {
+  return nowMs - ACCESS_RETENTION_DAYS * SECONDS_PER_DAY * MS_PER_SECOND
 }
 
 export function rangeLabel(range: AuditRange): string {

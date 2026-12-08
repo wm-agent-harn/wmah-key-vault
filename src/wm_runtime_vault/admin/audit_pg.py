@@ -108,6 +108,51 @@ class AuditFilters:
     cursor: AuditCursor | None = None
 
 
+@dataclass(frozen=True)
+class AuditBucketsQuery:
+    """The audit search's filters over a half-open window `[since, until)`, counted per
+    `bucket_seconds` from `since`."""
+
+    since: datetime
+    until: datetime
+    bucket_seconds: int
+    env: str | None = None
+    service: str | None = None
+    path: str | None = None
+    actor: str | None = None
+    action: str | None = None
+    operation: str | None = None
+    result: str | None = None
+
+
+def _condition_clauses(
+    filters: AuditFilters | AuditBucketsQuery,
+) -> tuple[list[str], dict[str, Any]]:
+    """The conditions a search and its buckets both apply — built once, so a bar can never
+    count rows the table would not list."""
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    for column_sql, name, value in (
+        (f"split_part({_SCOPE}, '/', 1)", "env", filters.env),
+        (f"split_part({_SCOPE}, '/', 2)", "service", filters.service),
+        ("secret_path", "path", filters.path),
+        ("actor", "actor", filters.actor),
+        ("event_type", "action", filters.action),
+        ("operation", "operation", filters.operation),
+        ("outcome", "result", filters.result),
+    ):
+        if value is not None:
+            clauses.append(f"{column_sql} = %({name})s")
+            params[name] = value
+    if filters.since is not None:
+        clauses.append("occurred_at >= %(since)s")
+        params["since"] = filters.since
+    if filters.until is not None:
+        clauses.append("occurred_at < %(until)s")
+        params["until"] = filters.until
+    return clauses, params
+
+
 class AuditReader:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
@@ -130,26 +175,8 @@ class AuditReader:
             await connection.close()
 
     async def search(self, filters: AuditFilters) -> dict[str, Any]:
-        clauses: list[str] = []
-        params: dict[str, Any] = {"limit": filters.limit + 1}
-        for column_sql, name, value in (
-            (f"split_part({_SCOPE}, '/', 1)", "env", filters.env),
-            (f"split_part({_SCOPE}, '/', 2)", "service", filters.service),
-            ("secret_path", "path", filters.path),
-            ("actor", "actor", filters.actor),
-            ("event_type", "action", filters.action),
-            ("operation", "operation", filters.operation),
-            ("outcome", "result", filters.result),
-        ):
-            if value is not None:
-                clauses.append(f"{column_sql} = %({name})s")
-                params[name] = value
-        if filters.since is not None:
-            clauses.append("occurred_at >= %(since)s")
-            params["since"] = filters.since
-        if filters.until is not None:
-            clauses.append("occurred_at < %(until)s")
-            params["until"] = filters.until
+        clauses, params = _condition_clauses(filters)
+        params["limit"] = filters.limit + 1
         if filters.cursor is not None:
             clauses.append("(occurred_at, stream_entry_id) < (%(cursor_at)s, %(cursor_id)s)")
             params["cursor_at"] = filters.cursor.occurred_at
@@ -167,6 +194,22 @@ class AuditReader:
             last = page[-1]
             next_cursor = AuditCursor(last["occurred_at"], last["stream_entry_id"]).encode()
         return {"items": [_audit_item(row) for row in page], "next_cursor": next_cursor}
+
+    async def buckets(self, query: AuditBucketsQuery) -> dict[str, Any]:
+        clauses, params = _condition_clauses(query)
+        params["bucket_seconds"] = query.bucket_seconds
+        params["admin_provenance"] = ADMIN_PROVENANCE
+        statement = _AUDIT_BUCKETS_SQL.format(where=" and ".join(clauses))
+        async with self.read_only_connection() as connection:
+            rows = await (await connection.execute(statement, params)).fetchall()
+            latest = await (await connection.execute(_LATEST_EVENT_SQL)).fetchone()
+        return {
+            "since": query.since,
+            "until": query.until,
+            "bucket_seconds": query.bucket_seconds,
+            "buckets": [dict(row) for row in rows],
+            "latest_event_at": latest["latest_event_at"] if latest else None,
+        }
 
     async def overview(self) -> dict[str, Any]:
         params = {
@@ -246,6 +289,44 @@ select count(*)::int as total,
          as decrypt_failures_24h
 from vault_audit.audit_events
 """
+
+# The search's rows counted per bucket of [since, until): starts at since + k·stride, every
+# one present (zero-filled), the last one cut at until. Both sides build the stride in SQL
+# from seconds, so date_bin and generate_series agree on every start: an interval like
+# '1 day' would be added in calendar days in the session TimeZone by generate_series (23 or
+# 25 hours across a DST change) while date_bin steps exact seconds. "Keyless" is the
+# overview's figure: this app's own reads are left out, NULL provenance stays in.
+_AUDIT_BUCKETS_SQL = """
+with binned as (
+    select date_bin(make_interval(secs => %(bucket_seconds)s), occurred_at,
+                    %(since)s::timestamptz) as start,
+           count(*)::int as events,
+           count(*) filter (where event_type = 'permission_denied')::int as denied,
+           count(*) filter (where event_type = 'decrypt_failure')::int as decrypt_failures,
+           count(*) filter (where event_type = 'read_access')::int as read_access,
+           count(*) filter (where can_decrypt is false
+                            and provenance is distinct from %(admin_provenance)s)::int
+             as keyless
+    from vault_audit.audit_events
+    where {where}
+    group by 1
+)
+select s.start,
+       coalesce(binned.events, 0) as events,
+       coalesce(binned.denied, 0) as denied,
+       coalesce(binned.decrypt_failures, 0) as decrypt_failures,
+       coalesce(binned.read_access, 0) as read_access,
+       coalesce(binned.keyless, 0) as keyless
+from generate_series(%(since)s::timestamptz, %(until)s::timestamptz,
+                     make_interval(secs => %(bucket_seconds)s)) as s(start)
+left join binned using (start)
+where s.start < %(until)s
+order by s.start
+"""
+
+# The newest event replicated at all, whatever the filters: a sink that stopped looks
+# exactly like a quiet period, and this is the time to read the bars against.
+_LATEST_EVENT_SQL = "select max(occurred_at) as latest_event_at from vault_audit.audit_events"
 
 _PROVENANCE_TOP_SQL = """
 select provenance, count(*)::int as events

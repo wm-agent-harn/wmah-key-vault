@@ -31,8 +31,13 @@ export function createQueryClient(): QueryClient {
 
 export const queryKeys = {
   overview: ["overview"] as const,
+  // Under the overview's key, so what invalidates the overview invalidates its series too.
+  overviewSeries: ["overview", "series"] as const,
   inventory: ["inventory"] as const,
   secret: (path: string) => ["secret", path] as const,
   secretAudit: (path: string) => ["secret-audit", path] as const,
+  secretHistory: (path: string) => ["secret-history", path] as const,
   audit: (filters: AuditFilters) => ["audit", filters] as const,
+  auditBuckets: (filters: AuditFilters, step: number) =>
+    ["audit-buckets", filters, step] as const,
 }

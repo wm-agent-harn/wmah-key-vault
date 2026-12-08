@@ -1,7 +1,12 @@
 import * as React from "react"
-import { hashKey, useInfiniteQuery } from "@tanstack/react-query"
+import {
+  hashKey,
+  useInfiniteQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
 
 import { AuditFilterBar } from "@/components/audit-filters"
+import { AuditHistogram } from "@/components/audit-histogram"
 import { AuditTable } from "@/components/audit-table"
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
@@ -9,15 +14,21 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { EMPTY_AUDIT_FILTERS, type AuditFilters } from "@/lib/api"
+import {
+  EMPTY_AUDIT_FILTERS,
+  isoToLocalInput,
+  type AuditFilters,
+} from "@/lib/api"
 import type { AuditPage } from "@/lib/api-types"
 import {
   appliedConditions,
   describeWindow,
+  histogramBucketSeconds,
   rangeLabel,
   resolveWindow,
   type AuditRange,
   type AuditWindow,
+  type Bounds,
 } from "@/lib/audit-range"
 import { AUDIT_DEFAULT_PRESET, AUDIT_PAGE_SIZE } from "@/lib/constants"
 import { queryKeys } from "@/lib/query"
@@ -60,18 +71,24 @@ function AppliedBar({
 
 export function AuditView() {
   const api = useApi()
+  const queryClient = useQueryClient()
   // The window is resolved when it is applied and kept: rendering never reads the clock.
   const [appliedWindow, setAppliedWindow] = React.useState<AuditWindow>(() =>
     resolveWindow({ kind: "preset", id: AUDIT_DEFAULT_PRESET }, Date.now())
   )
   const [conditions, setConditions] =
     React.useState<AuditFilters>(EMPTY_AUDIT_FILTERS)
+  // Bumped when a bar narrows the window, so the filter bar opens on it as 직접 지정.
+  const [narrowings, setNarrowings] = React.useState(0)
   const filters: AuditFilters = {
     ...conditions,
     since: appliedWindow.since,
     until: appliedWindow.until,
   }
   const searchKey = hashKey(queryKeys.audit(filters))
+  // The histogram counts the same search over the same window; null = not drawn, not read.
+  const step = histogramBucketSeconds(appliedWindow)
+  const bucketsKey = hashKey(queryKeys.auditBuckets(filters, step ?? 0))
   const search = useInfiniteQuery({
     queryKey: queryKeys.audit(filters),
     queryFn: async ({ pageParam }): Promise<ReadPage> => {
@@ -85,20 +102,46 @@ export function AuditView() {
     getNextPageParam: (lastPage) => lastPage.next_cursor,
   })
 
-  /** Resolves the window now and searches. The same search again (a preset still inside
-   * its step) is re-read in place — every press is a read. */
-  function apply(range: AuditRange, nextConditions: AuditFilters) {
-    const nextWindow = resolveWindow(range, Date.now())
-    const nextKey = hashKey(
-      queryKeys.audit({
-        ...nextConditions,
-        since: nextWindow.since,
-        until: nextWindow.until,
-      })
-    )
+  /** Shows a window and searches it. The same search again (a preset still inside its
+   * step) is re-read in place, table and histogram — every press is a read. */
+  function show(nextWindow: AuditWindow, nextConditions: AuditFilters) {
+    const nextFilters = {
+      ...nextConditions,
+      since: nextWindow.since,
+      until: nextWindow.until,
+    }
+    const nextStep = histogramBucketSeconds(nextWindow)
     setAppliedWindow(nextWindow)
     setConditions(nextConditions)
-    if (nextKey === searchKey) void search.refetch()
+    if (hashKey(queryKeys.audit(nextFilters)) === searchKey) {
+      void search.refetch()
+    }
+    const nextBucketsKey = queryKeys.auditBuckets(nextFilters, nextStep ?? 0)
+    if (nextStep !== null && hashKey(nextBucketsKey) === bucketsKey) {
+      // The histogram reads its own query; the same window is re-read in place.
+      void queryClient.refetchQueries({ queryKey: nextBucketsKey, exact: true })
+    }
+  }
+
+  /** Resolves the window now and searches. */
+  function apply(range: AuditRange, nextConditions: AuditFilters) {
+    show(resolveWindow(range, Date.now()), nextConditions)
+  }
+
+  /** A bar's `[start, end)`, exactly, as 직접 지정 — the table and the histogram re-read. */
+  function narrow(bounds: Bounds) {
+    show(
+      {
+        range: {
+          kind: "custom",
+          sinceLocal: isoToLocalInput(bounds.since),
+          untilLocal: isoToLocalInput(bounds.until),
+        },
+        ...bounds,
+      },
+      conditions
+    )
+    setNarrowings((count) => count + 1)
   }
 
   const items = search.data?.pages.flatMap((page) => page.items) ?? []
@@ -117,6 +160,7 @@ export function AuditView() {
       <Card>
         <CardContent>
           <AuditFilterBar
+            key={narrowings}
             appliedWindow={appliedWindow}
             conditions={conditions}
             onApply={apply}
@@ -124,6 +168,7 @@ export function AuditView() {
         </CardContent>
       </Card>
       <AppliedBar appliedWindow={appliedWindow} conditions={conditions} />
+      <AuditHistogram filters={filters} step={step} onNarrow={narrow} />
       {search.isPending && <Skeleton className="h-48 w-full" />}
       {search.isError && <ErrorAlert error={search.error} />}
       {search.isSuccess && (

@@ -15,6 +15,7 @@ proven below comes from the read-only transaction alone, not from a missing priv
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import subprocess
 import time
@@ -44,8 +45,18 @@ from tests.integration._docker_lane import (  # noqa: E402
     require_docker,
 )
 from wm_runtime_vault.admin.app import create_app  # noqa: E402
-from wm_runtime_vault.admin.audit_pg import AuditReader  # noqa: E402
-from wm_runtime_vault.admin.config import API_PREFIX, DATABASE_URL_ENV  # noqa: E402
+from wm_runtime_vault.admin.audit_pg import (  # noqa: E402
+    AuditBucketsQuery,
+    AuditFilters,
+    AuditReader,
+)
+from wm_runtime_vault.admin.config import (  # noqa: E402
+    API_PREFIX,
+    AUDIT_BUCKETS_MAX,
+    AUDIT_BUCKET_MIN_SECONDS,
+    AUDIT_PAGE_MAX_LIMIT,
+    DATABASE_URL_ENV,
+)
 
 POSTGRES_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_POSTGRES_IMAGE", "postgres:17")
 FLYWAY_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_FLYWAY_IMAGE", "flyway/flyway:11")
@@ -230,21 +241,21 @@ def test_audit_search_pages_by_time_then_stream_id_without_repeats_or_gaps(
         assert first_page["items"][-1]["stream_entry_id"] == "2-0" and first_page["next_cursor"]
 
 
-@pytest.mark.parametrize(
-    ("params", "expected"),
-    [
-        ({"env": "dev"}, ["8-0", "3-0", "2-0", "1-0"]),
-        ({"service": "wmah-data"}, ["6-0", "4-0", "9-0"]),  # 4-0 by its list prefix
-        ({"path": DEMO}, ["3-0", "2-0", "1-0"]),
-        ({"actor": "alice"}, ["5-0", "3-0", "2-0", "1-0"]),
-        ({"action": "read_access"}, ["6-0", "5-0", "4-0", "3-0", "9-0"]),
-        ({"operation": "reveal"}, ["3-0"]),
-        ({"result": "denied"}, ["7-0"]),
-        ({"action": "read_access", "actor": "alice"}, ["5-0", "3-0"]),
-        ({"since": (NOW - timedelta(minutes=65)).isoformat()}, ["8-0", "7-0", "6-0"]),
-        ({"until": (NOW - timedelta(minutes=65)).isoformat()}, ["5-0", "4-0", "3-0", "2-0", "1-0", "9-0"]),
-    ],
-)
+SEARCH_FILTER_CASES = [
+    ({"env": "dev"}, ["8-0", "3-0", "2-0", "1-0"]),
+    ({"service": "wmah-data"}, ["6-0", "4-0", "9-0"]),  # 4-0 by its list prefix
+    ({"path": DEMO}, ["3-0", "2-0", "1-0"]),
+    ({"actor": "alice"}, ["5-0", "3-0", "2-0", "1-0"]),
+    ({"action": "read_access"}, ["6-0", "5-0", "4-0", "3-0", "9-0"]),
+    ({"operation": "reveal"}, ["3-0"]),
+    ({"result": "denied"}, ["7-0"]),
+    ({"action": "read_access", "actor": "alice"}, ["5-0", "3-0"]),
+    ({"since": (NOW - timedelta(minutes=65)).isoformat()}, ["8-0", "7-0", "6-0"]),
+    ({"until": (NOW - timedelta(minutes=65)).isoformat()}, ["5-0", "4-0", "3-0", "2-0", "1-0", "9-0"]),
+]
+
+
+@pytest.mark.parametrize(("params", "expected"), SEARCH_FILTER_CASES)
 def test_audit_search_filters(
     audit_db: dict[str, Any],
     real_redis_urls: dict[str, str],
@@ -383,3 +394,245 @@ def test_overview_splits_24h_from_all_time(audit_db: dict[str, Any]) -> None:
     for figure, counterpart in WINDOW_COUNTERPARTS.items():
         assert counts[figure] > 0, (figure, counts)
         assert counts[figure] != counts[counterpart], (figure, counterpart, counts)
+
+
+# --- audit buckets (kv#107) ---------------------------------------------------------------
+
+BUCKETS = f"{API_PREFIX}/audit/buckets"
+# (how far back since is, how far ahead until is, bucket_seconds), around NOW.
+BUCKET_WINDOWS = [
+    (timedelta(hours=3), timedelta(minutes=5), 300),
+    (timedelta(hours=48), timedelta(hours=1), 3600),
+    (timedelta(days=7), timedelta(hours=1), 21600),
+]
+NON_TIME_FILTERS = [
+    params for params, _ in SEARCH_FILTER_CASES if not {"since", "until"} & params.keys()
+]
+BUCKET_COUNTS = ("events", "denied", "decrypt_failures", "read_access", "keyless")
+
+
+def _buckets(client: AdminClient, **params: Any) -> dict[str, Any]:
+    response = client.get(BUCKETS, params=params)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    return response.json()
+
+
+def _insert(connection: Any, rows: list[tuple[Any, ...]]) -> None:
+    placeholders = ", ".join(["%s"] * len(COLUMNS))
+    for row in rows:
+        connection.execute(
+            f"insert into vault_audit.audit_events ({', '.join(COLUMNS)}) values ({placeholders})",
+            row,
+        )
+
+
+@pytest.mark.parametrize("params", NON_TIME_FILTERS)
+def test_audit_buckets_sum_to_the_search_count(
+    audit_db: dict[str, Any],
+    real_redis_urls: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    params: dict[str, str],
+) -> None:
+    # The two share one clause builder; this is the proof a bar counts what the table lists.
+    assert len(NON_TIME_FILTERS) == len(SEARCH_FILTER_CASES) - 2
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        for back, ahead, step in BUCKET_WINDOWS:
+            window = {"since": (NOW - back).isoformat(), "until": (NOW + ahead).isoformat()}
+            body = _buckets(client, **params, **window, bucket_seconds=step)
+            listed = _walk(client, limit=AUDIT_PAGE_MAX_LIMIT, **params, **window)
+            assert listed, (params, step)
+            assert sum(bucket["events"] for bucket in body["buckets"]) == len(listed), (params, step)
+            assert len(body["buckets"]) == math.ceil((back + ahead).total_seconds() / step)
+
+
+def test_audit_buckets_split_and_zero_fill(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ROWS hold no decrypt failure; this one puts every count on some bar, between empty ones.
+    own = ("buckets-decrypt-0", "decrypt_failure", NOW - timedelta(minutes=105), DATA, "rv1", "batch_bootstrap", "read", None, None, "decrypt_failed", False, True, None)
+    since = NOW - timedelta(minutes=130)
+    until = NOW - timedelta(minutes=30)
+    step = timedelta(minutes=10)
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            _insert(connection, [own])
+            with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+                client = AdminClient(base_url).signed_in()
+                body = _buckets(
+                    client,
+                    since=since.isoformat(),
+                    until=until.isoformat(),
+                    bucket_seconds=int(step.total_seconds()),
+                )
+        finally:
+            connection.execute(
+                "delete from vault_audit.audit_events where stream_entry_id = %s", (own[0],)
+            )
+    assert datetime.fromisoformat(body["since"]) == since
+    assert datetime.fromisoformat(body["until"]) == until
+    assert body["bucket_seconds"] == step.total_seconds()
+    # Contiguous starts from since, each one present whether or not a row falls in it.
+    starts = [datetime.fromisoformat(bucket["start"]) for bucket in body["buckets"]]
+    assert starts == [since + index * step for index in range(10)]
+    # (events, denied, decrypt_failures, read_access, keyless) per bar; a start is inclusive.
+    assert [tuple(bucket[name] for name in BUCKET_COUNTS) for bucket in body["buckets"]] == [
+        (0, 0, 0, 0, 0),
+        (2, 0, 0, 0, 0),  # 2-0 and 1-0, at TIE
+        (1, 0, 1, 0, 0),  # this test's decrypt failure
+        (0, 0, 0, 0, 0),
+        (1, 0, 0, 1, 0),  # 3-0, a keyed reveal
+        (1, 0, 0, 1, 1),  # 4-0, the CLI's keyless list (provenance NULL)
+        (1, 0, 0, 1, 0),  # 5-0, this app's keyless list — not counted as keyless
+        (1, 0, 0, 1, 0),  # 6-0
+        (1, 1, 0, 0, 0),  # 7-0, permission_denied
+        (1, 0, 0, 0, 0),  # 8-0
+    ]
+    # The newest row replicated at all, whatever the window: 8-0.
+    assert datetime.fromisoformat(body["latest_event_at"]) == ROWS[0][2]
+
+
+def test_audit_buckets_do_not_touch_the_vault(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    redis_backend = RealBackend(real_redis_urls)
+    window = {"since": (NOW - timedelta(days=7)).isoformat(), "until": NOW.isoformat()}
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        before = len(redis_backend.entries())
+        _buckets(client, **window, bucket_seconds=21600)
+        _buckets(client, **window, bucket_seconds=3600, env="dev", action="read_access")
+        after_buckets = len(redis_backend.entries())
+        # Control: an inventory read is a vault read, and this measurement sees it.
+        assert client.get(f"{API_PREFIX}/inventory").status_code == 200
+        after_inventory = len(redis_backend.entries())
+    assert after_buckets == before
+    assert after_inventory > before
+
+
+def test_audit_buckets_refuse_bad_requests(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    until = NOW
+    hour = {"since": (until - timedelta(hours=1)).isoformat(), "until": until.isoformat()}
+    widest = timedelta(seconds=AUDIT_BUCKET_MIN_SECONDS * AUDIT_BUCKETS_MAX)
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        anonymous = AdminClient(base_url).get(BUCKETS, params={**hour, "bucket_seconds": 300})
+        client = AdminClient(base_url).signed_in()
+
+        def get(**params: Any) -> Any:
+            return client.get(BUCKETS, params=params)
+
+        refusals = {
+            "missing since": (get(until=until.isoformat(), bucket_seconds=300), 422, "invalid_request"),
+            "missing until": (get(since=hour["since"], bucket_seconds=300), 422, "invalid_request"),
+            "missing step": (get(**hour), 422, "invalid_request"),
+            "step under the minimum": (
+                get(**hour, bucket_seconds=AUDIT_BUCKET_MIN_SECONDS - 1), 422, "invalid_request"
+            ),
+            "naive since": (
+                get(since="2026-10-01T00:00:00", until=until.isoformat(), bucket_seconds=300),
+                400,
+                "invalid_time",
+            ),
+            "naive until": (
+                get(since=hour["since"], until="2099-10-01T00:00:00", bucket_seconds=300),
+                400,
+                "invalid_time",
+            ),
+            "until before since": (
+                get(since=hour["until"], until=hour["since"], bucket_seconds=300), 400, "invalid_range"
+            ),
+            "empty window": (
+                get(since=hour["since"], until=hour["since"], bucket_seconds=300), 400, "invalid_range"
+            ),
+            "step longer than the window": (
+                get(**hour, bucket_seconds=3600 + AUDIT_BUCKET_MIN_SECONDS), 400, "invalid_range"
+            ),
+            "one bucket too many": (
+                get(
+                    since=(until - widest - timedelta(seconds=1)).isoformat(),
+                    until=until.isoformat(),
+                    bucket_seconds=AUDIT_BUCKET_MIN_SECONDS,
+                ),
+                400,
+                "too_many_buckets",
+            ),
+            "NUL in a filter": (get(**hour, bucket_seconds=300, actor="alice\x00"), 400, "invalid_filter"),
+        }
+        # The edges that pass: a step equal to the window, and exactly the most buckets.
+        one_bar = _buckets(client, **hour, bucket_seconds=3600)
+        most = _buckets(
+            client,
+            since=(until - widest).isoformat(),
+            until=until.isoformat(),
+            bucket_seconds=AUDIT_BUCKET_MIN_SECONDS,
+        )
+    assert anonymous.status_code == 401 and anonymous.json()["error"] == "unauthenticated"
+    assert anonymous.headers["cache-control"] == "no-store"
+    for case, (response, status, code) in refusals.items():
+        assert (response.status_code, response.json()["error"]) == (status, code), case
+        assert response.headers["cache-control"] == "no-store", case
+    assert len(one_bar["buckets"]) == 1
+    assert len(most["buckets"]) == AUDIT_BUCKETS_MAX
+
+
+DST_PATH = "test/dst/STRIDE"
+# US daylight time ends 2026-11-01T06:00Z: in America/New_York that calendar day is 25 hours.
+DST_ROWS = [
+    (f"dst-{index}", "secret_activate", at, DST_PATH, "v1", "admin_ui", None, None, "alice", "ok", True, True, None)
+    for index, at in enumerate(
+        (
+            datetime(2026, 10, 31, 12, 0, tzinfo=timezone.utc),
+            datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc),
+            datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc),
+            datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc),
+        ),
+        start=1,
+    )
+]
+
+
+def test_audit_buckets_daily_stride_across_dst(audit_db: dict[str, Any]) -> None:
+    # A session in a DST zone, set through the libpq URI's `options` (the lane's postgres:17
+    # has no pgbouncer to drop it). A calendar-day stride would put the 4th start at
+    # 2026-11-02T01:00Z there; date_bin steps exact seconds.
+    reader = AuditReader(audit_db["dsn"] + "?options=-c%20TimeZone%3DAmerica%2FNew_York")
+    since = datetime(2026, 10, 30, tzinfo=timezone.utc)
+    until = datetime(2026, 11, 3, tzinfo=timezone.utc)
+    day = timedelta(seconds=86400)
+
+    async def session_zone() -> str:
+        async with reader.read_only_connection() as connection:
+            row = await (await connection.execute("show timezone")).fetchone()
+            return str(next(iter(row.values())))
+
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            _insert(connection, DST_ROWS)
+            assert asyncio.run(session_zone()) == "America/New_York"
+            body = asyncio.run(
+                reader.buckets(
+                    AuditBucketsQuery(
+                        since=since, until=until, bucket_seconds=int(day.total_seconds()), path=DST_PATH
+                    )
+                )
+            )
+            listed = asyncio.run(
+                reader.search(
+                    AuditFilters(limit=AUDIT_PAGE_MAX_LIMIT, path=DST_PATH, since=since, until=until)
+                )
+            )["items"]
+        finally:
+            connection.execute(
+                "delete from vault_audit.audit_events where stream_entry_id = any(%s)",
+                ([row[0] for row in DST_ROWS],),
+            )
+    # In UTC before subtracting: two datetimes sharing one zone subtract as wall-clock times.
+    starts = [bucket["start"].astimezone(timezone.utc) for bucket in body["buckets"]]
+    assert len(starts) == 4
+    assert starts[0] == since
+    assert [later - earlier for earlier, later in zip(starts, starts[1:])] == [day, day, day]
+    assert [bucket["events"] for bucket in body["buckets"]] == [0, 1, 2, 1]
+    assert sum(bucket["events"] for bucket in body["buckets"]) == len(listed) == len(DST_ROWS)

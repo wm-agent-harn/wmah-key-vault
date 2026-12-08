@@ -1,7 +1,7 @@
 // The overview's 점검 원장: one row per audit signal, in the order to look at them, each
 // with its recent and all-time figure and a verdict on the recent one.
 
-import type { Overview } from "@/lib/api-types"
+import type { AuditBucket, Overview } from "@/lib/api-types"
 import { ADMIN_PROVENANCE, OVERVIEW_WINDOW_HOURS } from "@/lib/constants"
 
 type AuditCounts = Overview["audit"]
@@ -25,6 +25,8 @@ export type LedgerRow = {
   // The recent figure and its data-kpi (none for the audit total, which is all-time only).
   recent: { count: keyof AuditCounts; kpi: string } | null
   total: { count: keyof AuditCounts; kpi: string }
+  // The bucket count its sparkline draws (GET /audit/buckets), for the signals that have one.
+  series?: Exclude<keyof AuditBucket, "start">
 }
 
 export const LEDGER_ROWS: readonly LedgerRow[] = [
@@ -34,6 +36,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
     role: "watch",
     recent: { count: "keyless_24h", kpi: "keyless" },
     total: { count: "keyless", kpi: "keyless-total" },
+    series: "keyless",
   },
   {
     id: "denied",
@@ -41,6 +44,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
     role: "watch",
     recent: { count: "denied_24h", kpi: "denied-24h" },
     total: { count: "denied", kpi: "denied" },
+    series: "denied",
   },
   {
     id: "decrypt-failures",
@@ -48,6 +52,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
     role: "watch",
     recent: { count: "decrypt_failures_24h", kpi: "decrypt-failures-24h" },
     total: { count: "decrypt_failures", kpi: "decrypt-failures" },
+    series: "decrypt_failures",
   },
   {
     id: "read-access",
@@ -55,6 +60,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
     role: "context",
     recent: { count: "read_access_24h", kpi: "read-access" },
     total: { count: "read_access", kpi: "read-access-total" },
+    series: "read_access",
   },
   {
     id: "keyed",

@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest"
 
 import {
   ApiError,
+  auditBucketsParams,
   auditSearchParams,
   buildRequestInit,
   describeApiError,
   EMPTY_AUDIT_FILTERS,
+  isoToLocalInput,
   keyBannerFrom,
   localInputToIso,
   NETWORK_ERROR_CODE,
@@ -233,5 +235,59 @@ describe("localInputToIso", () => {
     ]) {
       expect(() => localInputToIso(value), value).toThrow(RangeError)
     }
+  })
+})
+
+describe("auditBucketsParams", () => {
+  const window = {
+    since: "2026-12-04T10:00:00.000Z",
+    until: "2026-12-05T11:00:00.000Z",
+  }
+
+  it("sends the search's own conditions with the step, and no page", () => {
+    const params = auditBucketsParams(
+      { ...EMPTY_AUDIT_FILTERS, ...window, actor: " alice ", env: "" },
+      3600
+    )
+    expect(Object.fromEntries(params)).toEqual({
+      actor: "alice",
+      ...window,
+      bucket_seconds: "3600",
+    })
+  })
+
+  it("refuses a window without both bounds", () => {
+    for (const open of [
+      { ...window, since: "" },
+      { ...window, until: "" },
+    ]) {
+      expect(() =>
+        auditBucketsParams({ ...EMPTY_AUDIT_FILTERS, ...open }, 3600)
+      ).toThrow(RangeError)
+    }
+  })
+})
+
+describe("isoToLocalInput", () => {
+  it("is the instant's KST wall clock", () => {
+    expect(isoToLocalInput("2026-12-02T15:14:27.000Z")).toBe(
+      "2026-12-03T00:14:27"
+    )
+  })
+
+  it("is the datetime-local value localInputToIso reads back to the same instant", () => {
+    for (const iso of [
+      "2026-12-05T10:00:00.000Z",
+      "2026-01-31T23:59:30.000Z",
+      "2026-07-01T00:00:00.000Z",
+    ]) {
+      const local = isoToLocalInput(iso)
+      expect(local).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/)
+      expect(localInputToIso(local)).toBe(iso)
+    }
+  })
+
+  it("refuses a time it cannot read", () => {
+    expect(() => isoToLocalInput("not a time")).toThrow(RangeError)
   })
 })
