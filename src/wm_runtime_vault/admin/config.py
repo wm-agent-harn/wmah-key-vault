@@ -118,8 +118,9 @@ PROVENANCE_TOP_LIMIT = 4
 # The window behind every "(24h)" figure: [counted_at - 24h, counted_at), counted_at being
 # PostgreSQL's now() cut to the second and served with the figures (/overview
 # audit_counted_at, audit_window). ops-console's vault read-model counts from
-# now() - interval '24 hours' with no upper bound (wmah-ops-console vite.config.ts), so its
-# figure can be higher by rows stamped at or after the count's second.
+# now() - interval '24 hours' with no upper bound (wmah-ops-console vite.config.ts); the two
+# windows differ by under a second at each end, so its figure can be higher by rows stamped
+# at or after the count's second, or lower by rows in the first second of this window.
 OVERVIEW_WINDOW_HOURS = 24
 # The audit histogram (GET {API_PREFIX}/audit/buckets): the narrowest bucket, and the most
 # buckets one window may be cut into.
