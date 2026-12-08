@@ -183,6 +183,63 @@ export async function signIn(
   await expect(page.getByTestId("signed-in-user")).toHaveText(user)
 }
 
+// The open alert dialog's text, sampled while it closes (traceDialogWhileClosing).
+export type DialogSample = { closing: boolean; texts: (string | null)[] }
+type DialogTrace = { samples: DialogSample[]; gone: boolean }
+const DIALOG_TRACE = "__e2eDialogTrace"
+
+/**
+ * Samples the text of each of `selectors` inside the open alert dialog now and on every
+ * DOM change after it, until the dialog leaves the DOM — so a frame of the closing
+ * animation that shows something else is caught. Install it before closing the dialog;
+ * the function it returns waits for the dialog to be gone and gives the samples.
+ */
+export async function traceDialogWhileClosing(
+  page: Page,
+  selectors: string[]
+): Promise<() => Promise<DialogSample[]>> {
+  await page.evaluate(
+    ({ key, selectors }) => {
+      const dialog = document.querySelector('[role="alertdialog"]')
+      if (dialog === null) throw new Error("no alert dialog is open")
+      const trace: DialogTrace = { samples: [], gone: false }
+      Reflect.set(window, key, trace)
+      const sample = () =>
+        trace.samples.push({
+          // Base UI marks the popup data-closed while it animates out.
+          closing: dialog.hasAttribute("data-closed"),
+          texts: selectors.map(
+            (selector) => dialog.querySelector(selector)?.textContent ?? null
+          ),
+        })
+      sample()
+      const observer = new MutationObserver(() => {
+        if (!dialog.isConnected) {
+          trace.gone = true
+          observer.disconnect()
+        } else sample()
+      })
+      observer.observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      })
+    },
+    { key: DIALOG_TRACE, selectors }
+  )
+  return async () => {
+    await page.waitForFunction(
+      (key) => (Reflect.get(window, key) as DialogTrace).gone,
+      DIALOG_TRACE
+    )
+    return await page.evaluate(
+      (key) => (Reflect.get(window, key) as DialogTrace).samples,
+      DIALOG_TRACE
+    )
+  }
+}
+
 /** Lets a request that should NOT have happened have the time to happen. */
 export async function settle(page: Page) {
   await page.waitForTimeout(SETTLE_MS)

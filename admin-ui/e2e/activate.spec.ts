@@ -7,6 +7,7 @@ import {
   settle,
   signIn,
   test,
+  traceDialogWhileClosing,
   uniquePath,
   uniqueValue,
   type Written,
@@ -137,11 +138,30 @@ test.describe("secret detail and activation", () => {
       older.version
     )
     // ... and when the switch applies: at each consumer's next start.
-    await expect(dialog.getByTestId("activate-applies")).toHaveText(
-      `이 경로를 읽는 소비자는 다음에 기동할 때부터 ${older.version} 버전을 받습니다. 이미 실행 중인 프로세스와 manifest 에서 version: 으로 고정한 바인딩은 바뀌지 않습니다.`
-    )
+    const applies = `이 경로를 읽는 소비자는 다음에 기동할 때부터 ${older.version} 버전을 받습니다. 이미 실행 중인 프로세스와 manifest 에서 version: 으로 고정한 바인딩은 바뀌지 않습니다.`
+    await expect(dialog.getByTestId("activate-applies")).toHaveText(applies)
+    // While it closes, it keeps saying what it was about: no text empties, and the
+    // title stays 롤백 (the page clears its target as the popup starts to animate out).
+    const closed = await traceDialogWhileClosing(page, [
+      '[data-slot="alert-dialog-title"]',
+      '[data-testid="activate-path"]',
+      '[data-testid="activate-current"]',
+      '[data-testid="activate-target"]',
+      '[data-testid="activate-applies"]',
+    ])
     await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
+    const samples = await closed()
+    expect(samples.some((sample) => sample.closing)).toBe(true)
+    for (const sample of samples) {
+      expect(sample.texts).toEqual([
+        "버전 롤백",
+        path,
+        newer.version,
+        older.version,
+        applies,
+      ])
+    }
     await settle(page)
     expect(await stream.since(mark)).toEqual([])
 

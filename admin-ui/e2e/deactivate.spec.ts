@@ -7,6 +7,7 @@ import {
   settle,
   signIn,
   test,
+  traceDialogWhileClosing,
   uniquePath,
   uniqueValue,
   type Written,
@@ -59,8 +60,19 @@ test.describe("switching a path off", () => {
     await expect(dialog.getByRole("button", { name: "취소" })).toBeFocused()
     await expect(dialog.getByRole("button", { name: "확인" })).toHaveCount(0)
     await expect(dialog.getByTestId("deactivate-confirm-path")).toHaveCount(0)
+    // While it closes, it keeps naming the path and version it was about.
+    const closed = await traceDialogWhileClosing(page, [
+      '[data-slot="alert-dialog-title"]',
+      '[data-testid="deactivate-path"]',
+      '[data-testid="deactivate-current"]',
+    ])
     await dialog.getByRole("button", { name: "취소" }).click()
     await expect(dialog).toBeHidden()
+    const samples = await closed()
+    expect(samples.some((sample) => sample.closing)).toBe(true)
+    for (const sample of samples) {
+      expect(sample.texts).toEqual(["경로 끄기", path, written.version])
+    }
     await settle(page)
     expect(await stream.since(mark)).toEqual([])
     await expect(row).toHaveAttribute("data-active", "true")
