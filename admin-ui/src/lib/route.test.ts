@@ -13,6 +13,22 @@ describe("routes", () => {
     { name: "inventory" },
     { name: "audit" },
     {
+      name: "audit",
+      link: {
+        since: "2026-12-07T01:02:03Z",
+        until: "2026-12-08T01:02:03Z",
+        action: "permission_denied",
+      },
+    },
+    {
+      name: "audit",
+      link: {
+        since: "2026-12-07T10:02:03+09:00",
+        until: "2026-12-08T10:02:03+09:00",
+        action: "",
+      },
+    },
+    {
       name: "secret",
       secret: { env: "dev", service: "wmah-demo", secretName: "API_TOKEN" },
     },
@@ -47,6 +63,73 @@ describe("routes", () => {
     expect(parseRoute("#/write/dev/%/NAME")).toEqual({
       name: "write",
       secret: null,
+    })
+  })
+
+  describe("감사 links", () => {
+    const SINCE = "2026-12-07T01:02:03Z"
+    const UNTIL = "2026-12-08T01:02:03Z"
+    const link = (params: Record<string, string>) =>
+      `#/audit?${new URLSearchParams(params)}`
+
+    it("keep both bounds exactly as given, and the action", () => {
+      expect(
+        parseRoute(
+          link({ since: SINCE, until: UNTIL, action: "decrypt_failure" })
+        )
+      ).toEqual({
+        name: "audit",
+        link: { since: SINCE, until: UNTIL, action: "decrypt_failure" },
+      })
+    })
+
+    it("ignore a parameter they do not know", () => {
+      expect(
+        parseRoute(
+          link({ since: SINCE, until: UNTIL, action: "read_access", x: "1" })
+        )
+      ).toEqual({
+        name: "audit",
+        link: { since: SINCE, until: UNTIL, action: "read_access" },
+      })
+    })
+
+    it.each([
+      ["no window at all", "#/audit"],
+      ["an empty query", "#/audit?"],
+      ["only the action", link({ action: "permission_denied" })],
+      ["only since", link({ since: SINCE })],
+      ["only until", link({ until: UNTIL })],
+      ["since not a date", link({ since: "x", until: UNTIL })],
+      [
+        "since without an offset",
+        link({ since: "2026-12-07T01:02:03", until: UNTIL }),
+      ],
+      ["until a bare date", link({ since: SINCE, until: "2026-12-08" })],
+      [
+        "since off a whole second",
+        link({ since: "2026-12-07T01:02:03.500Z", until: UNTIL }),
+      ],
+      [
+        "until off a whole second",
+        link({ since: SINCE, until: "2026-12-08T01:02:03.001Z" }),
+      ],
+      ["the bounds swapped", link({ since: UNTIL, until: SINCE })],
+      ["an empty window", link({ since: SINCE, until: SINCE })],
+      [
+        "the same instant in another offset",
+        link({ since: SINCE, until: "2026-12-07T10:02:03+09:00" }),
+      ],
+      [
+        "a raw + read as a space",
+        `#/audit?since=2026-12-07T10:02:03+09:00&until=${UNTIL}`,
+      ],
+    ])("open the default window for %s", (_case, hash) => {
+      expect(parseRoute(hash)).toEqual({ name: "audit" })
+    })
+
+    it("are built for the plain menu entry without a query", () => {
+      expect(routeHref({ name: "audit" })).toBe("#/audit")
     })
   })
 

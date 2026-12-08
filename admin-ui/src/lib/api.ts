@@ -357,10 +357,15 @@ export function isoToLocalInput(iso: string): string {
 
 const OFFSET_SUFFIX = /(Z|[+-]\d{2}:\d{2})$/
 
+/** A date and time with an explicit offset: the only since/until the backend accepts. */
+export function isOffsetInstant(value: string): boolean {
+  return !Number.isNaN(Date.parse(value)) && OFFSET_SUFFIX.test(value)
+}
+
 /** An instant passed on as it is — refused here, not by the backend, when it is not a
  * date and time or carries no offset. */
 function isoInstant(value: string): string {
-  if (Number.isNaN(Date.parse(value)) || !OFFSET_SUFFIX.test(value)) {
+  if (!isOffsetInstant(value)) {
     throw new RangeError("not an instant with an offset")
   }
   return value

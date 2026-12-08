@@ -23,7 +23,7 @@ function Screen({ route }: { route: Route }) {
     case "inventory":
       return <InventoryView />
     case "audit":
-      return <AuditView />
+      return <AuditView link={route.link} />
     case "secret":
       return <SecretView secret={route.secret} />
     case "write":

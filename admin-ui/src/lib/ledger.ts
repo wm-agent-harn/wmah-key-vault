@@ -27,6 +27,9 @@ export type LedgerRow = {
   total: { count: keyof AuditCounts; kpi: string }
   // The bucket count its sparkline draws (GET /audit/buckets), for the signals that have one.
   series?: Exclude<keyof AuditBucket, "start">
+  // The audit search's `action` that lists exactly the rows the recent figure counts, for
+  // the rows a search can reproduce: the overview links that figure to 감사 with it.
+  searchAction?: string
 }
 
 export const LEDGER_ROWS: readonly LedgerRow[] = [
@@ -45,6 +48,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
     recent: { count: "denied_24h", kpi: "denied-24h" },
     total: { count: "denied", kpi: "denied" },
     series: "denied",
+    searchAction: "permission_denied",
   },
   {
     id: "decrypt-failures",
@@ -53,6 +57,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
     recent: { count: "decrypt_failures_24h", kpi: "decrypt-failures-24h" },
     total: { count: "decrypt_failures", kpi: "decrypt-failures" },
     series: "decrypt_failures",
+    searchAction: "decrypt_failure",
   },
   {
     id: "read-access",
@@ -61,6 +66,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
     recent: { count: "read_access_24h", kpi: "read-access" },
     total: { count: "read_access", kpi: "read-access-total" },
     series: "read_access",
+    searchAction: "read_access",
   },
   {
     id: "keyed",
