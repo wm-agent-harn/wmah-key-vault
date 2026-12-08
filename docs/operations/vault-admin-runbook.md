@@ -535,6 +535,12 @@ SecretsManager.4 의 기본값이다. 표시일 뿐이다: 회전을 강제하�
 24시간 칸으로만 내린다: 키 없는 접근·권한 거부·복호화 실패는 0 보다 크면 「확인 필요」, 0 이면 「최근 24시간
 없음」이다. 「전체」 칸은 PG 에 남은 모든 행이라 access 행은 90일까지만 들어간다(「보존」).
 
+「최근 24시간」 칸은 모두 한 창 `[집계 시각 − 24시간, 집계 시각)` 을 센다. 집계 시각은 개요를 읽은 순간 PG 의
+`now()` 를 초 단위로 내린 값이다(`GET /vault-admin/api/overview` 의 `audit_counted_at`, 창은 `audit_window`).
+감사 검색의 since(포함)·until(제외)에 그 두 값을 그대로 넣으면 그 칸이 센 행만 나온다. 그 뒤 sink 가 복제한
+행은 검색에만 더해진다. ops-console 의 같은 수치는 끝이 열린 `now() - interval '24 hours'` 이후 전부라서
+집계한 그 초와 그 뒤에 찍힌 행만큼 더 클 수 있다(wmah-ops-console `vite.config.ts`).
+
 | 원장 행 | 뜻 |
 |---|---|
 | 키 없는 접근 (`admin_ui` 제외) | 마스터 키 없이 누가 vault 를 읽었다 — 대개 키 없이 실행한 `wmah-secret list`/`inspect`. 0 이 아니면 누가 왜 했는지 본다 |

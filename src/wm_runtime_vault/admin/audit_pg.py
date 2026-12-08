@@ -232,8 +232,14 @@ class AuditReader:
             counts = await (await connection.execute(_OVERVIEW_COUNTS_SQL, params)).fetchone()
             provenance = await (await connection.execute(_PROVENANCE_TOP_SQL, params)).fetchall()
             own_writes = await (await connection.execute(_OWN_SECRET_WRITES_SQL, params)).fetchall()
+        figures = dict(counts or {})
+        counted_at = figures.pop("counted_at")
+        window_since = figures.pop("window_since")
         return {
-            "counts": dict(counts or {}),
+            "counts": figures,
+            # The window every *_24h figure counts: [since, until), until = counted_at.
+            "counted_at": counted_at,
+            "window": {"since": window_since, "until": counted_at},
             "read_access_by_provenance": [dict(row) for row in provenance],
             "own_secret_writes": {
                 "total": own_writes[0]["total"] if own_writes else 0,
@@ -257,17 +263,29 @@ def _audit_item(row: dict[str, Any]) -> dict[str, Any]:
 _STATEMENT_TIMEOUT_SQL = "select set_config('statement_timeout', %s, true)"
 
 # Ported from wmah-ops-console's vault read-model (vite.config.ts vaultReadModel, the KPI
-# query), with one deliberate change: the keyless count leaves out this app's own events.
-# The app lists the inventory without the master key, so every page view would otherwise
-# raise the very signal that is meant to catch keyless CLI access. The exclusion is
+# query), with two deliberate changes. First, the keyless count leaves out this app's own
+# events. The app lists the inventory without the master key, so every page view would
+# otherwise raise the very signal that is meant to catch keyless CLI access. The exclusion is
 # `IS DISTINCT FROM`, never `<>`: CLI events carry provenance NULL, and `NULL <> 'admin_ui'`
 # is NULL — `<>` would drop exactly the rows the figure exists to count, permanently.
 # The excluded events are counted on their own line, so the split is visible.
+# Second, the window is closed (kv#112): clock fixes counted_at, PostgreSQL's now() cut to
+# the second, once, and every *_24h figure counts [window_since, counted_at) — the bounds
+# the audit search takes as since (inclusive) and until (exclusive), so a search over them
+# lists exactly the rows a figure counted. ops-console counts from now() - 24 hours with no
+# upper bound. Both bounds are selected too; the aggregate without GROUP BY returns its one
+# row on an empty table as well.
 # Each signal is counted twice, over the window and over every row kept (access rows are
 # pruned by wmah-data's sink, lifecycle rows are not), so the overview's ledger can show both
 # columns from this one statement.
 _OVERVIEW_COUNTS_SQL = """
-select count(*)::int as total,
+with clock as (
+    select counted_at, counted_at - make_interval(hours => %(window_hours)s) as window_since
+    from (select date_trunc('second', now()) as counted_at) as truncated
+)
+select (select counted_at from clock) as counted_at,
+       (select window_since from clock) as window_since,
+       count(*)::int as total,
        count(*) filter (where is_lifecycle)::int as lifecycle,
        count(*) filter (where not is_lifecycle)::int as access,
        count(*) filter (where event_type = 'read_access')::int as read_access,
@@ -279,26 +297,33 @@ select count(*)::int as total,
          as keyless_admin_ui,
        count(*) filter (where can_decrypt is null)::int as unobserved,
        count(*) filter (where event_type = 'read_access'
-                        and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
+                        and occurred_at >= (select window_since from clock)
+                        and occurred_at < (select counted_at from clock))::int
          as read_access_24h,
-       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+       count(*) filter (where occurred_at >= (select window_since from clock)
+                        and occurred_at < (select counted_at from clock)
                         and can_decrypt is true)::int as keyed_24h,
-       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+       count(*) filter (where occurred_at >= (select window_since from clock)
+                        and occurred_at < (select counted_at from clock)
                         and can_decrypt is false
                         and provenance is distinct from %(admin_provenance)s)::int as keyless_24h,
-       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+       count(*) filter (where occurred_at >= (select window_since from clock)
+                        and occurred_at < (select counted_at from clock)
                         and can_decrypt is false
                         and provenance is not distinct from %(admin_provenance)s)::int
          as keyless_admin_ui_24h,
-       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+       count(*) filter (where occurred_at >= (select window_since from clock)
+                        and occurred_at < (select counted_at from clock)
                         and can_decrypt is null)::int as unobserved_24h,
        count(*) filter (where event_type = 'permission_denied')::int as denied,
        count(*) filter (where event_type = 'permission_denied'
-                        and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
+                        and occurred_at >= (select window_since from clock)
+                        and occurred_at < (select counted_at from clock))::int
          as denied_24h,
        count(*) filter (where event_type = 'decrypt_failure')::int as decrypt_failures,
        count(*) filter (where event_type = 'decrypt_failure'
-                        and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
+                        and occurred_at >= (select window_since from clock)
+                        and occurred_at < (select counted_at from clock))::int
          as decrypt_failures_24h
 from vault_audit.audit_events
 """

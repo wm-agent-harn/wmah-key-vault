@@ -62,6 +62,7 @@ from wm_runtime_vault.admin.config import (  # noqa: E402
     AUDIT_STATEMENT_TIMEOUT_ENV,
     DATABASE_URL_ENV,
     DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS,
+    OVERVIEW_WINDOW_HOURS,
 )
 
 POSTGRES_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_POSTGRES_IMAGE", "postgres:17")
@@ -406,6 +407,113 @@ def test_overview_splits_24h_from_all_time(audit_db: dict[str, Any]) -> None:
     for figure, counterpart in WINDOW_COUNTERPARTS.items():
         assert counts[figure] > 0, (figure, counts)
         assert counts[figure] != counts[counterpart], (figure, counterpart, counts)
+
+
+def test_the_overview_serves_the_whole_second_its_24h_column_ends_at(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        before = datetime.now(timezone.utc)
+        response = client.get(f"{API_PREFIX}/overview")
+        after = datetime.now(timezone.utc)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    counted_at = datetime.fromisoformat(body["audit_counted_at"])
+    assert counted_at.tzinfo is not None and counted_at.microsecond == 0
+    # Cut to the second, so it may sit before `before` within that second, never after `after`.
+    assert before.replace(microsecond=0) <= counted_at <= after
+    window = body["audit_window"]
+    assert window["until"] == body["audit_counted_at"]
+    assert datetime.fromisoformat(window["since"]) == counted_at - timedelta(
+        hours=OVERVIEW_WINDOW_HOURS
+    )
+    # Served beside the figures, not among them.
+    assert not {"counted_at", "window_since"} & body["audit"].keys()
+
+
+BOUNDARY_PATH = "test/window/BOUNDARY"
+# Each action the audit search can reproduce, the ledger figure that counts it, and the
+# outcome its events carry.
+WINDOW_ACTIONS = {
+    "permission_denied": ("denied_24h", "denied"),
+    "decrypt_failure": ("decrypt_failures_24h", "decrypt_failed"),
+    "read_access": ("read_access_24h", "ok"),
+}
+
+
+def _boundary_rows(target: datetime) -> list[tuple[Any, ...]]:
+    """Per action: one row at the window's end, one at its start, one half a second before."""
+    start = target - timedelta(hours=OVERVIEW_WINDOW_HOURS)
+    return [
+        (f"window-{action}-{label}", action, at, BOUNDARY_PATH, "v1", "batch_bootstrap", "read", None, None, outcome, False, None, None)
+        for action, (_figure, outcome) in WINDOW_ACTIONS.items()
+        for label, at in (("end", target), ("start", start), ("before", start - timedelta(milliseconds=500)))
+    ]
+
+
+def test_the_24h_column_counts_one_closed_window_the_search_reproduces(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overview = f"{API_PREFIX}/overview"
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection, _app_client(
+        audit_db, real_redis_urls, monkeypatch
+    ) as base_url:
+        client = AdminClient(base_url).signed_in()
+        try:
+            # One retry: the request can land in the second after the one waited for.
+            for _attempt in range(2):
+                # A whole second of PostgreSQL's clock, two ahead: the rows go in before it
+                # starts, and the overview is read as soon as it does.
+                target = connection.execute(
+                    "select date_trunc('second', clock_timestamp()) + interval '2 seconds'"
+                ).fetchone()[0]
+                _insert(connection, _boundary_rows(target))
+                deadline = time.monotonic() + 5
+                while (
+                    connection.execute("select date_trunc('second', clock_timestamp())").fetchone()[0]
+                    < target
+                ):
+                    assert time.monotonic() < deadline, "PostgreSQL's clock never reached the target"
+                    time.sleep(0.02)
+                response = client.get(overview)
+                assert response.status_code == 200, response.text
+                body = response.json()
+                if datetime.fromisoformat(body["audit_counted_at"]) == target:
+                    break
+                connection.execute(
+                    "delete from vault_audit.audit_events where secret_path = %s", (BOUNDARY_PATH,)
+                )
+            assert datetime.fromisoformat(body["audit_counted_at"]) == target
+            window = body["audit_window"]
+            assert datetime.fromisoformat(window["since"]) == target - timedelta(
+                hours=OVERVIEW_WINDOW_HOURS
+            )
+            for action, (figure, _outcome) in WINDOW_ACTIONS.items():
+                # The window counted here from the target alone, independent of the app.
+                expected = connection.execute(
+                    "select count(*) from vault_audit.audit_events "
+                    "where event_type = %s and occurred_at >= %s and occurred_at < %s",
+                    (action, target - timedelta(hours=OVERVIEW_WINDOW_HOURS), target),
+                ).fetchone()[0]
+                assert body["audit"][figure] == expected, (figure, body["audit"])
+                # The served bounds, sent back unchanged, list exactly the rows it counted.
+                listed = _walk(
+                    client,
+                    limit=AUDIT_PAGE_MAX_LIMIT,
+                    action=action,
+                    since=window["since"],
+                    until=window["until"],
+                )
+                assert len(listed) == body["audit"][figure], action
+                # Of the three boundary rows only the one at the window's start is inside.
+                assert [
+                    item["stream_entry_id"] for item in listed if item["secret_path"] == BOUNDARY_PATH
+                ] == [f"window-{action}-start"]
+        finally:
+            connection.execute(
+                "delete from vault_audit.audit_events where secret_path = %s", (BOUNDARY_PATH,)
+            )
 
 
 # --- audit buckets (kv#107) ---------------------------------------------------------------

@@ -817,6 +817,11 @@ def create_app(
                 "own_secrets": sum(1 for secret in secrets if secret["own_secret"]),
             },
             "audit": recorded["counts"],
+            # The window of every *_24h figure in "audit", from the same statement:
+            # [since, until), until = audit_counted_at, a whole second. Sent back unchanged as
+            # the audit search's since/until, it lists exactly the rows a figure counted.
+            "audit_counted_at": recorded["counted_at"],
+            "audit_window": recorded["window"],
             "read_access_by_provenance": recorded["read_access_by_provenance"],
             "own_secret_writes": recorded["own_secret_writes"],
         }

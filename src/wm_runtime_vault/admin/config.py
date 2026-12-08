@@ -115,7 +115,11 @@ AUDIT_PAGE_DEFAULT_LIMIT = 50
 AUDIT_PAGE_MAX_LIMIT = 200
 OWN_SECRET_RECENT_LIMIT = 20
 PROVENANCE_TOP_LIMIT = 4
-# The window behind every "(24h)" figure, as ops-console's vault read-model counts it.
+# The window behind every "(24h)" figure: [counted_at - 24h, counted_at), counted_at being
+# PostgreSQL's now() cut to the second and served with the figures (/overview
+# audit_counted_at, audit_window). ops-console's vault read-model counts from
+# now() - interval '24 hours' with no upper bound (wmah-ops-console vite.config.ts), so its
+# figure can be higher by rows stamped at or after the count's second.
 OVERVIEW_WINDOW_HOURS = 24
 # The audit histogram (GET {API_PREFIX}/audit/buckets): the narrowest bucket, and the most
 # buckets one window may be cut into.
