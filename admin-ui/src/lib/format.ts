@@ -143,6 +143,48 @@ export function formatReadStamp(readAt: number, now: number): string {
     : STAMP_FORMAT.format(new Date(readAt))
 }
 
+export type VersionState = "active" | "previous" | "pending" | "past"
+
+/**
+ * What `version` is to its path: the active one; the one active just before it (the
+ * non-active version activated last); one never activated; or one activated once and
+ * since replaced. An activation stamps its version's `activated_at` and never clears it
+ * (store.py ACTIVATE_VERSION_LUA), so the detail response alone decides this — runbook §4
+ * step 2 reads the version table the same way. With the path switched off, the version
+ * activated last is the previous one: it is the one that was switched off. Ties on
+ * `activated_at` go to the later `created_at`, then the later version name.
+ */
+type VersionTimes = {
+  version: string
+  created_at: string
+  activated_at: string | null
+}
+
+export function versionState(
+  versions: readonly VersionTimes[],
+  activeVersion: string | null,
+  version: string
+): VersionState {
+  if (version === activeVersion) return "active"
+  const self = versions.find((item) => item.version === version)
+  if (self === undefined || self.activated_at === null) return "pending"
+  let previous: VersionTimes | null = null
+  for (const item of versions) {
+    if (item.version === activeVersion || item.activated_at === null) continue
+    if (previous === null || activatedLater(item, previous)) previous = item
+  }
+  return previous?.version === version ? "previous" : "past"
+}
+
+function activatedLater(a: VersionTimes, b: VersionTimes): boolean {
+  const activated =
+    Date.parse(a.activated_at ?? "") - Date.parse(b.activated_at ?? "")
+  if (activated !== 0) return activated > 0
+  const created = Date.parse(a.created_at) - Date.parse(b.created_at)
+  if (created !== 0) return created > 0
+  return a.version > b.version
+}
+
 /** Whether activating `target` goes back to a version created before the active one. */
 export function isRollback(
   versions: { version: string; created_at: string }[],

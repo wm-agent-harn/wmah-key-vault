@@ -80,6 +80,8 @@ export type LaneState = {
   keylessUrl: string
   redisRootUrl: string
   pgContainer: string
+  // The keyed backend's HOME, where its throwaway dev master key lives (cliWrite).
+  keyedHome: string
 }
 
 export function laneState(): LaneState {

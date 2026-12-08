@@ -10,6 +10,7 @@ import {
   isOwnSecretPath,
   isOwnSecretService,
   isRollback,
+  versionState,
   wallClockOf,
 } from "@/lib/format"
 import { createQueryClient } from "@/lib/query"
@@ -37,6 +38,85 @@ describe("isRollback", () => {
     expect(isRollback(versions, "v2", "v1")).toBe(true)
     expect(isRollback(versions, "v2", "v3")).toBe(false)
     expect(isRollback(versions, null, "v1")).toBe(false)
+  })
+})
+
+describe("versionState", () => {
+  const at = (day: number, hour = 0) =>
+    `2026-10-${String(day).padStart(2, "0")}T${String(hour).padStart(2, "0")}:00:00+00:00`
+  // v1, v2, v3 activated in turn (v3 is active), v4 written and never activated.
+  const versions = [
+    { version: "v1", created_at: at(1), activated_at: at(1, 1) },
+    { version: "v2", created_at: at(2), activated_at: at(2, 1) },
+    { version: "v3", created_at: at(3), activated_at: at(3, 1) },
+    { version: "v4", created_at: at(4), activated_at: null },
+  ]
+  const states = (list: typeof versions, active: string | null) =>
+    list.map((item) => versionState(list, active, item.version))
+
+  it("names the active, the one active before it, the unused and the replaced", () => {
+    expect(states(versions, "v3")).toEqual([
+      "past",
+      "previous",
+      "active",
+      "pending",
+    ])
+  })
+
+  it("takes the version activated last, not the one created last, as previous", () => {
+    // A rollback to v1 after v3: v1 is active, v3 (activated last before it) is previous.
+    const rolledBack = versions.map((item) =>
+      item.version === "v1" ? { ...item, activated_at: at(5) } : item
+    )
+    expect(states(rolledBack, "v1")).toEqual([
+      "active",
+      "past",
+      "previous",
+      "pending",
+    ])
+  })
+
+  it("breaks an activated_at tie by the later created_at, then the later name", () => {
+    const tied = [
+      { version: "a", created_at: at(1), activated_at: at(9) },
+      { version: "b", created_at: at(2), activated_at: at(9) },
+      { version: "c", created_at: at(3), activated_at: at(10) },
+    ]
+    expect(states(tied, "c")).toEqual(["past", "previous", "active"])
+    const sameCreated = [
+      { version: "a", created_at: at(1), activated_at: at(9) },
+      { version: "b", created_at: at(1), activated_at: at(9) },
+    ]
+    expect(states(sameCreated, null)).toEqual(["past", "previous"])
+  })
+
+  it("compares instants, not strings, across offsets", () => {
+    const zoned = [
+      // 2026-10-01T09:00Z, written in +09:00 — later than 05:00Z.
+      {
+        version: "x",
+        created_at: at(1),
+        activated_at: "2026-10-01T18:00:00+09:00",
+      },
+      { version: "y", created_at: at(1), activated_at: "2026-10-01T05:00:00Z" },
+    ]
+    expect(states(zoned, null)).toEqual(["previous", "past"])
+  })
+
+  it("with the path off, the version activated last is previous", () => {
+    expect(states(versions, null)).toEqual([
+      "past",
+      "past",
+      "previous",
+      "pending",
+    ])
+  })
+
+  it("handles a single version", () => {
+    const [only] = versions
+    expect(states([only], "v1")).toEqual(["active"])
+    expect(states([only], null)).toEqual(["previous"])
+    expect(states([{ ...only, activated_at: null }], null)).toEqual(["pending"])
   })
 })
 

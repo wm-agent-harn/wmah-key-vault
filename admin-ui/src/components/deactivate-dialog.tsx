@@ -14,8 +14,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import { Field, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
+import { PROD_ENV } from "@/lib/constants"
 import { queryKeys } from "@/lib/query"
 import type { SecretRef } from "@/lib/route"
 import { useApi } from "@/session"
@@ -26,7 +29,10 @@ export type DeactivateTarget = {
   current: string
 }
 
-/** Switching a path off always goes through this confirmation (kv#90). */
+/**
+ * Switching a path off always goes through this confirmation (kv#90), with focus opening
+ * on 취소. A `prod` path also has to be typed out before 경로 끄기 is enabled.
+ */
 export function DeactivateDialog({
   target,
   onClose,
@@ -38,15 +44,22 @@ export function DeactivateDialog({
   const queryClient = useQueryClient()
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<unknown>(null)
+  const [typed, setTyped] = React.useState("")
+  const cancelRef = React.useRef<HTMLButtonElement>(null)
+  const typedId = React.useId()
+  // The path must be typed exactly (surrounding whitespace aside, as a paste may add it).
+  const typingRequired = target?.secret.env === PROD_ENV
+  const typedMismatch = typingRequired && typed.trim() !== target?.path
 
   function handleOpenChange(open: boolean) {
     if (open || pending) return
     setError(null)
+    setTyped("")
     onClose()
   }
 
   async function confirm() {
-    if (target === null) return
+    if (target === null || typedMismatch) return
     setPending(true)
     setError(null)
     try {
@@ -61,6 +74,7 @@ export function DeactivateDialog({
         type: "success",
       })
       setPending(false)
+      setTyped("")
       onClose()
       await Promise.all([
         queryClient.invalidateQueries({
@@ -77,7 +91,7 @@ export function DeactivateDialog({
 
   return (
     <AlertDialog open={target !== null} onOpenChange={handleOpenChange}>
-      <AlertDialogContent>
+      <AlertDialogContent initialFocus={cancelRef}>
         <AlertDialogHeader>
           <AlertDialogTitle>경로 끄기</AlertDialogTitle>
           <AlertDialogDescription render={<div />}>
@@ -95,12 +109,33 @@ export function DeactivateDialog({
             프로세스는 값을 그대로 갖고 있습니다.
           </AlertDescription>
         </Alert>
+        {typingRequired && (
+          <Field>
+            <FieldLabel htmlFor={typedId}>
+              확인하려면 경로를 그대로 입력하세요
+            </FieldLabel>
+            <Input
+              id={typedId}
+              data-testid="deactivate-confirm-path"
+              className="font-mono"
+              value={typed}
+              onChange={(event) => setTyped(event.target.value)}
+              disabled={pending}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+            />
+          </Field>
+        )}
         {error !== null && <ErrorAlert error={error} />}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>취소</AlertDialogCancel>
-          <Button onClick={confirm} disabled={pending}>
+          <AlertDialogCancel ref={cancelRef} disabled={pending}>
+            취소
+          </AlertDialogCancel>
+          <Button onClick={confirm} disabled={pending || typedMismatch}>
             {pending && <Spinner data-icon="inline-start" />}
-            끄기 확인
+            경로 끄기
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

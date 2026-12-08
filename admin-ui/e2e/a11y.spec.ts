@@ -1,3 +1,4 @@
+import { PROD_ENV } from "../src/lib/constants.ts"
 import { expectAccessible } from "./accessibility.ts"
 import {
   apiSignIn,
@@ -15,6 +16,8 @@ import {
 // in the light and the dark scheme.
 
 const path = uniquePath("wmah-a11y")
+// A prod path: its switch-off dialog asks for the path to be typed.
+const prod = `${PROD_ENV}/${uniquePath("x").split("/")[0]}/TOKEN`
 let older: Written
 let newer: Written
 
@@ -23,6 +26,7 @@ test.describe("accessibility", () => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
     older = await apiWrite(bob, path, uniqueValue("a11y-old"), false)
     newer = await apiWrite(bob, path, uniqueValue("a11y-new"), true)
+    await apiWrite(bob, prod, uniqueValue("a11y-prod"), true)
     await bob.context.dispose()
   })
 
@@ -59,25 +63,42 @@ test.describe("accessibility", () => {
       ).toBeVisible()
       await expectAccessible(page, "secret detail")
 
-      await page.getByRole("button", { name: `${older.version} 롤백` }).click()
-      await expect(page.getByRole("alertdialog")).toBeVisible()
-      await expectAccessible(page, "activate dialog")
+      await page
+        .getByRole("button", { name: `${older.version}로 롤백` })
+        .click()
+      await expect(
+        page.getByRole("alertdialog", { name: "버전 롤백" })
+      ).toBeVisible()
+      await expectAccessible(page, "rollback dialog")
       await page.keyboard.press("Escape")
 
+      // The reveal opens in the row: the reason form, then the value.
       await page
         .getByRole("button", { name: `${newer.version} 평문 보기` })
         .click()
-      await expect(
-        page.getByRole("dialog", { name: "평문 보기" })
-      ).toBeVisible()
-      await expectAccessible(page, "reveal dialog")
+      const reveal = page.getByRole("region", {
+        name: `평문 보기 · ${newer.version}`,
+      })
+      await expect(reveal).toBeVisible()
+      await expectAccessible(page, "reveal row (reason)")
+      await reveal.getByLabel("사유").fill(`E2E a11y ${colorScheme}`)
+      await reveal.getByRole("button", { name: "평문 보기" }).click()
+      await expect(reveal.getByTestId("revealed-value")).toBeVisible()
+      await expectAccessible(page, "reveal row (value)")
       await page.keyboard.press("Escape")
+      await expect(reveal).toBeHidden()
 
       await page.getByRole("button", { name: "끄기", exact: true }).click()
       await expect(
         page.getByRole("alertdialog", { name: "경로 끄기" })
       ).toBeVisible()
       await expectAccessible(page, "deactivate dialog")
+      await page.keyboard.press("Escape")
+
+      await page.goto(appUrl(lane.keyedUrl, `#/secrets/${prod}`))
+      await page.getByRole("button", { name: "끄기", exact: true }).click()
+      await expect(page.getByTestId("deactivate-confirm-path")).toBeVisible()
+      await expectAccessible(page, "prod deactivate dialog")
       await page.keyboard.press("Escape")
 
       await page.getByRole("link", { name: "새 시크릿" }).click()

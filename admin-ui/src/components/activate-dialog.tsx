@@ -29,7 +29,10 @@ export type ActivateTarget = {
   ownSecret: boolean
 }
 
-/** Switching the active version always goes through this confirmation: current → target. */
+/**
+ * Switching the active version always goes through this confirmation: current → target.
+ * The confirm button says what it does to which version, and focus opens on 취소.
+ */
 export function ActivateDialog({
   target,
   onClose,
@@ -41,6 +44,7 @@ export function ActivateDialog({
   const queryClient = useQueryClient()
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<unknown>(null)
+  const cancelRef = React.useRef<HTMLButtonElement>(null)
 
   function handleOpenChange(open: boolean) {
     if (open || pending) return
@@ -86,14 +90,19 @@ export function ActivateDialog({
   const verb = target?.rollback ? "롤백" : "활성화"
   return (
     <AlertDialog open={target !== null} onOpenChange={handleOpenChange}>
-      <AlertDialogContent>
+      {/* Wide enough for two version names side by side (rv_<UTC time> is 25 characters);
+          the transition wraps rather than overflowing when they are not. */}
+      <AlertDialogContent
+        initialFocus={cancelRef}
+        className="data-[size=default]:sm:max-w-xl"
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>버전 {verb}</AlertDialogTitle>
           <AlertDialogDescription render={<div />}>
             <span className="font-mono">{target?.path}</span> 의 활성 버전을
             바꿉니다.
             <span
-              className="mt-2 flex items-center justify-center gap-2 font-mono text-base text-foreground"
+              className="mt-2 flex flex-wrap items-center justify-center gap-2 font-mono text-base text-foreground"
               data-testid="activate-transition"
             >
               <span data-testid="activate-current">
@@ -103,6 +112,19 @@ export function ActivateDialog({
               <span className="sr-only">에서</span>
               <span data-testid="activate-target">{target?.target}</span>
             </span>
+            {/* When it applies (common rule 4). A consumer is handed the active version only
+                when wmah-secret-run starts it, and a binding pinned with `version:` never
+                follows a switch (runbook §3 step 3); the app's own secrets say so in the
+                warning below. Not while the dialog closes with no target. */}
+            {target !== null && !target.ownSecret && (
+              <span className="mt-2 block" data-testid="activate-applies">
+                이 경로를 읽는 소비자는 다음에 기동할 때부터{" "}
+                <span className="font-mono">{target.target}</span> 버전을
+                받습니다. 이미 실행 중인 프로세스와 manifest 에서{" "}
+                <span className="font-mono">version:</span> 으로 고정한 바인딩은
+                바뀌지 않습니다.
+              </span>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {target?.ownSecret && (
@@ -115,10 +137,15 @@ export function ActivateDialog({
         )}
         {error !== null && <ErrorAlert error={error} />}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>취소</AlertDialogCancel>
+          <AlertDialogCancel ref={cancelRef} disabled={pending}>
+            취소
+          </AlertDialogCancel>
           <Button onClick={confirm} disabled={pending}>
             {pending && <Spinner data-icon="inline-start" />}
-            {verb} 확인
+            <span>
+              <span className="font-mono">{target?.target}</span>
+              {target?.rollback ? "로 롤백" : " 활성화"}
+            </span>
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -72,15 +72,17 @@ test.describe("without the master key", () => {
     await page
       .getByRole("button", { name: `${written.version} 평문 보기` })
       .click()
-    const dialog = page.getByRole("dialog", { name: "평문 보기" })
-    await dialog.getByLabel("사유").fill("E2E keyless reveal")
+    const region = page.getByRole("region", {
+      name: `평문 보기 · ${written.version}`,
+    })
+    await region.getByLabel("사유").fill("E2E keyless reveal")
     await settle(page)
     const mark = await stream.mark()
-    await dialog.getByRole("button", { name: "평문 보기" }).click()
+    await region.getByRole("button", { name: "평문 보기" }).click()
     await expect(
-      dialog.locator('[data-error-code="master_key_disabled"]')
+      region.locator('[data-error-code="master_key_disabled"]')
     ).toBeVisible()
-    await expect(dialog.getByTestId("revealed-value")).toHaveCount(0)
+    await expect(region.getByTestId("revealed-value")).toHaveCount(0)
     await expect(page.getByTestId("key-banner")).toBeVisible()
     await settle(page)
     expect(await stream.since(mark)).toEqual([])

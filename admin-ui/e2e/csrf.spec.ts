@@ -63,7 +63,7 @@ test("a stale CSRF token is refused, the session is re-read, and the retry succe
   const refused = page.waitForResponse((response) =>
     response.url().endsWith("/activate")
   )
-  await dialog.getByRole("button", { name: "활성화 확인" }).click()
+  await dialog.getByRole("button", { name: `${target.version} 활성화` }).click()
   expect((await refused).status()).toBe(403)
   await expect(
     dialog.locator('[data-error-code="csrf_token_invalid"]')
@@ -93,7 +93,7 @@ test("a stale CSRF token is refused, the session is re-read, and the retry succe
   const retried = page.waitForResponse((response) =>
     response.url().endsWith("/activate")
   )
-  await dialog.getByRole("button", { name: "활성화 확인" }).click()
+  await dialog.getByRole("button", { name: `${target.version} 활성화` }).click()
   const retry = await retried
   expect(retry.status()).toBe(200)
   expect(retry.request().headers()[CSRF_HEADER_NAME]).not.toBe(

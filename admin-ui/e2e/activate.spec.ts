@@ -7,6 +7,7 @@ import {
   settle,
   signIn,
   test,
+  uniquePath,
   uniqueValue,
   type Written,
 } from "./fixtures.ts"
@@ -49,6 +50,63 @@ test.describe("secret detail and activation", () => {
     )
   })
 
+  test("each version says what it is to the path, and each switch names its target", async ({
+    page,
+    lane,
+  }) => {
+    // v1, v2, v3 activated in turn, then v4 written without activation.
+    const states = uniquePath("wmah-version-states")
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    const [v1, v2, v3, v4] = [
+      await apiWrite(bob, states, uniqueValue("v1"), true),
+      await apiWrite(bob, states, uniqueValue("v2"), true),
+      await apiWrite(bob, states, uniqueValue("v3"), true),
+      await apiWrite(bob, states, uniqueValue("v4"), false),
+    ]
+    await bob.context.dispose()
+
+    await signIn(page, lane.keyedUrl, "alice", `#/secrets/${states}`)
+    const expected = [
+      { written: v1, state: "past", label: "이전" },
+      { written: v2, state: "previous", label: "직전 활성" },
+      { written: v3, state: "active", label: "활성" },
+      { written: v4, state: "pending", label: "대기" },
+    ]
+    for (const { written, state, label } of expected) {
+      const row = page.locator(`tr[data-version="${written.version}"]`)
+      await expect(row).toHaveAttribute("data-version-state", state)
+      await expect(row.locator(`[data-status="${state}"]`)).toHaveText(label)
+    }
+    // A switch back to an older version is a rollback, to a newer one an activation; the
+    // button says which, and to what — in its text, not only its name.
+    for (const written of [v1, v2]) {
+      await expect(
+        page.getByRole("button", { name: `${written.version}로 롤백` })
+      ).toHaveText(`${written.version}로 롤백`)
+    }
+    await expect(
+      page.getByRole("button", { name: `${v4.version} 활성화` })
+    ).toHaveText(`${v4.version} 활성화`)
+    // The active version offers no switch.
+    await expect(
+      page
+        .locator(`tr[data-version="${v3.version}"]`)
+        .getByRole("button", { name: /롤백|활성화/ })
+    ).toHaveCount(0)
+
+    // The activation dialog, like the rollback one below: focus on 취소, and a confirm
+    // button that names the result.
+    await page.getByRole("button", { name: `${v4.version} 활성화` }).click()
+    const dialog = page.getByRole("alertdialog", { name: "버전 활성화" })
+    await expect(dialog.getByRole("button", { name: "취소" })).toBeFocused()
+    await expect(
+      dialog.getByRole("button", { name: `${v4.version} 활성화` })
+    ).toBeVisible()
+    await expect(dialog.getByRole("button", { name: "확인" })).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+  })
+
   test("a rollback is confirmed as current → target, and cancelling changes nothing", async ({
     page,
     lane,
@@ -62,14 +120,25 @@ test.describe("secret detail and activation", () => {
 
     // Cancel, by keyboard: nothing is activated.
     let mark = await stream.mark()
-    await page.getByRole("button", { name: `${older.version} 롤백` }).click()
+    await page.getByRole("button", { name: `${older.version}로 롤백` }).click()
     const dialog = page.getByRole("alertdialog", { name: "버전 롤백" })
     await expect(dialog).toBeVisible()
+    // A switch is decided deliberately: the dialog opens on 취소, and its confirm button
+    // says what happens to which version.
+    await expect(dialog.getByRole("button", { name: "취소" })).toBeFocused()
+    await expect(
+      dialog.getByRole("button", { name: `${older.version}로 롤백` })
+    ).toBeVisible()
+    await expect(dialog.getByRole("button", { name: "확인" })).toHaveCount(0)
     await expect(dialog.getByTestId("activate-current")).toHaveText(
       newer.version
     )
     await expect(dialog.getByTestId("activate-target")).toHaveText(
       older.version
+    )
+    // ... and when the switch applies: at each consumer's next start.
+    await expect(dialog.getByTestId("activate-applies")).toHaveText(
+      `이 경로를 읽는 소비자는 다음에 기동할 때부터 ${older.version} 버전을 받습니다. 이미 실행 중인 프로세스와 manifest 에서 version: 으로 고정한 바인딩은 바뀌지 않습니다.`
     )
     await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
@@ -78,9 +147,11 @@ test.describe("secret detail and activation", () => {
 
     // Confirm: exactly one activation, recorded as alice through this app.
     mark = await stream.mark()
-    await page.getByRole("button", { name: `${older.version} 롤백` }).click()
+    await page.getByRole("button", { name: `${older.version}로 롤백` }).click()
     await expect(dialog).toBeVisible()
-    await dialog.getByRole("button", { name: "롤백 확인" }).click()
+    await dialog
+      .getByRole("button", { name: `${older.version}로 롤백` })
+      .click()
     await expect(dialog).toBeHidden()
     await expect(
       page.locator(`tr[data-version="${older.version}"]`)
@@ -102,5 +173,29 @@ test.describe("secret detail and activation", () => {
       expect(event.fields.operation).toBe("inspect")
       expectAdminEvent(event, "alice")
     }
+  })
+
+  test("an own secret's switch says it applies when the app restarts", async ({
+    page,
+    lane,
+  }) => {
+    const own = uniquePath("wmah-vault-admin", "E2E_OWN_ACTIVATE")
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, own, uniqueValue("own-first"), true)
+    const pending = await apiWrite(bob, own, uniqueValue("own-second"), false)
+    await bob.context.dispose()
+
+    await signIn(page, lane.keyedUrl, "alice", `#/secrets/${own}`)
+    await page
+      .getByRole("button", { name: `${pending.version} 활성화`, exact: true })
+      .click()
+    const dialog = page.getByRole("alertdialog", { name: "버전 활성화" })
+    await expect(dialog).toContainText(
+      "관리 앱 자신의 시크릿입니다. 앱을 재시작해야 적용됩니다."
+    )
+    // Its consumer is the app itself, so the consumer-start line is not shown.
+    await expect(dialog.getByTestId("activate-applies")).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
   })
 })

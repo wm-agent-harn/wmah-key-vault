@@ -228,7 +228,9 @@ test.describe("list reads are kept for the session", () => {
       .getByRole("button", { name: `${inactive.version} 활성화` })
       .click()
     const dialog = page.getByRole("alertdialog", { name: "버전 활성화" })
-    await dialog.getByRole("button", { name: "활성화 확인" }).click()
+    await dialog
+      .getByRole("button", { name: `${inactive.version} 활성화` })
+      .click()
     await expect(dialog).toBeHidden()
     await expect(page.locator("tr[data-active=true]")).toHaveAttribute(
       "data-version",
@@ -256,7 +258,7 @@ test.describe("list reads are kept for the session", () => {
     await row.getByRole("link").click()
     await page.getByRole("button", { name: "끄기", exact: true }).click()
     const dialog = page.getByRole("alertdialog", { name: "경로 끄기" })
-    await dialog.getByRole("button", { name: "끄기 확인" }).click()
+    await dialog.getByRole("button", { name: "경로 끄기" }).click()
     await expect(dialog).toBeHidden()
     await expect(page.locator("tr[data-active=true]")).toHaveCount(0)
 
