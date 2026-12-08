@@ -497,7 +497,8 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 
 검색·분포·개요의 감사 SQL 문장 하나가 0절의 「감사 쿼리 시간 제한」을 넘으면 PostgreSQL 이 그 문장을 취소하고
 `503 audit_query_timeout` 으로 답한다. DB 에 닿지 못한 `503 audit_database_unavailable` 과는 다르다.
-기간을 줄이거나 조건을 더해 다시 찾는다. 저널에는 `vault_admin_request_refused`
+같은 쿼리는 다시 보내도 같은 제한에 걸리니, 감사 화면에서 기간을 줄이거나 조건을 더해 찾는다(개요는 좁힐 수
+없다). 저널에는 `vault_admin_request_refused`
 (`code=audit_query_timeout`)가 남는다.
 
 평문 보기 행마다 사유를 본다. 사유가 티켓이나 사고를 가리키는지, 사고가 없던 시기에 본 것은 아닌지, 자기

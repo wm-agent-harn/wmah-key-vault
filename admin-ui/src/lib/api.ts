@@ -210,11 +210,12 @@ export function describeApiError(error: ApiError): ErrorDescription {
         "PostgreSQL 감사 투영에 닿지 못했습니다."
       )
     case "audit_query_timeout":
-      // Not a retry: the same query runs past the same limit again.
+      // Not a retry: the same query runs past the same limit again. The overview cannot be
+      // narrowed, so the hint names the screen that can.
       return make(
         "unavailable",
         "감사 쿼리가 시간 제한을 넘었습니다",
-        "PostgreSQL 이 시간 제한을 넘은 감사 쿼리를 취소했습니다. 기간을 줄이거나 조건을 더해 다시 찾으세요."
+        "PostgreSQL 이 시간 제한을 넘은 감사 쿼리를 취소했습니다. 같은 쿼리는 다시 보내도 같은 제한에 걸립니다. 감사 화면에서 기간을 줄이거나 조건을 더해 찾으세요."
       )
     case "audit_unavailable":
       return make(

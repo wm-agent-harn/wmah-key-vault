@@ -95,7 +95,8 @@ describe("describeApiError", () => {
 
   it("tells the operator to narrow a timed-out audit query, not to retry it", () => {
     const detail = described(503, "audit_query_timeout").detail
-    expect(detail).toContain("기간을 줄이")
+    // The overview shows the same message and cannot be narrowed: it names the screen that can.
+    expect(detail).toContain("감사 화면에서 기간을 줄이")
     expect(detail).not.toContain("잠시 후")
   })
 
