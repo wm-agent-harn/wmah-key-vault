@@ -132,6 +132,10 @@ PG_CONNECT_TIMEOUT_SECONDS = 5
 # ~ 50 s, /audit/buckets ~ 35 s, /audit ~ 20 s — against the ingress nginx's default 60 s
 # read timeout (wmah-infra sets none). Raise it only with that ingress timeout in mind.
 DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS = 15_000
+# The most statement_timeout takes: an integer setting in milliseconds, capped at INT_MAX
+# (pg_settings max_val; runtime-config-client in the PostgreSQL docs). A larger value would
+# start the app and then fail every audit request, when set_config refuses it.
+PG_STATEMENT_TIMEOUT_MAX_MS = 2_147_483_647
 
 _REDIS_URL_SCHEMES = frozenset({"redis", "rediss", "unix"})
 
@@ -177,9 +181,7 @@ def load_config() -> AdminConfig:
         session_key=_session_key(),
         session_ttl_seconds=_positive_int(SESSION_TTL_ENV, DEFAULT_SESSION_TTL_SECONDS),
         database_url=_database_url(),
-        audit_statement_timeout_ms=_positive_int(
-            AUDIT_STATEMENT_TIMEOUT_ENV, DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS
-        ),
+        audit_statement_timeout_ms=_audit_statement_timeout_ms(),
         master_key_file=_optional(MASTER_KEY_FILE_ENV),
         dev_key=_flag(DEV_KEY_ENV),
         ui_dist=_ui_dist(),
@@ -306,6 +308,18 @@ def _positive_int(name: str, default: int) -> int:
     if not stripped.isascii() or not stripped.isdigit() or int(stripped) < 1:
         raise AdminConfigError(f"{name} must be a positive integer")
     return int(stripped)
+
+
+def _audit_statement_timeout_ms() -> int:
+    timeout_ms = _positive_int(
+        AUDIT_STATEMENT_TIMEOUT_ENV, DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS
+    )
+    if timeout_ms > PG_STATEMENT_TIMEOUT_MAX_MS:
+        raise AdminConfigError(
+            f"{AUDIT_STATEMENT_TIMEOUT_ENV} must be at most {PG_STATEMENT_TIMEOUT_MAX_MS}"
+            " (PostgreSQL's statement_timeout limit)"
+        )
+    return timeout_ms
 
 
 def _ui_dist() -> Path | None:

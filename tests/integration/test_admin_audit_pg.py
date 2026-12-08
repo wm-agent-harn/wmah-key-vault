@@ -63,6 +63,7 @@ from wm_runtime_vault.admin.config import (  # noqa: E402
     DATABASE_URL_ENV,
     DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS,
     OVERVIEW_WINDOW_HOURS,
+    PG_STATEMENT_TIMEOUT_MAX_MS,
 )
 
 POSTGRES_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_POSTGRES_IMAGE", "postgres:17")
@@ -780,6 +781,33 @@ def test_every_reader_transaction_carries_the_statement_timeout(audit_db: dict[s
     # Control: the role's own sessions have none, so the value above is the reader's doing.
     with psycopg.connect(audit_db["dsn"]) as connection:
         assert connection.execute("show statement_timeout").fetchone()[0] == "0"
+
+
+def test_the_statement_timeout_ends_with_the_reader_transaction(audit_db: dict[str, Any]) -> None:
+    # Transaction-local, so a pooled server connection (pgbouncer, shared with wmah-data's
+    # sink) never carries it to another client. The transaction is ended by a commit, not
+    # the reader's own rollback: a rollback undoes a session-wide set_config too, so only a
+    # commit tells the two apart.
+    async def timeout_after_commit(reader: AuditReader) -> str:
+        async with reader.read_only_connection() as connection:
+            await connection.commit()
+            row = await (await connection.execute("show statement_timeout")).fetchone()
+            return row["statement_timeout"]
+
+    reader = AuditReader(audit_db["dsn"], statement_timeout_ms=1234)
+    assert asyncio.run(timeout_after_commit(reader)) == "0"
+
+
+def test_postgresql_holds_the_largest_statement_timeout_the_config_accepts(
+    audit_db: dict[str, Any],
+) -> None:
+    async def open_reader(timeout_ms: int) -> None:
+        async with AuditReader(audit_db["dsn"], statement_timeout_ms=timeout_ms).read_only_connection():
+            pass
+
+    asyncio.run(open_reader(PG_STATEMENT_TIMEOUT_MAX_MS))
+    with pytest.raises(psycopg.errors.InvalidParameterValue):
+        asyncio.run(open_reader(PG_STATEMENT_TIMEOUT_MAX_MS + 1))
 
 
 LOCKED_TIMEOUT_MS = 200

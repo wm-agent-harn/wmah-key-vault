@@ -149,6 +149,14 @@ def test_an_unusable_value_refuses_to_start_without_repeating_it(env, name: str,
     _refusal(name)
 
 
+def test_a_statement_timeout_postgresql_cannot_hold_refuses_to_start(env) -> None:  # type: ignore[no-untyped-def]
+    # statement_timeout's ceiling is INT_MAX ms; above it every audit request would fail.
+    env.setenv(AUDIT_STATEMENT_TIMEOUT_ENV, "2147483648")
+    assert "2147483648" not in _refusal(AUDIT_STATEMENT_TIMEOUT_ENV)
+    env.setenv(AUDIT_STATEMENT_TIMEOUT_ENV, "2147483647")
+    assert load_config().audit_statement_timeout_ms == 2147483647
+
+
 @pytest.mark.parametrize(
     "value",
     [
