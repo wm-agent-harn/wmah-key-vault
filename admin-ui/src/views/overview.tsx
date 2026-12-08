@@ -276,7 +276,6 @@ function OwnSecretWrites({
                 <TableRow
                   key={`${row.occurred_at}-${row.secret_path}-${row.version}`}
                   data-own-secret="true"
-                  className="bg-warning/10"
                 >
                   <TableCell>{formatTimestamp(row.occurred_at)}</TableCell>
                   <TableCell>{row.event_type}</TableCell>

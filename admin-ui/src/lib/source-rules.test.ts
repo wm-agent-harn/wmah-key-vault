@@ -76,6 +76,23 @@ describe("source rules", () => {
     expect(found).toEqual(allowed)
   })
 
+  it("tints no row or cell with a status colour", () => {
+    // #104 removed these tints for contrast (PR #108: 4.38:1); a status is a Status mark.
+    // The shadcn primitives in components/ui/ keep theirs for their own variants.
+    const tint = /\bbg-(warning|destructive|success|info)\/\d+/g
+    const hits = Object.entries(SOURCES)
+      .filter(
+        ([file]) =>
+          (file.startsWith("/src/views/") ||
+            file.startsWith("/src/components/")) &&
+          !file.startsWith("/src/components/ui/")
+      )
+      .flatMap(([file, text]) =>
+        [...text.matchAll(tint)].map((match) => `${file}: ${match[0]}`)
+      )
+    expect(hits).toEqual([])
+  })
+
   it("never words a time relative to now", () => {
     const hits = Object.entries(SOURCES).flatMap(([file, text]) =>
       RELATIVE_TIME.filter((needle) => text.includes(needle)).map(
