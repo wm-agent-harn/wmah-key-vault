@@ -273,8 +273,9 @@ _STATEMENT_TIMEOUT_SQL = "select set_config('statement_timeout', %s, true)"
 # the second, once, and every *_24h figure counts [window_since, counted_at) — the bounds
 # the audit search takes as since (inclusive) and until (exclusive), so a search over them
 # lists exactly the rows a figure counted. ops-console counts from now() - 24 hours with no
-# upper bound. Both bounds are selected too; the aggregate without GROUP BY returns its one
-# row on an empty table as well.
+# upper bound. The filters read the bounds from clock, joined to every row; the select list
+# reads them through subqueries, so the aggregate, with no GROUP BY, still returns its one
+# row, bounds included, on an empty table.
 # Each signal is counted twice, over the window and over every row kept (access rows are
 # pruned by wmah-data's sink, lifecycle rows are not), so the overview's ledger can show both
 # columns from this one statement.
@@ -297,35 +298,32 @@ select (select counted_at from clock) as counted_at,
          as keyless_admin_ui,
        count(*) filter (where can_decrypt is null)::int as unobserved,
        count(*) filter (where event_type = 'read_access'
-                        and occurred_at >= (select window_since from clock)
-                        and occurred_at < (select counted_at from clock))::int
-         as read_access_24h,
-       count(*) filter (where occurred_at >= (select window_since from clock)
-                        and occurred_at < (select counted_at from clock)
+                        and occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at)::int as read_access_24h,
+       count(*) filter (where occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at
                         and can_decrypt is true)::int as keyed_24h,
-       count(*) filter (where occurred_at >= (select window_since from clock)
-                        and occurred_at < (select counted_at from clock)
+       count(*) filter (where occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at
                         and can_decrypt is false
                         and provenance is distinct from %(admin_provenance)s)::int as keyless_24h,
-       count(*) filter (where occurred_at >= (select window_since from clock)
-                        and occurred_at < (select counted_at from clock)
+       count(*) filter (where occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at
                         and can_decrypt is false
                         and provenance is not distinct from %(admin_provenance)s)::int
          as keyless_admin_ui_24h,
-       count(*) filter (where occurred_at >= (select window_since from clock)
-                        and occurred_at < (select counted_at from clock)
+       count(*) filter (where occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at
                         and can_decrypt is null)::int as unobserved_24h,
        count(*) filter (where event_type = 'permission_denied')::int as denied,
        count(*) filter (where event_type = 'permission_denied'
-                        and occurred_at >= (select window_since from clock)
-                        and occurred_at < (select counted_at from clock))::int
-         as denied_24h,
+                        and occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at)::int as denied_24h,
        count(*) filter (where event_type = 'decrypt_failure')::int as decrypt_failures,
        count(*) filter (where event_type = 'decrypt_failure'
-                        and occurred_at >= (select window_since from clock)
-                        and occurred_at < (select counted_at from clock))::int
-         as decrypt_failures_24h
-from vault_audit.audit_events
+                        and occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at)::int as decrypt_failures_24h
+from vault_audit.audit_events cross join clock
 """
 
 # The search's rows counted per bucket of [since, until): starts at since + k·stride, every
