@@ -30,10 +30,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import type { SecretView } from "@/lib/api-types"
-import {
-  DISPLAY_TIME_ZONE_LABEL,
-  ROTATION_AGE_WARN_DAYS,
-} from "@/lib/constants"
+import { DISPLAY_TIME_ZONE_TAG, ROTATION_AGE_WARN_DAYS } from "@/lib/constants"
 import { formatTimestamp, rotationAgeDays, rotationAgeWarn } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
@@ -155,7 +152,7 @@ export function InventoryView() {
               <TableHead>경로</TableHead>
               <TableHead>상태</TableHead>
               <TableHead className="text-right">버전 수</TableHead>
-              <TableHead>활성화 시각 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
+              <TableHead>활성화 시각 {DISPLAY_TIME_ZONE_TAG}</TableHead>
               <TableHead aria-sort={ageSort}>
                 <Button
                   variant="ghost"

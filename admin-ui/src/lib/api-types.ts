@@ -1,9 +1,17 @@
 // Response shapes of the vault admin API (src/wm_runtime_vault/admin/app.py).
 
+// The limits GET /audit/buckets enforces: the narrowest bucket it accepts, and the most
+// buckets one window may be cut into.
+export type AuditLimits = {
+  bucket_min_seconds: number
+  buckets_max: number
+}
+
 export type Session = {
   user: string
   csrf: string
   key_prefix: string
+  audit_limits: AuditLimits
 }
 
 export type VersionView = {
@@ -145,6 +153,11 @@ export type Overview = {
     denied_24h: number
     decrypt_failures_24h: number
   }
+  // When PostgreSQL counted every *_24h figure in `audit`: a whole second.
+  audit_counted_at: string
+  // The window those figures count, [since, until), until = audit_counted_at. Sent back
+  // unchanged as an audit search's since/until, it lists exactly the rows a figure counted.
+  audit_window: { since: string; until: string }
   read_access_by_provenance: { provenance: string | null; events: number }[]
   own_secret_writes: {
     total: number

@@ -50,6 +50,8 @@ from wm_runtime_vault.admin.app import _relative_location, create_app  # noqa: E
 from wm_runtime_vault.admin.audit_pg import AuditCursor  # noqa: E402
 from wm_runtime_vault.admin.config import (  # noqa: E402
     API_PREFIX,
+    AUDIT_BUCKET_MIN_SECONDS,
+    AUDIT_BUCKETS_MAX,
     BASE_PATH,
     COOKIE_SECURE_ENV,
     CSRF_HEADER_NAME,
@@ -210,6 +212,27 @@ def test_sign_in_issues_a_session_cookie_scoped_to_this_app(
         assert body["user"] == OPERATOR and body["key_prefix"] == KEY_PREFIX and body["csrf"]
         session = client.get(SESSION_PATH)
         assert session.json() == body
+
+
+def test_the_session_body_serves_the_audit_bucket_limits_without_reading_redis(
+    backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # kv#112: the UI takes the histogram's limits from the backend that enforces them on
+    # GET /audit/buckets, once per sign-in, instead of restating them.
+    limits = {"bucket_min_seconds": AUDIT_BUCKET_MIN_SECONDS, "buckets_max": AUDIT_BUCKETS_MAX}
+    with running_app(backend, monkeypatch) as client:
+        before = (backend.entries(), backend.snapshot())
+        login = client.login()
+        session = client.get(SESSION_PATH)
+        after = (backend.entries(), backend.snapshot())
+    assert login.status_code == 200, login.text
+    assert session.status_code == 200, session.text
+    assert login.json()["audit_limits"] == limits
+    assert session.json()["audit_limits"] == limits
+    # Nothing written or recorded; on the fake, no Redis client was even created.
+    assert after == before
+    if isinstance(backend, FakeBackend):
+        assert backend.clients == []
 
 
 @pytest.mark.parametrize(("setting", "secure"), [(None, False), ("0", False), ("1", True)])

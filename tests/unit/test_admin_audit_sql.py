@@ -78,6 +78,7 @@ def test_every_statement_is_a_select() -> None:
         "_OVERVIEW_COUNTS_SQL",
         "_PROVENANCE_TOP_SQL",
         "_OWN_SECRET_WRITES_SQL",
+        "_STATEMENT_TIMEOUT_SQL",
     } <= constants.keys()
     for name, text in constants.items():
         assert text.strip().lower().startswith(("select", "with")), name
@@ -101,8 +102,32 @@ def _is_read_only_with(node: ast.AST) -> str | None:
     return None
 
 
+def _sets_read_only(node: ast.AST) -> str | None:
+    """The `<name>` of the statement `await <name>.set_read_only(True)`, or None."""
+    if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Await)):
+        return None
+    call = node.value.value
+    if (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "set_read_only"
+        and isinstance(call.func.value, ast.Name)
+        and len(call.args) == 1
+        and isinstance(call.args[0], ast.Constant)
+        and call.args[0].value is True
+        and not call.keywords
+    ):
+        return call.func.value.id
+    return None
+
+
 def _executes(node: ast.AST, connections: frozenset[str]) -> list[tuple[int, bool]]:
-    """(line, inside a read-only block on that very connection) for every `.execute(…)`."""
+    """(line, inside a read-only block on that very connection) for every `.execute(…)`.
+
+    Read-only means inside `async with self.read_only_connection() as <name>`, or after
+    `await <name>.set_read_only(True)` in the same statement list — where
+    read_only_connection itself runs the transaction's first statement (kv#112).
+    """
     name = _is_read_only_with(node)
     if name is not None:
         connections = connections | {name}
@@ -114,8 +139,14 @@ def _executes(node: ast.AST, connections: frozenset[str]) -> list[tuple[int, boo
     ):
         receiver = node.func.value
         found.append((node.lineno, isinstance(receiver, ast.Name) and receiver.id in connections))
-    for child in ast.iter_child_nodes(node):
-        found.extend(_executes(child, connections))
+    for _field, value in ast.iter_fields(node):
+        scoped = connections
+        for child in value if isinstance(value, list) else [value]:
+            if isinstance(child, ast.AST):
+                found.extend(_executes(child, scoped))
+                read_only = _sets_read_only(child)
+                if read_only is not None:
+                    scoped = scoped | {read_only}
     return found
 
 
@@ -126,6 +157,7 @@ def test_every_execute_runs_inside_the_read_only_connection() -> None:
         if isinstance(node, ast.ClassDef) and node.name == "AuditReader"
     )
     executes = _executes(reader, frozenset())
-    # search, buckets (two) and overview (three): a refactor that drops one is noticed.
-    assert len(executes) >= 6, executes
+    # search, buckets (two), overview (three) and read_only_connection's statement timeout
+    # (one): a refactor that drops one is noticed.
+    assert len(executes) >= 7, executes
     assert [line for line, inside in executes if not inside] == []

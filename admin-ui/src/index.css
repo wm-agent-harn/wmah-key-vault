@@ -2,7 +2,17 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 /* IBM Plex Sans KR carries Hangul and Latin; Fontsource splits each weight into
-   unicode-range slices, so a browser fetches only the ranges a screen uses. */
+   unicode-range slices, so a browser fetches only the ranges a screen uses. The build
+   ships the woff2 files only and never inlines a font into the CSS (vite.config.ts).
+   The subsets and weights below stay as they are (#112 item 11, measured 2026-12-08):
+   - Sans KR's 94 slices per weight are the korean subset's 92 numbered slices (Hangul
+     mixed by frequency with symbols, none Hanja-only) plus latin and latin-ext, so no cut
+     to Korean and Latin removes a slice; Fontsource's per-subset korean-400.css is one
+     517,652 B woff2 without unicode-range, which every first paint would download.
+   - IBM Plex Mono's cyrillic, cyrillic-ext and vietnamese slices are 42,608 B of the dist
+     and load only for those characters, which a revealed value may hold.
+   - Every weight is drawn: Sans 400, 500 (font-medium) and 600 (font-semibold); Mono 500
+     in medium text such as the 활성 badge. Dropping one is a visible change. */
 @import "@fontsource/ibm-plex-sans-kr/400.css";
 @import "@fontsource/ibm-plex-sans-kr/500.css";
 @import "@fontsource/ibm-plex-sans-kr/600.css";
@@ -12,147 +22,147 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: var(--font-sans);
-    --font-sans: 'IBM Plex Sans KR', sans-serif;
-    --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
-    --color-sidebar-ring: var(--sidebar-ring);
-    --color-sidebar-border: var(--sidebar-border);
-    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-    --color-sidebar-accent: var(--sidebar-accent);
-    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-    --color-sidebar-primary: var(--sidebar-primary);
-    --color-sidebar-foreground: var(--sidebar-foreground);
-    --color-sidebar: var(--sidebar);
-    --color-chart-5: var(--chart-5);
-    --color-chart-4: var(--chart-4);
-    --color-chart-3: var(--chart-3);
-    --color-chart-2: var(--chart-2);
-    --color-chart-1: var(--chart-1);
-    --color-ring: var(--ring);
-    --color-input: var(--input);
-    --color-border: var(--border);
-    --color-destructive: var(--destructive);
-    --color-success: var(--success);
-    --color-warning: var(--warning);
-    --color-info: var(--info);
-    --color-link: var(--link);
-    --color-accent-foreground: var(--accent-foreground);
-    --color-accent: var(--accent);
-    --color-muted-foreground: var(--muted-foreground);
-    --color-muted: var(--muted);
-    --color-secondary-foreground: var(--secondary-foreground);
-    --color-secondary: var(--secondary);
-    --color-primary-foreground: var(--primary-foreground);
-    --color-primary: var(--primary);
-    --color-primary-hover: var(--primary-hover);
-    --color-popover-foreground: var(--popover-foreground);
-    --color-popover: var(--popover);
-    --color-card-foreground: var(--card-foreground);
-    --color-card: var(--card);
-    --color-foreground: var(--foreground);
-    --color-background: var(--background);
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
-    --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
-    --radius-2xl: calc(var(--radius) * 1.8);
-    --radius-3xl: calc(var(--radius) * 2.2);
-    --radius-4xl: calc(var(--radius) * 2.6);
+  --font-heading: var(--font-sans);
+  --font-sans: "IBM Plex Sans KR", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-link: var(--link);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
 }
 
 /* IBM Carbon themes, by role: White (light) and Gray 100 (dark). Of the status colours
    only warning is darkened: the light theme's #8e6a00 instead of the dark theme's
    #f1c21b, which on white would not reach 4.5:1 as text. */
 :root {
-    --background: #ffffff;
-    --foreground: #161616;
-    --card: #ffffff;
-    --card-foreground: #161616;
-    --popover: #ffffff;
-    --popover-foreground: #161616;
-    --primary: #0f62fe;
-    --primary-foreground: #ffffff;
-    --primary-hover: #0050e6;
-    --secondary: #e0e0e0;
-    --secondary-foreground: #161616;
-    --muted: #f4f4f4;
-    --muted-foreground: #525252;
-    --accent: #e8e8e8;
-    --accent-foreground: #161616;
-    --destructive: #da1e28;
-    --success: #198038;
-    --warning: #8e6a00;
-    --info: #0043ce;
-    --link: #0f62fe;
-    --border: #e0e0e0;
-    --input: #8d8d8d;
-    --ring: #0f62fe;
-    --chart-1: #0f62fe;
-    --chart-2: #da1e28;
-    --chart-3: #8d8d8d;
-    --chart-4: #198038;
-    --chart-5: #8e6a00;
-    --radius: 0rem;
-    --sidebar: #f4f4f4;
-    --sidebar-foreground: #161616;
-    --sidebar-primary: #0f62fe;
-    --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #e0e0e0;
-    --sidebar-accent-foreground: #161616;
-    --sidebar-border: #e0e0e0;
-    --sidebar-ring: #0f62fe;
+  --background: #ffffff;
+  --foreground: #161616;
+  --card: #ffffff;
+  --card-foreground: #161616;
+  --popover: #ffffff;
+  --popover-foreground: #161616;
+  --primary: #0f62fe;
+  --primary-foreground: #ffffff;
+  --primary-hover: #0050e6;
+  --secondary: #e0e0e0;
+  --secondary-foreground: #161616;
+  --muted: #f4f4f4;
+  --muted-foreground: #525252;
+  --accent: #e8e8e8;
+  --accent-foreground: #161616;
+  --destructive: #da1e28;
+  --success: #198038;
+  --warning: #8e6a00;
+  --info: #0043ce;
+  --link: #0f62fe;
+  --border: #e0e0e0;
+  --input: #8d8d8d;
+  --ring: #0f62fe;
+  --chart-1: #0f62fe;
+  --chart-2: #da1e28;
+  --chart-3: #8d8d8d;
+  --chart-4: #198038;
+  --chart-5: #8e6a00;
+  --radius: 0rem;
+  --sidebar: #f4f4f4;
+  --sidebar-foreground: #161616;
+  --sidebar-primary: #0f62fe;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e0e0e0;
+  --sidebar-accent-foreground: #161616;
+  --sidebar-border: #e0e0e0;
+  --sidebar-ring: #0f62fe;
 }
 
 .dark {
-    --background: #161616;
-    --foreground: #f4f4f4;
-    --card: #161616;
-    --card-foreground: #f4f4f4;
-    --popover: #262626;
-    --popover-foreground: #f4f4f4;
-    --primary: #0f62fe;
-    --primary-foreground: #ffffff;
-    --primary-hover: #0050e6;
-    --secondary: #393939;
-    --secondary-foreground: #f4f4f4;
-    --muted: #262626;
-    --muted-foreground: #c6c6c6;
-    --accent: #333333;
-    --accent-foreground: #f4f4f4;
-    --destructive: #ff8389;
-    --success: #42be65;
-    --warning: #f1c21b;
-    --info: #78a9ff;
-    --link: #78a9ff;
-    --border: #393939;
-    --input: #6f6f6f;
-    --ring: #ffffff;
-    --chart-1: #78a9ff;
-    --chart-2: #ff8389;
-    --chart-3: #8d8d8d;
-    --chart-4: #42be65;
-    --chart-5: #f1c21b;
-    --sidebar: #262626;
-    --sidebar-foreground: #f4f4f4;
-    --sidebar-primary: #0f62fe;
-    --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #393939;
-    --sidebar-accent-foreground: #f4f4f4;
-    --sidebar-border: #393939;
-    --sidebar-ring: #ffffff;
+  --background: #161616;
+  --foreground: #f4f4f4;
+  --card: #161616;
+  --card-foreground: #f4f4f4;
+  --popover: #262626;
+  --popover-foreground: #f4f4f4;
+  --primary: #0f62fe;
+  --primary-foreground: #ffffff;
+  --primary-hover: #0050e6;
+  --secondary: #393939;
+  --secondary-foreground: #f4f4f4;
+  --muted: #262626;
+  --muted-foreground: #c6c6c6;
+  --accent: #333333;
+  --accent-foreground: #f4f4f4;
+  --destructive: #ff8389;
+  --success: #42be65;
+  --warning: #f1c21b;
+  --info: #78a9ff;
+  --link: #78a9ff;
+  --border: #393939;
+  --input: #6f6f6f;
+  --ring: #ffffff;
+  --chart-1: #78a9ff;
+  --chart-2: #ff8389;
+  --chart-3: #8d8d8d;
+  --chart-4: #42be65;
+  --chart-5: #f1c21b;
+  --sidebar: #262626;
+  --sidebar-foreground: #f4f4f4;
+  --sidebar-primary: #0f62fe;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #393939;
+  --sidebar-accent-foreground: #f4f4f4;
+  --sidebar-border: #393939;
+  --sidebar-ring: #ffffff;
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
-    }
+  }
   body {
     @apply bg-background text-foreground;
     /* Korean breaks between words, not syllables; long identifiers still wrap. */
     word-break: keep-all;
     overflow-wrap: break-word;
-    }
+  }
   html {
     @apply font-sans;
-    }
+  }
 }

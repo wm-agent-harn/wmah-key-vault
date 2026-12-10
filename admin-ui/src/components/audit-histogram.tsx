@@ -23,14 +23,10 @@ import {
 import type { AuditFilters } from "@/lib/api"
 import type { AuditBucket, AuditBuckets } from "@/lib/api-types"
 import { bucketBounds, retentionBoundary, type Bounds } from "@/lib/audit-range"
-import {
-  ACCESS_RETENTION_DAYS,
-  AUDIT_BUCKET_MIN_SECONDS,
-  DISPLAY_TIME_ZONE_LABEL,
-} from "@/lib/constants"
+import { ACCESS_RETENTION_DAYS, DISPLAY_TIME_ZONE_TAG } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
 import { queryKeys } from "@/lib/query"
-import { useApi } from "@/session"
+import { useApi, useSession } from "@/session"
 
 // A failure (permission_denied or decrypt_failure, the overview's 거부·실패 signals) is the
 // one red on the chart, and never red alone: it is hatched and named in the legend.
@@ -75,7 +71,7 @@ function barsOf(data: AuditBuckets): Bar[] {
 function barName(bar: Bar): string {
   return (
     `${formatTimestamp(bar.bounds.since)}–${formatTimestamp(bar.bounds.until)} ` +
-    `(${DISPLAY_TIME_ZONE_LABEL}) 성공 ${bar.succeeded}건, 실패 ${bar.failed}건, ` +
+    `${DISPLAY_TIME_ZONE_TAG} 성공 ${bar.succeeded}건, 실패 ${bar.failed}건, ` +
     "이 구간으로 좁히기"
   )
 }
@@ -93,7 +89,7 @@ export function LatestReplicated({ at }: { at: string | null }) {
         <>
           가장 최근 복제된 이벤트{" "}
           <time dateTime={at}>{formatTimestamp(at)}</time>{" "}
-          {DISPLAY_TIME_ZONE_LABEL}
+          {DISPLAY_TIME_ZONE_TAG}
         </>
       )}
     </p>
@@ -221,8 +217,8 @@ function BucketTable({ bars }: { bars: Bar[] }) {
     <Table scrollLabel="구간별 건수 표" density="compact">
       <TableHeader>
         <TableRow>
-          <TableHead>시작 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
-          <TableHead>끝 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
+          <TableHead>시작 {DISPLAY_TIME_ZONE_TAG}</TableHead>
+          <TableHead>끝 {DISPLAY_TIME_ZONE_TAG}</TableHead>
           <TableHead className="text-right">합계</TableHead>
           <TableHead className="text-right">성공</TableHead>
           <TableHead className="text-right">실패</TableHead>
@@ -275,14 +271,14 @@ function Chart({
       <div className="flex justify-between gap-2 text-xs text-muted-foreground tabular-nums">
         <span>{formatTimestamp(data.since)}</span>
         <span>
-          {formatTimestamp(data.until)} ({DISPLAY_TIME_ZONE_LABEL})
+          {formatTimestamp(data.until)} {DISPLAY_TIME_ZONE_TAG}
         </span>
       </div>
       <Legend />
       {boundaryMs !== null && (
         <p data-testid="retention-boundary" className="text-sm">
           점선 {formatTimestamp(new Date(boundaryMs).toISOString())}{" "}
-          {DISPLAY_TIME_ZONE_LABEL} — 이 앞은 평문 보기·lifecycle 행만 남음
+          {DISPLAY_TIME_ZONE_TAG} — 이 앞은 평문 보기·lifecycle 행만 남음
           (access {ACCESS_RETENTION_DAYS}일 보존)
         </p>
       )}
@@ -325,6 +321,7 @@ export function AuditHistogram({
   onNarrow: (bounds: Bounds) => void
 }) {
   const api = useApi()
+  const limits = useSession().audit_limits
   const query = useQuery({
     queryKey: queryKeys.auditBuckets(filters, step ?? 0),
     queryFn: () => api.auditBuckets(filters, step ?? 0),
@@ -346,7 +343,7 @@ export function AuditHistogram({
       <CardContent>
         {step === null ? (
           <p data-testid="histogram-hidden" className="text-sm">
-            since 가 비어 있거나 기간이 {AUDIT_BUCKET_MIN_SECONDS}초보다 짧아
+            since 가 비어 있거나 기간이 {limits.bucket_min_seconds}초보다 짧아
             분포를 그리지 않습니다. 표는 그대로 검색합니다.
           </p>
         ) : (

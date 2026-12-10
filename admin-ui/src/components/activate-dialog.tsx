@@ -45,6 +45,12 @@ export function ActivateDialog({
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<unknown>(null)
   const cancelRef = React.useRef<HTMLButtonElement>(null)
+  // The parent clears `target` on close while the popup is still animating out: it keeps
+  // showing the last target it had (held in state, set while rendering when it changes),
+  // so the text does not empty and the title does not flip 롤백 → 활성화 on the way out.
+  const [held, setHeld] = React.useState<ActivateTarget | null>(target)
+  if (target !== null && target !== held) setHeld(target)
+  const shown = target ?? held
 
   function handleOpenChange(open: boolean) {
     if (open || pending) return
@@ -87,7 +93,7 @@ export function ActivateDialog({
     }
   }
 
-  const verb = target?.rollback ? "롤백" : "활성화"
+  const verb = shown?.rollback ? "롤백" : "활성화"
   return (
     <AlertDialog open={target !== null} onOpenChange={handleOpenChange}>
       {/* Wide enough for two version names side by side (rv_<UTC time> is 25 characters);
@@ -99,35 +105,38 @@ export function ActivateDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>버전 {verb}</AlertDialogTitle>
           <AlertDialogDescription render={<div />}>
-            <span className="font-mono">{target?.path}</span> 의 활성 버전을
-            바꿉니다.
+            <span className="font-mono" data-testid="activate-path">
+              {shown?.path}
+            </span>{" "}
+            의 활성 버전을 바꿉니다.
             <span
               className="mt-2 flex flex-wrap items-center justify-center gap-2 font-mono text-base text-foreground"
               data-testid="activate-transition"
             >
               <span data-testid="activate-current">
-                {target?.current ?? "(없음)"}
+                {shown?.current ?? "(없음)"}
               </span>
               <ArrowRightIcon aria-hidden="true" />
               <span className="sr-only">에서</span>
-              <span data-testid="activate-target">{target?.target}</span>
+              <span data-testid="activate-target">{shown?.target}</span>
             </span>
             {/* When it applies (common rule 4). A consumer is handed the active version only
-                when wmah-secret-run starts it, and a binding pinned with `version:` never
-                follows a switch (runbook §3 step 3); the app's own secrets say so in the
-                warning below. Not while the dialog closes with no target. */}
-            {target !== null && !target.ownSecret && (
+                when wmah-secret-run starts it, and a binding pinned with `version:` or
+                `selector:` never follows a switch (runbook §3 step 3); the app's own
+                secrets say so in the warning below. */}
+            {shown !== null && !shown.ownSecret && (
               <span className="mt-2 block" data-testid="activate-applies">
                 이 경로를 읽는 소비자는 다음에 기동할 때부터{" "}
-                <span className="font-mono">{target.target}</span> 버전을
+                <span className="font-mono">{shown.target}</span> 버전을
                 받습니다. 이미 실행 중인 프로세스와 manifest 에서{" "}
-                <span className="font-mono">version:</span> 으로 고정한 바인딩은
+                <span className="font-mono">version:</span> 또는{" "}
+                <span className="font-mono">selector:</span> 로 고정한 바인딩은
                 바뀌지 않습니다.
               </span>
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {target?.ownSecret && (
+        {shown?.ownSecret && (
           <Alert variant="destructive">
             <TriangleAlertIcon />
             <AlertDescription>
@@ -143,8 +152,8 @@ export function ActivateDialog({
           <Button onClick={confirm} disabled={pending}>
             {pending && <Spinner data-icon="inline-start" />}
             <span>
-              <span className="font-mono">{target?.target}</span>
-              {target?.rollback ? "로 롤백" : " 활성화"}
+              <span className="font-mono">{shown?.target}</span>
+              {shown?.rollback ? "로 롤백" : " 활성화"}
             </span>
           </Button>
         </AlertDialogFooter>

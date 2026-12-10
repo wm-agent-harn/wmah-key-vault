@@ -71,6 +71,7 @@ OPERATORS_ENV = "WMAH_VAULT_ADMIN_OPERATORS"
 SESSION_KEY_ENV = "WMAH_VAULT_ADMIN_SESSION_KEY"
 SESSION_TTL_ENV = "WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS"
 DATABASE_URL_ENV = "WMAH_VAULT_ADMIN_DATABASE_URL"
+AUDIT_STATEMENT_TIMEOUT_ENV = "WMAH_VAULT_ADMIN_AUDIT_STATEMENT_TIMEOUT_MS"
 MASTER_KEY_FILE_ENV = "WMAH_VAULT_ADMIN_MASTER_KEY_FILE"
 DEV_KEY_ENV = "WMAH_VAULT_ADMIN_DEV_KEY"
 UI_DIST_ENV = "WMAH_VAULT_ADMIN_UI_DIST"
@@ -114,13 +115,28 @@ AUDIT_PAGE_DEFAULT_LIMIT = 50
 AUDIT_PAGE_MAX_LIMIT = 200
 OWN_SECRET_RECENT_LIMIT = 20
 PROVENANCE_TOP_LIMIT = 4
-# The window behind every "(24h)" figure, as ops-console's vault read-model counts it.
+# The window behind every "(24h)" figure: [counted_at - 24h, counted_at), counted_at being
+# PostgreSQL's now() cut to the second and served with the figures (/overview
+# audit_counted_at, audit_window). ops-console's vault read-model counts from
+# now() - interval '24 hours' with no upper bound (wmah-ops-console vite.config.ts); the two
+# windows differ by under a second at each end, so its figure can be higher by rows stamped
+# at or after the count's second, or lower by rows in the first second of this window.
 OVERVIEW_WINDOW_HOURS = 24
 # The audit histogram (GET {API_PREFIX}/audit/buckets): the narrowest bucket, and the most
 # buckets one window may be cut into.
 AUDIT_BUCKET_MIN_SECONDS = 60
 AUDIT_BUCKETS_MAX = 200
 PG_CONNECT_TIMEOUT_SECONDS = 5
+# PostgreSQL's statement_timeout for each audit SQL statement (user decision 2026-12-08;
+# not measured against the dev audit table). It bounds one statement, not one request: the
+# worst case is statements x this + PG_CONNECT_TIMEOUT_SECONDS — /overview 3 x 15 s + 5 s
+# ~ 50 s, /audit/buckets ~ 35 s, /audit ~ 20 s — against the ingress nginx's default 60 s
+# read timeout (wmah-infra sets none). Raise it only with that ingress timeout in mind.
+DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS = 15_000
+# The most statement_timeout takes: an integer setting in milliseconds, capped at INT_MAX
+# (pg_settings max_val; runtime-config-client in the PostgreSQL docs). A larger value would
+# start the app and then fail every audit request, when set_config refuses it.
+PG_STATEMENT_TIMEOUT_MAX_MS = 2_147_483_647
 
 _REDIS_URL_SCHEMES = frozenset({"redis", "rediss", "unix"})
 
@@ -138,6 +154,7 @@ class AdminConfig:
     session_key: str = field(repr=False)
     session_ttl_seconds: int
     database_url: str = field(repr=False)
+    audit_statement_timeout_ms: int
     master_key_file: str | None
     dev_key: bool
     ui_dist: Path | None
@@ -165,6 +182,7 @@ def load_config() -> AdminConfig:
         session_key=_session_key(),
         session_ttl_seconds=_positive_int(SESSION_TTL_ENV, DEFAULT_SESSION_TTL_SECONDS),
         database_url=_database_url(),
+        audit_statement_timeout_ms=_audit_statement_timeout_ms(),
         master_key_file=_optional(MASTER_KEY_FILE_ENV),
         dev_key=_flag(DEV_KEY_ENV),
         ui_dist=_ui_dist(),
@@ -291,6 +309,18 @@ def _positive_int(name: str, default: int) -> int:
     if not stripped.isascii() or not stripped.isdigit() or int(stripped) < 1:
         raise AdminConfigError(f"{name} must be a positive integer")
     return int(stripped)
+
+
+def _audit_statement_timeout_ms() -> int:
+    timeout_ms = _positive_int(
+        AUDIT_STATEMENT_TIMEOUT_ENV, DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS
+    )
+    if timeout_ms > PG_STATEMENT_TIMEOUT_MAX_MS:
+        raise AdminConfigError(
+            f"{AUDIT_STATEMENT_TIMEOUT_ENV} must be at most {PG_STATEMENT_TIMEOUT_MAX_MS}"
+            " (PostgreSQL's statement_timeout limit)"
+        )
+    return timeout_ms
 
 
 def _ui_dist() -> Path | None:

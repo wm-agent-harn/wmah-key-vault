@@ -209,6 +209,14 @@ export function describeApiError(error: ApiError): ErrorDescription {
         "감사 DB 에 연결할 수 없습니다",
         "PostgreSQL 감사 투영에 닿지 못했습니다."
       )
+    case "audit_query_timeout":
+      // Not a retry: the same query runs past the same limit again. The overview cannot be
+      // narrowed, so the hint names the screen that can.
+      return make(
+        "unavailable",
+        "감사 쿼리가 시간 제한을 넘었습니다",
+        "PostgreSQL 이 시간 제한을 넘은 감사 쿼리를 취소했습니다. 같은 쿼리는 다시 보내도 같은 제한에 걸립니다. 감사 화면에서 기간을 줄이거나 조건을 더해 찾으세요."
+      )
     case "audit_unavailable":
       return make(
         "unavailable",
@@ -357,10 +365,15 @@ export function isoToLocalInput(iso: string): string {
 
 const OFFSET_SUFFIX = /(Z|[+-]\d{2}:\d{2})$/
 
+/** A date and time with an explicit offset: the only since/until the backend accepts. */
+export function isOffsetInstant(value: string): boolean {
+  return !Number.isNaN(Date.parse(value)) && OFFSET_SUFFIX.test(value)
+}
+
 /** An instant passed on as it is — refused here, not by the backend, when it is not a
  * date and time or carries no offset. */
 function isoInstant(value: string): string {
-  if (Number.isNaN(Date.parse(value)) || !OFFSET_SUFFIX.test(value)) {
+  if (!isOffsetInstant(value)) {
     throw new RangeError("not an instant with an offset")
   }
   return value

@@ -47,9 +47,15 @@ export function DeactivateDialog({
   const [typed, setTyped] = React.useState("")
   const cancelRef = React.useRef<HTMLButtonElement>(null)
   const typedId = React.useId()
+  // The parent clears `target` on close while the popup is still animating out: it keeps
+  // showing the last target it had (held in state, set while rendering when it changes),
+  // so the path and version do not empty on the way out.
+  const [held, setHeld] = React.useState<DeactivateTarget | null>(target)
+  if (target !== null && target !== held) setHeld(target)
+  const shown = target ?? held
   // The path must be typed exactly (surrounding whitespace aside, as a paste may add it).
-  const typingRequired = target?.secret.env === PROD_ENV
-  const typedMismatch = typingRequired && typed.trim() !== target?.path
+  const typingRequired = shown?.secret.env === PROD_ENV
+  const typedMismatch = typingRequired && typed.trim() !== shown?.path
 
   function handleOpenChange(open: boolean) {
     if (open || pending) return
@@ -95,9 +101,12 @@ export function DeactivateDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>경로 끄기</AlertDialogTitle>
           <AlertDialogDescription render={<div />}>
-            <span className="font-mono">{target?.path}</span> 의 활성 버전{" "}
+            <span className="font-mono" data-testid="deactivate-path">
+              {shown?.path}
+            </span>{" "}
+            의 활성 버전{" "}
             <span className="font-mono" data-testid="deactivate-current">
-              {target?.current}
+              {shown?.current}
             </span>{" "}
             을 끕니다. 버전과 값은 그대로 남고, 버전을 다시 활성화하면 켜집니다.
           </AlertDialogDescription>

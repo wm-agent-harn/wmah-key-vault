@@ -4,6 +4,7 @@ import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import {
   appliedConditions,
   bucketBounds,
+  checkCustomRange,
   customBucketSeconds,
   customWindow,
   describeWindow,
@@ -13,21 +14,24 @@ import {
   resolveWindow,
   retentionBoundary,
 } from "@/lib/audit-range"
+import type { AuditLimits } from "@/lib/api-types"
 import {
   ACCESS_RETENTION_DAYS,
-  AUDIT_BUCKET_MIN_SECONDS,
-  AUDIT_BUCKETS_MAX,
   AUDIT_OPEN_UNTIL_STEP_SECONDS,
   AUDIT_PRESETS,
   CUSTOM_BUCKET_STEPS_SECONDS,
   CUSTOM_BUCKETS_MAX,
 } from "@/lib/constants"
-import { formatTimestamp } from "@/lib/format"
+import { displayZoneOffsetMs, formatTimestamp } from "@/lib/format"
 
 const NOW = Date.parse("2026-12-05T10:05:30.250Z")
 
+// Where an instant falls on a step of KST's wall clock: 0 on a boundary.
+const kstPhase = (epochMs: number, step: number) =>
+  (epochMs + displayZoneOffsetMs(epochMs)) % step
+
 describe("resolvePreset", () => {
-  it("floors since and ceils until to the step", () => {
+  it("floors since and ceils until to the step, on KST's clock", () => {
     expect(resolvePreset("1h", NOW)).toEqual({
       since: "2026-12-05T09:05:00.000Z",
       until: "2026-12-05T10:10:00.000Z",
@@ -36,27 +40,28 @@ describe("resolvePreset", () => {
       since: "2026-12-04T10:00:00.000Z",
       until: "2026-12-05T11:00:00.000Z",
     })
+    // 6-hour steps start at 00, 06, 12 and 18 o'clock KST: 18:00 and 00:00 KST here.
     expect(resolvePreset("7d", NOW)).toEqual({
-      since: "2026-11-28T06:00:00.000Z",
-      until: "2026-12-05T12:00:00.000Z",
+      since: "2026-11-28T09:00:00.000Z",
+      until: "2026-12-05T15:00:00.000Z",
     })
   })
 
   it.each(AUDIT_PRESETS.map((preset) => [preset.id, preset] as const))(
-    "%s covers the whole rolling span on step boundaries",
+    "%s covers the whole rolling span on KST step boundaries",
     (id, { seconds, stepSeconds }) => {
       const span = seconds * 1000
       const step = stepSeconds * 1000
       // Off a boundary, on one, and one millisecond either side of one.
-      const boundary = Math.ceil(NOW / step) * step
+      const boundary = NOW - kstPhase(NOW, step) + step
       for (const now of [NOW, boundary, boundary - 1, boundary + 1]) {
         const { since, until } = resolvePreset(id, now)
         expect(since).toMatch(/Z$/)
         expect(until).toMatch(/Z$/)
         const sinceMs = Date.parse(since)
         const untilMs = Date.parse(until)
-        expect(sinceMs % step).toBe(0)
-        expect(untilMs % step).toBe(0)
+        expect(kstPhase(sinceMs, step)).toBe(0)
+        expect(kstPhase(untilMs, step)).toBe(0)
         expect(sinceMs).toBeLessThanOrEqual(now - span)
         expect(untilMs).toBeGreaterThanOrEqual(now)
         expect([span, span + step]).toContain(untilMs - sinceMs)
@@ -91,6 +96,40 @@ describe("customWindow", () => {
 
   it("refuses an input it cannot read", () => {
     expect(() => customWindow("not a time", "", NOW)).toThrow(RangeError)
+  })
+})
+
+describe("checkCustomRange", () => {
+  it("passes open and readable inputs", () => {
+    expect(checkCustomRange("", "")).toEqual([])
+    expect(checkCustomRange("2026-12-01T09:00", "2026-12-02T18:30:15")).toEqual(
+      []
+    )
+  })
+
+  it.each([
+    ["a five-digit year", "20261-01-01T00:00"],
+    ["a day the month does not have", "2026-02-30T00:00"],
+    ["no date at all", "x"],
+  ])("refuses %s, on the field that holds it", (_case, bad) => {
+    expect(checkCustomRange(bad, "").map((problem) => problem.field)).toEqual([
+      "since",
+    ])
+    expect(
+      checkCustomRange("2026-12-01T09:00", bad).map((problem) => problem.field)
+    ).toEqual(["until"])
+    expect(checkCustomRange(bad, bad).map((problem) => problem.field)).toEqual([
+      "since",
+      "until",
+    ])
+    // What it refuses is what applying it would have thrown on.
+    expect(() => customWindow(bad, "", NOW)).toThrow(RangeError)
+  })
+
+  it("says why", () => {
+    const [problem] = checkCustomRange("20261-01-01T00:00", "")
+    expect(problem.message).toContain("연도는 네 자리")
+    expect(problem.message).toContain("그 달에 있는 날")
   })
 })
 
@@ -171,6 +210,8 @@ describe("appliedConditions", () => {
 
 const MINUTE = 60_000
 const DAY = 86_400_000
+// The session's audit_limits as the backend serves them today (admin/config.py).
+const LIMITS: AuditLimits = { bucket_min_seconds: 60, buckets_max: 200 }
 
 describe("customBucketSeconds", () => {
   // Every span from one minute to two years: on the ladder's edges, either side of them,
@@ -191,13 +232,13 @@ describe("customBucketSeconds", () => {
   ]
 
   it.each(spans)("cuts %i ms into at most CUSTOM_BUCKETS_MAX bars", (span) => {
-    const step = customBucketSeconds(NOW - span, NOW)
+    const step = customBucketSeconds(NOW - span, NOW, LIMITS)
     expect(Math.ceil(span / (step * 1000))).toBeLessThanOrEqual(
       CUSTOM_BUCKETS_MAX
     )
-    expect(CUSTOM_BUCKETS_MAX).toBeLessThanOrEqual(AUDIT_BUCKETS_MAX)
+    expect(CUSTOM_BUCKETS_MAX).toBeLessThanOrEqual(LIMITS.buckets_max)
     // Never narrower than the backend accepts, never longer than the window.
-    expect(step).toBeGreaterThanOrEqual(AUDIT_BUCKET_MIN_SECONDS)
+    expect(step).toBeGreaterThanOrEqual(LIMITS.bucket_min_seconds)
     expect(step * 1000).toBeLessThanOrEqual(span)
     // Enough bars to read once the window is long enough for them.
     if (span >= 48 * MINUTE) {
@@ -206,15 +247,39 @@ describe("customBucketSeconds", () => {
   })
 
   it("takes the smallest step that fits", () => {
-    expect(customBucketSeconds(NOW - 48 * MINUTE, NOW)).toBe(60)
-    expect(customBucketSeconds(NOW - 49 * MINUTE, NOW)).toBe(120)
-    expect(customBucketSeconds(NOW - DAY, NOW)).toBe(1800)
+    expect(customBucketSeconds(NOW - 48 * MINUTE, NOW, LIMITS)).toBe(60)
+    expect(customBucketSeconds(NOW - 49 * MINUTE, NOW, LIMITS)).toBe(120)
+    expect(customBucketSeconds(NOW - DAY, NOW, LIMITS)).toBe(1800)
   })
 
   it("steps whole days past the ladder", () => {
-    const step = customBucketSeconds(NOW - 2 * 365 * DAY, NOW)
+    const step = customBucketSeconds(NOW - 2 * 365 * DAY, NOW, LIMITS)
     expect(step % 86400).toBe(0)
     expect(step).toBeGreaterThan(CUSTOM_BUCKET_STEPS_SECONDS.at(-1) ?? 0)
+  })
+
+  // A backend that allows fewer buckets than the ladder's CUSTOM_BUCKETS_MAX.
+  const fewer: AuditLimits = { ...LIMITS, buckets_max: 10 }
+
+  it.each(spans)(
+    "cuts %i ms into no more bars than the session's buckets_max",
+    (span) => {
+      expect(fewer.buckets_max).toBeLessThan(CUSTOM_BUCKETS_MAX)
+      const step = customBucketSeconds(NOW - span, NOW, fewer)
+      expect(Math.ceil(span / (step * 1000))).toBeLessThanOrEqual(
+        fewer.buckets_max
+      )
+    }
+  )
+
+  it("never steps narrower than the session's bucket_min_seconds", () => {
+    const wider: AuditLimits = { ...LIMITS, bucket_min_seconds: 300 }
+    for (const span of spans) {
+      expect(
+        customBucketSeconds(NOW - span, NOW, wider)
+      ).toBeGreaterThanOrEqual(wider.bucket_min_seconds)
+    }
+    expect(customBucketSeconds(NOW - 48 * MINUTE, NOW, wider)).toBe(300)
   })
 })
 
@@ -223,7 +288,8 @@ describe("histogramBucketSeconds", () => {
     for (const preset of AUDIT_PRESETS) {
       expect(
         histogramBucketSeconds(
-          resolveWindow({ kind: "preset", id: preset.id }, NOW)
+          resolveWindow({ kind: "preset", id: preset.id }, NOW),
+          LIMITS
         )
       ).toBe(preset.stepSeconds)
     }
@@ -234,15 +300,20 @@ describe("histogramBucketSeconds", () => {
       { kind: "custom", sinceLocal: "2026-12-01T09:00", untilLocal: "" },
       NOW
     )
-    expect(histogramBucketSeconds(window)).toBe(
-      customBucketSeconds(Date.parse(window.since), Date.parse(window.until))
+    expect(histogramBucketSeconds(window, LIMITS)).toBe(
+      customBucketSeconds(
+        Date.parse(window.since),
+        Date.parse(window.until),
+        LIMITS
+      )
     )
   })
 
   it("draws nothing with an open since", () => {
     expect(
       histogramBucketSeconds(
-        resolveWindow({ kind: "custom", sinceLocal: "", untilLocal: "" }, NOW)
+        resolveWindow({ kind: "custom", sinceLocal: "", untilLocal: "" }, NOW),
+        LIMITS
       )
     ).toBeNull()
   })
@@ -253,10 +324,24 @@ describe("histogramBucketSeconds", () => {
       since: "2026-12-05T10:00:00.000Z",
       until: iso,
     })
-    expect(AUDIT_BUCKET_MIN_SECONDS).toBe(60)
-    expect(histogramBucketSeconds(at("2026-12-05T10:00:59.999Z"))).toBeNull()
-    expect(histogramBucketSeconds(at("2026-12-05T09:00:00.000Z"))).toBeNull()
-    expect(histogramBucketSeconds(at("2026-12-05T10:01:00.000Z"))).toBe(60)
+    expect(LIMITS.bucket_min_seconds).toBe(60)
+    expect(
+      histogramBucketSeconds(at("2026-12-05T10:00:59.999Z"), LIMITS)
+    ).toBeNull()
+    expect(
+      histogramBucketSeconds(at("2026-12-05T09:00:00.000Z"), LIMITS)
+    ).toBeNull()
+    expect(histogramBucketSeconds(at("2026-12-05T10:01:00.000Z"), LIMITS)).toBe(
+      60
+    )
+    // The narrowest bucket is the session's, not a number of the UI's own.
+    const wider: AuditLimits = { ...LIMITS, bucket_min_seconds: 120 }
+    expect(
+      histogramBucketSeconds(at("2026-12-05T10:01:59.999Z"), wider)
+    ).toBeNull()
+    expect(histogramBucketSeconds(at("2026-12-05T10:02:00.000Z"), wider)).toBe(
+      120
+    )
   })
 })
 

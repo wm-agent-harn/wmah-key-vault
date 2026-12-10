@@ -20,7 +20,7 @@ const TIMESTAMP_FORMAT = new Intl.DateTimeFormat("ko-KR", {
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
-  hour12: false,
+  hourCycle: "h23",
   timeZone: DISPLAY_TIME_ZONE,
 })
 
@@ -45,17 +45,6 @@ const CLOCK_FORMAT = new Intl.DateTimeFormat("ko-KR", {
 export function formatClock(epochMs: number): string {
   return CLOCK_FORMAT.format(new Date(epochMs))
 }
-
-const STAMP_FORMAT = new Intl.DateTimeFormat("ko-KR", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-  timeZone: DISPLAY_TIME_ZONE,
-})
 
 /** A wall clock in DISPLAY_TIME_ZONE; `month` counts from 1. */
 export type WallClock = {
@@ -108,7 +97,7 @@ function asUtcMs(clock: WallClock): number {
 const MS_PER_SECOND = 1000
 
 /** How far DISPLAY_TIME_ZONE's wall clock is ahead of UTC at an instant. */
-function zoneOffsetMs(epochMs: number): number {
+export function displayZoneOffsetMs(epochMs: number): number {
   // The wall clock is read to the second, so the instant is cut to it as well.
   const whole = Math.floor(epochMs / MS_PER_SECOND) * MS_PER_SECOND
   return asUtcMs(wallClockOf(whole)) - whole
@@ -121,7 +110,8 @@ function zoneOffsetMs(epochMs: number): number {
  */
 export function instantOfWallClock(clock: WallClock): number {
   const local = asUtcMs(clock)
-  const instant = local - zoneOffsetMs(local - zoneOffsetMs(local))
+  const instant =
+    local - displayZoneOffsetMs(local - displayZoneOffsetMs(local))
   const shown = wallClockOf(instant)
   const same = (Object.keys(clock) as (keyof WallClock)[]).every(
     (key) => shown[key] === clock[key]
@@ -144,7 +134,7 @@ function sameDisplayDay(a: number, b: number): boolean {
 export function formatReadStamp(readAt: number, now: number): string {
   return sameDisplayDay(readAt, now)
     ? formatClock(readAt)
-    : STAMP_FORMAT.format(new Date(readAt))
+    : TIMESTAMP_FORMAT.format(new Date(readAt))
 }
 
 export type VersionState = "active" | "previous" | "pending" | "past"

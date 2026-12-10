@@ -29,9 +29,11 @@ import { useApi } from "@/session"
  * - The panel belongs to one version: the table mounts it for the one expanded row (keyed
  *   by the version) and unmounts it on collapse, so another version is another instance
  *   that starts empty.
- * - An answer — value or failure — that comes back after the panel collapsed or
- *   unmounted is dropped (`generation`), so a slow response can never surface under
- *   another version.
+ * - An answer — value or failure — that comes back after the panel collapsed is dropped.
+ *   The unmount is what drops it today: the answer lands on a panel that is gone, and
+ *   that is what reveal.spec.ts's slow-answer tests pin. `generation` is a second line
+ *   that drops it too should the panel ever stay mounted across a collapse; no current
+ *   flow reaches it, and those tests pass with or without it.
  * - Nothing clears the clipboard after 복사: a browser tab cannot do it reliably (#105).
  *
  * Across paths the guarantee rests on the route: every route change remounts the screen

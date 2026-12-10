@@ -3,7 +3,7 @@ import { RefreshCwIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
-import { DISPLAY_TIME_ZONE_LABEL } from "@/lib/constants"
+import { DISPLAY_TIME_ZONE_TAG } from "@/lib/constants"
 import { formatReadStamp } from "@/lib/format"
 
 export function PageHeader({
@@ -50,7 +50,7 @@ export function LastRead({ readAt }: { readAt: number }) {
       <time dateTime={new Date(readAt).toISOString()}>
         {formatReadStamp(readAt, shownAt)}
       </time>{" "}
-      {DISPLAY_TIME_ZONE_LABEL}
+      {DISPLAY_TIME_ZONE_TAG}
     </span>
   )
 }

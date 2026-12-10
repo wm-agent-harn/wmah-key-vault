@@ -45,7 +45,7 @@ import {
 import type { SecretView as SecretData } from "@/lib/api-types"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import {
-  DISPLAY_TIME_ZONE_LABEL,
+  DISPLAY_TIME_ZONE_TAG,
   SECRET_RECENT_AUDIT_LIMIT,
 } from "@/lib/constants"
 import {
@@ -74,8 +74,8 @@ const STATE_LABELS: Record<VersionState, string> = {
 const VERSION_COLUMNS: { head: string; className?: string }[] = [
   { head: "버전" },
   { head: "상태" },
-  { head: `생성 (${DISPLAY_TIME_ZONE_LABEL})` },
-  { head: `활성화 (${DISPLAY_TIME_ZONE_LABEL})` },
+  { head: `생성 ${DISPLAY_TIME_ZONE_TAG}` },
+  { head: `활성화 ${DISPLAY_TIME_ZONE_TAG}` },
   { head: "동작", className: "text-right" },
 ]
 
@@ -180,10 +180,11 @@ function Versions({
                         ) : (
                           <ZapIcon data-icon="inline-start" />
                         )}
-                        <span>
-                          <span className="font-mono">{version.version}</span>
-                          {rollback ? "로 롤백" : " 활성화"}
-                        </span>
+                        {/* The text names the action only: the 버전 cell on the same line
+                            and the accessible name above carry the version, and so the
+                            actions fit one line at 1280 (rule 9's row bound, #112 item 10;
+                            a versioned label wrapped the row to 76.5 px). */}
+                        {rollback ? "롤백" : "활성화"}
                       </Button>
                     )}
                     <Button

@@ -2,7 +2,12 @@ import * as React from "react"
 import { PlusIcon, SearchIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import {
+  Field,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -15,9 +20,11 @@ import {
 import { EMPTY_AUDIT_FILTERS, type AuditFilters } from "@/lib/api"
 import {
   appliedConditions,
+  checkCustomRange,
   type AuditRange,
   type AuditWindow,
   type ConditionField,
+  type RangeProblem,
 } from "@/lib/audit-range"
 import {
   AUDIT_DEFAULT_PRESET,
@@ -131,6 +138,8 @@ export function AuditFilterBar({
   const [customOpen, setCustomOpen] = React.useState(custom !== null)
   const [sinceLocal, setSinceLocal] = React.useState(custom?.sinceLocal ?? "")
   const [untilLocal, setUntilLocal] = React.useState(custom?.untilLocal ?? "")
+  // Why the last 기간 적용 was refused, per field; nothing was searched.
+  const [problems, setProblems] = React.useState<RangeProblem[]>([])
   const [editorOpen, setEditorOpen] = React.useState(false)
   const [draft, setDraft] = React.useState<AuditFilters>(conditions)
   const chips = appliedConditions(conditions)
@@ -142,8 +151,17 @@ export function AuditFilterBar({
 
   function applyCustom(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    const found = checkCustomRange(sinceLocal, untilLocal)
+    setProblems(found)
+    if (found.length > 0) return
     onApply({ kind: "custom", sinceLocal, untilLocal }, conditions)
   }
+
+  function problemOf(field: RangeProblem["field"]): string | null {
+    return problems.find((problem) => problem.field === field)?.message ?? null
+  }
+  const sinceProblem = problemOf("since")
+  const untilProblem = problemOf("until")
 
   function toggleEditor() {
     if (!editorOpen) setDraft(conditions)
@@ -165,6 +183,7 @@ export function AuditFilterBar({
     setCustomOpen(false)
     setSinceLocal("")
     setUntilLocal("")
+    setProblems([])
     setEditorOpen(false)
     setDraft(EMPTY_AUDIT_FILTERS)
     onApply({ kind: "preset", id: AUDIT_DEFAULT_PRESET }, EMPTY_AUDIT_FILTERS)
@@ -217,8 +236,11 @@ export function AuditFilterBar({
               id="audit-since"
               type="datetime-local"
               value={sinceLocal}
+              aria-invalid={sinceProblem !== null || undefined}
+              aria-describedby={sinceProblem ? "audit-since-error" : undefined}
               onChange={(event) => setSinceLocal(event.target.value)}
             />
+            <FieldError id="audit-since-error">{sinceProblem}</FieldError>
           </Field>
           <Field className="w-auto">
             <FieldLabel htmlFor="audit-until">
@@ -228,8 +250,11 @@ export function AuditFilterBar({
               id="audit-until"
               type="datetime-local"
               value={untilLocal}
+              aria-invalid={untilProblem !== null || undefined}
+              aria-describedby={untilProblem ? "audit-until-error" : undefined}
               onChange={(event) => setUntilLocal(event.target.value)}
             />
+            <FieldError id="audit-until-error">{untilProblem}</FieldError>
           </Field>
           <Button type="submit" size="sm">
             기간 적용

@@ -73,6 +73,7 @@ journalctl _SYSTEMD_USER_UNIT=wmah-vault-admin.service -n 50 --no-pager
 | 개요 「최근 24시간」 창 | 24시간 |
 | 감사 분포 막대 최대 | 200개 |
 | 감사 분포 최소 구간 | 60초 |
+| 감사 쿼리 시간 제한 (`WMAH_VAULT_ADMIN_AUDIT_STATEMENT_TIMEOUT_MS`) | 15000ms — 감사 SQL 문장 하나마다 건다(2026-12-08 결정, dev 에서 재지 않은 값). 요청 하나의 최악은 개요 약 50초(문장 3개 × 15초 + 연결 5초), 분포 약 35초, 검색 약 20초다. ingress nginx 의 기본 60초(wmah-infra 는 따로 정하지 않음) 안이다. 올릴 때는 그 시간 제한을 함께 본다. 넘으면 `503 audit_query_timeout`(5절) |
 
 ## 1. 접속
 
@@ -210,7 +211,7 @@ ssh -L 18443:127.0.0.1:18443 <dev-server>
 3. **재시작 전 확인** (아래)을 먼저 하고, 「새 버전 쓰기」로 저장한다. 「바로 활성화」는 끈다. 경로가
    `*/wmah-vault-admin/*` 라서 화면이 「관리 앱 자신의 시크릿 — 재시작 후 적용」을 띄우고, 응답에는
    `restart_required: true` 가 실린다(실측).
-4. 버전 표에서 새 버전 행의 「<버전> 활성화」를 누른다. 확인 창에서 「<버전> 활성화」를 누르기 전에, 거기 나온
+4. 버전 표에서 새 버전 행의 「활성화」를 누른다. 확인 창에서 「<버전> 활성화」를 누르기 전에, 거기 나온
    **현재 버전 이름을 적어 둔다.** 복구할 때 이 버전으로 되돌린다.
 5. 재시작하고, 저널에 `refusing to start` 가 없는지 본다. 남은 운영자로 로그인해 본다.
 
@@ -329,15 +330,17 @@ systemctl --user restart wmah-vault-admin.service
      `tests/integration/test_real_redis_write_activate.py`). 두 단계를 권하는 까닭은 이제 확인 창이다. 「바로
      활성화」에는 2단계의 확인 창(현재 → 대상)이 없어서, 바꾸기 전에 현재 버전(롤백 대상)을 보고 적어 둘 수 없다
      (`admin-ui/src/views/write.tsx`). kv#77 이전 코드가 남긴 행에는 이 필드가 여전히 없다(4절 2단계).
-2. **활성 전환.** 버전 표에서 새 버전 행의 「<버전> 활성화」 → 확인 창(현재 → 대상, 그리고 3단계의 적용 시점)
-   → 「<버전> 활성화」. 확인 창은 「취소」에 포커스를 두고 열린다. 감사의 `secret_activate` 에 `prior_active_version`(이 전환이 대체한 버전)이
+2. **활성 전환.** 버전 표에서 새 버전 행의 「활성화」 → 확인 창(현재 → 대상, 그리고 3단계의 적용 시점)
+   → 「<버전> 활성화」. 확인 창은 「취소」에 포커스를 두고 열린다. 감사의
+   `secret_activate` 에 `prior_active_version`(이 전환이 대체한 버전)이
    남는다. 확인 창의 현재 버전을 적어 둔다. 그 버전이 롤백 대상이다.
 3. **소비자 재기동·검증.** 소비자는 기동할 때만 `wmah-secret-run` 이 manifest 를 풀어 **활성 버전**을 주입받는다
    (README 「Manifest format」). 그래서 전환만으로는 아무것도 바뀌지 않는다.
    - 상주 서비스는 각자의 wmah-infra 배포 문서대로 재기동한다.
    - Prefect 배치는 매 실행이 `wmah-secret-run` 을 거친다(`wmah-infra/prefect/prefect.yaml.template` 의
      `secret_run_bin`·`manifest_path`). 다음 실행부터 새 버전을 쓴다.
-   - manifest 에서 `version:` 으로 고정한 바인딩은 활성 전환을 따르지 않는다. 그 manifest 를 고쳐야 한다.
+   - manifest 에서 `version:` 또는 `selector:` 로 고정한 바인딩은 활성 전환을 따르지 않는다.
+     그 manifest 를 고쳐야 한다.
    - 검증: `wmah-secret --dev-key --redis-key-prefix wmah env check <manifest> --env <env>` 로 필수 바인딩이
      풀리는지 보고(README), 소비자의 정상 동작을 확인한다. 감사에서 `path=<경로>`, `action=read_access` 로
      거르면 러너의 읽기(`operation=read`, provenance `gateway_bootstrap`/`batch_bootstrap`)의 버전 열에 새
@@ -377,9 +380,9 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
    지우지 않는다. 따라서 현재 버전을 뺀 나머지 중 활성화 시각이 가장 늦은 버전이 직전 활성 버전이다
    (`store.py` `ACTIVATE_VERSION_LUA`). 버전 표의 상태 열이 그 버전을 「직전 활성」으로 표시한다
    (`admin-ui/src/lib/format.ts` `versionState`).
-3. **실행.** 시크릿 화면 → 버전 표 → 대상 행. 활성 버전보다 먼저 만든 버전에는 「<버전>로 롤백」, 나중에 만든
-   버전에는 「<버전> 활성화」 버튼이 나온다(`admin-ui/src/lib/format.ts` `isRollback`). 동작은 같다. 확인 창(현재 →
-   대상)을 보고 같은 이름의 버튼(「<버전>로 롤백」 또는 「<버전> 활성화」)을 누른다.
+3. **실행.** 시크릿 화면 → 버전 표 → 대상 행. 활성 버전보다 먼저 만든 버전에는 「롤백」, 나중에 만든 버전에는
+   「활성화」 버튼이 나온다(`admin-ui/src/lib/format.ts` `isRollback`). 동작은 같다. 확인 창(현재 → 대상)을 보고
+   대상 버전 이름이 붙은 버튼(「<버전>로 롤백」 또는 「<버전> 활성화」)을 누른다.
 4. **소비자 재기동·검증**은 3절 3단계와 같다.
 
 롤백도 활성 전환이다. 그래서 그 감사 행의 `prior_active_version` 에 방금 되돌린 버전이 남고, 다시 앞으로 갈
@@ -422,9 +425,9 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
    이 경로를 읽는 모든 소비자가 다음 기동에서 실패한다. 소비자 목록은 wmah-infra 에서
    `git grep -lF 'prod/wmah-data/DATABASE_URL' -- manifests` 로 본다(2026-10-12 기준 10개, LAG 관리 앱 포함).
    관리 앱이 멈추면 UI 로 되돌릴 수 없다. 이때도 2절 「UI 없이 복구」처럼 CLI `activate` 로 다시 켠다.
-5. **다시 켜기.** 버전 표에서 켤 버전 행의 「<버전> 활성화」를 누른다. 확인 창은 4절 3단계와 같고 현재 버전은
-   「(없음)」이다. 끄기 전 버전으로 되돌리려면 `secret_deactivate` 행의 `prior_active_version` 을 고른다. 4절처럼
-   주소창에서 본다.
+5. **다시 켜기.** 버전 표에서 켤 버전 행의 「활성화」를 누른다. 확인 창은 4절 3단계와 같고 현재 버전은
+   「(없음)」이다. 끄기 전 버전으로 되돌리려면 `secret_deactivate`
+   행의 `prior_active_version` 을 고른다. 4절처럼 주소창에서 본다.
 
    ```
    http://localhost:18443/vault-admin/api/audit?path=<env>/<service>/<NAME>&action=secret_deactivate&limit=5
@@ -444,8 +447,8 @@ ops-console·감사 sink 와 함께 관리 앱도 소비자다. 관리 앱은 DS
 
 「감사」 화면은 PostgreSQL `vault_audit.audit_events` 투영을 최신 순으로 한 페이지씩 보여 주고, 「더 보기」로 다음
 페이지를 연다(keyset 페이지, `admin/audit_pg.py`). 필터는 env, service, path, actor, action(`event_type`),
-operation, result(`outcome`), since, until 이다. UI 의 since/until(「직접 지정」)은 **KST** 로 넣는다(운영자 PC 의 시간대와 무관).
-since 는 포함, until 은 제외다(`admin-ui/src/lib/api.ts`, `admin/audit_pg.py`).
+operation, result(`outcome`), since, until 이다. UI 의 since/until(「직접 지정」)은 **KST** 로 넣는다(운영자
+PC 의 시간대와 무관). since 는 포함, until 은 제외다(`admin-ui/src/lib/api.ts`, `admin/audit_pg.py`).
 
 API 로 직접 볼 때(4절처럼 주소창): `since`·`until` 에는 오프셋이 있어야 한다. `Z` 를 쓰거나 `+` 를
 `%2B` 로 적는다. 그냥 `+` 를 쓰면 공백으로 풀려 422, 오프셋이 없으면 `400 invalid_time` 이다(실측).
@@ -460,13 +463,20 @@ http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 ### 무엇을 보나
 
 감사 화면은 처음 열 때 **최근 24시간**을 적용한다. 기간은 「1시간」·「24시간」·「7일」·「직접 지정」 중에서 고른다.
-프리셋은 시작을 단위 경계로 내리고 끝을 올려 맞추므로 보이는 창이 프리셋보다 최대 한 단위 길다. 24시간은 정시
-단위라 최대 25시간이고, 그래서 감사 화면의 24시간 건수가 개요 「최근 24시간」보다 클 수 있다. 「직접 지정」에서
-since 를 비우면 처음부터, until 을 비우면 「기간 적용」이나 *새로고침*을 누른 분(分)이 끝날 때까지다(결과 위에
-「적용 시각 기준」으로 표시). 조건은 「필터 추가」로 넣고 칩으로 보인다. 칩을 지우면 그 조건 없이 다시 검색하고,
-「초기화」는 조건을 모두 지우고 24시간으로 돌아간다. 결과 위 적용 표시줄에 기간·시간대·조건(없으면 「조건
-없음」)이 늘 보이고, 결과는 그것을 모두 만족하는 이벤트다. 행의 「원본 보기」는 이벤트의 모든 필드를 펼치고,
+프리셋은 시작을 단위의 KST 경계(7일은 0·6·12·18시)로 내리고 끝을 올려 맞추므로 보이는 창이 프리셋보다 최대 한 단위
+길다. 24시간은 정시 단위라 최대 25시간이고, 그래서 감사 화면의 24시간 건수가 개요 「최근 24시간」보다 클 수 있다.
+「직접 지정」에서 since 를 비우면 처음부터, until 을 비우면 「기간 적용」이나 *새로고침*을 누른 분(分)이 끝날
+때까지다(결과 위에 「적용 시각 기준」으로 표시). 조건은 「필터 추가」로 넣고 칩으로 보인다. 칩을 지우면 그 조건 없이
+다시 검색하고, 「초기화」는 조건을 모두 지우고 24시간으로 돌아간다. 결과 위 적용 표시줄에 기간·시간대·조건(없으면
+「조건 없음」)이 늘 보이고, 결과는 그것을 모두 만족하는 이벤트다. 행의 「원본 보기」는 이벤트의 모든 필드를 펼치고,
 활성 전환·끄기 행은 「이전 버전 → 새 버전」을 함께 보인다.
+
+개요 점검 원장의 「권한 거부」·「복호화 실패」·「읽기 접근」 행은 「최근 24시간」 숫자가 링크다. 누르면 감사가
+그 칸이 센 창(집계 시각 기준 24시간, 개요의 `audit_window` 를 그대로)을 「직접 지정」으로, 그 행의 `action`
+조건과 함께 연다(`#/audit?since=…&until=…&action=…`). 주소는 감사를 어떻게 열었는지만 기록한다. 거기서
+기간·조건을 바꾸면 주소는 그대로 두고 그 자리에서 다시 찾으므로, 브라우저 새로고침이나 뒤로 가기는 링크의 창으로
+돌아가고 메뉴의 「감사」는 기본 24시간으로 연다. 그 뒤 sink 가 복제한 행은 검색에만 더해질 수 있다. 다른 원장
+행은 감사 검색에 같은 조건이 없어 링크가 없다(화면의 원장 아래 안내문).
 
 | 질문 | 필터 |
 |---|---|
@@ -485,6 +495,12 @@ since 를 비우면 처음부터, until 을 비우면 「기간 적용」이나 
 때는 since·until·`bucket_seconds` 가 모두 필요하고, until 이 since 보다 늦지 않거나 `bucket_seconds` 가 기간보다
 길면 `400 invalid_range`, 막대가 0절의 최대보다 많아지면 `400 too_many_buckets` 다.
 
+검색·분포·개요의 감사 SQL 문장 하나가 0절의 「감사 쿼리 시간 제한」을 넘으면 PostgreSQL 이 그 문장을 취소하고
+`503 audit_query_timeout` 으로 답한다. DB 에 닿지 못한 `503 audit_database_unavailable` 과는 다르다.
+같은 쿼리는 다시 보내도 같은 제한에 걸리니, 감사 화면에서 기간을 줄이거나 조건을 더해 찾는다(개요는 좁힐 수
+없다). 저널에는 `vault_admin_request_refused`
+(`code=audit_query_timeout`)가 남는다.
+
 평문 보기 행마다 사유를 본다. 사유가 티켓이나 사고를 가리키는지, 사고가 없던 시기에 본 것은 아닌지, 자기
 시크릿을 본 행은 없는지 확인한다. 더 이상 필요 없는 운영자는 목록에서 뺀다(2절).
 
@@ -499,9 +515,9 @@ since 를 비우면 처음부터, until 을 비우면 「기간 적용」이나 
 
 90일보다 오래된 기간을 리뷰하면 평문 보기와 lifecycle 행만 남아 있다. 감사 화면의 기간이 그보다 앞에서
 시작하면 분포 막대에 점선이 그어지고 「이 앞은 평문 보기·lifecycle 행만 남음 (access 90일 보존)」이 붙는다.
-점선 앞의 막대가 낮거나 비어 있는 것은 조용해서가 아니라 access 행이 지워졌기 때문이다. 90일은 wmah-data sink 의 기본값을 UI 가 옮겨 적은
-것이다(`admin-ui/src/lib/constants.ts` `ACCESS_RETENTION_DAYS`). 배포가 `VAULT_SINK_ACCESS_RETENTION_DAYS` 를
-바꾸면 이 표시는 따라가지 않는다.
+점선 앞의 막대가 낮거나 비어 있는 것은 조용해서가 아니라 access 행이 지워졌기 때문이다. 90일은 wmah-data
+sink 의 기본값을 UI 가 옮겨 적은 것이다(`admin-ui/src/lib/constants.ts` `ACCESS_RETENTION_DAYS`). 배포가
+`VAULT_SINK_ACCESS_RETENTION_DAYS` 를 바꾸면 이 표시는 따라가지 않는다.
 
 ### 신선도 — 화면이 최신인가
 
@@ -518,8 +534,8 @@ since 를 비우면 처음부터, until 을 비우면 「기간 적용」이나 
 인벤토리의 「활성 후 경과일」은 **지금 활성 버전이 활성화된 뒤** 지난 날 수다(인벤토리를 읽은 시각 기준, 날
 단위 내림). 롤백도 활성화라서 롤백하면 0일부터 다시 센다. 활성 버전이 없으면 「—」다. 머리글을 누르면 오래된
 것부터 → 최근 것부터 → 원래 순서로 바뀐다(활성 버전 없는 경로는 늘 맨 뒤). 90일을 **넘으면**(91일부터) 막대가
-경고색으로 바뀌고 「90일 넘음」 경고가 붙는다. 90일은 AWS Config `secretsmanager-secret-periodic-rotation` 규칙과 Security Hub
-SecretsManager.4 의 기본값이다. 표시일 뿐이다: 회전을 강제하거나 알리지 않는다. 회전 절차는 3절이다.
+경고색으로 바뀌고 「90일 넘음」 경고가 붙는다. 90일은 AWS Config `secretsmanager-secret-periodic-rotation` 규칙과
+Security Hub SecretsManager.4 의 기본값이다. 표시일 뿐이다: 회전을 강제하거나 알리지 않는다. 회전 절차는 3절이다.
 
 ### 「키 없는 접근」 KPI 읽기
 
@@ -528,6 +544,13 @@ SecretsManager.4 의 기본값이다. 표시일 뿐이다: 회전을 강제하�
 (`admin/audit_pg.py` `_OVERVIEW_COUNTS_SQL`). 원장의 행마다 「최근 24시간」 칸과 「전체」 칸이 있다. 판정은 최근
 24시간 칸으로만 내린다: 키 없는 접근·권한 거부·복호화 실패는 0 보다 크면 「확인 필요」, 0 이면 「최근 24시간
 없음」이다. 「전체」 칸은 PG 에 남은 모든 행이라 access 행은 90일까지만 들어간다(「보존」).
+
+「최근 24시간」 칸은 모두 한 창 `[집계 시각 − 24시간, 집계 시각)` 을 센다. 집계 시각은 개요를 읽은 순간 PG 의
+`now()` 를 초 단위로 내린 값이다(`GET /vault-admin/api/overview` 의 `audit_counted_at`, 창은 `audit_window`).
+감사 검색의 since(포함)·until(제외)에 그 두 값을 그대로 넣으면 그 칸이 센 행만 나온다. 그 뒤 sink 가 복제한
+행은 검색에만 더해진다. ops-console 의 같은 수치는 끝이 열린 `now() - interval '24 hours'` 이후 전부를
+센다. 두 창은 양 끝이 1초 안쪽에서 어긋나므로, 집계한 그 초와 그 뒤에 찍힌 행만큼 더 크거나 창 시작 쪽
+1초 안에 찍힌 행만큼 더 작을 수 있다(wmah-ops-console `vite.config.ts`).
 
 | 원장 행 | 뜻 |
 |---|---|
@@ -659,7 +682,7 @@ NUL 이 든 항목 하나가 **그 뒤의 모든 복제를 멈춘다.** 다른 �
 - 롤백 중에 한 평문 보기는 PG 에 사유 없이 적재되어 90일 prune 대상이 된다. 롤백 중에는 평문 보기를 피하고,
   했다면 따로 기록한다.
 
-시각: API 와 PG 의 `occurred_at` 은 UTC 다. UI 는 PC 의 시간대와 무관하게 모든 시각을 KST 로 보여 주고 「KST」라고
+시각: API 와 PG 의 `occurred_at` 은 UTC 다. UI 는 PC 의 시간대와 무관하게 모든 시각을 KST 로 보여 주고 「(KST)」로
 표기한다(`admin-ui/src/lib/constants.ts` `DISPLAY_TIME_ZONE`, `admin-ui/src/lib/format.ts`).
 
 ## 8. 수용 위험 기록

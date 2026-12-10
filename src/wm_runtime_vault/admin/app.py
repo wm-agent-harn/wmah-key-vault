@@ -52,8 +52,8 @@ from wm_runtime_vault.admin.config import (
     ADMIN_SERVICE_SEGMENT,
     ALLOWED_HOSTNAMES,
     API_PREFIX,
-    AUDIT_BUCKETS_MAX,
     AUDIT_BUCKET_MIN_SECONDS,
+    AUDIT_BUCKETS_MAX,
     AUDIT_PAGE_DEFAULT_LIMIT,
     AUDIT_PAGE_MAX_LIMIT,
     AUTH_PREFIX,
@@ -87,7 +87,10 @@ from wm_runtime_vault.models import (
     RuntimeVaultSecretMetadata,
     RuntimeVaultVersionConflictError,
 )
-from wm_runtime_vault.redis_client import RedisClientFactory, RuntimeVaultRedisMasterError
+from wm_runtime_vault.redis_client import (
+    RedisClientFactory,
+    RuntimeVaultRedisMasterError,
+)
 from wm_runtime_vault.store import (
     REVEAL_REASON_MAX_LENGTH,
     RuntimeVaultStore,
@@ -406,7 +409,9 @@ def create_app(
     redis_client_factory: RedisClientFactory | None = None,
 ) -> FastAPI:
     vault_redis = VaultRedis(config.redis_urls, client_factory=redis_client_factory)
-    audit = AuditReader(config.database_url)
+    audit = AuditReader(
+        config.database_url, statement_timeout_ms=config.audit_statement_timeout_ms
+    )
     verify_gate = auth.VerifyGate(MAX_INFLIGHT_VERIFY)
 
     @asynccontextmanager
@@ -455,6 +460,13 @@ def create_app(
             RuntimeVaultCryptoError: _fixed(
                 500, "vault_record_unreadable", "a stored record could not be read or decrypted"
             ),
+            # An OperationalError subclass, matched first by its own class: the database
+            # answered, but a statement ran past audit_statement_timeout_ms.
+            psycopg.errors.QueryCanceled: _fixed(
+                503,
+                "audit_query_timeout",
+                "the audit query ran past its time limit; narrow the period or conditions",
+            ),
             psycopg.OperationalError: _fixed(
                 503, "audit_database_unavailable", "the audit database is not reachable"
             ),
@@ -484,11 +496,17 @@ def create_app(
         finally:
             del store
 
-    def session_body(token: str, user: str) -> dict[str, str]:
+    def session_body(token: str, user: str) -> dict[str, Any]:
         return {
             "user": user,
             "csrf": auth.csrf_token(config.session_key, token),
             "key_prefix": config.key_prefix,
+            # The limits GET /audit/buckets enforces, so the UI decides with the backend's
+            # numbers whether a window can be drawn, and how finely.
+            "audit_limits": {
+                "bucket_min_seconds": AUDIT_BUCKET_MIN_SECONDS,
+                "buckets_max": AUDIT_BUCKETS_MAX,
+            },
         }
 
     # --- auth ---------------------------------------------------------------------------
@@ -531,7 +549,7 @@ def create_app(
         return response
 
     @app.get(SESSION_PATH)
-    async def session(request: Request, user: str = Depends(_current_user)) -> dict[str, str]:
+    async def session(request: Request, user: str = Depends(_current_user)) -> dict[str, Any]:
         return session_body(request.state.vault_admin_session, user)
 
     @app.post(LOGOUT_PATH)
@@ -799,6 +817,11 @@ def create_app(
                 "own_secrets": sum(1 for secret in secrets if secret["own_secret"]),
             },
             "audit": recorded["counts"],
+            # The window of every *_24h figure in "audit", from the same statement:
+            # [since, until), until = audit_counted_at, a whole second. Sent back unchanged as
+            # the audit search's since/until, it lists exactly the rows a figure counted.
+            "audit_counted_at": recorded["counted_at"],
+            "audit_window": recorded["window"],
             "read_access_by_provenance": recorded["read_access_by_provenance"],
             "own_secret_writes": recorded["own_secret_writes"],
         }

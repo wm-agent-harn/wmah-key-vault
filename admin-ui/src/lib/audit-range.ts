@@ -3,17 +3,17 @@
 // derives a bound from the clock while it renders.
 
 import { localInputToIso, type AuditFilters } from "@/lib/api"
+import type { AuditLimits } from "@/lib/api-types"
 import {
   ACCESS_RETENTION_DAYS,
-  AUDIT_BUCKET_MIN_SECONDS,
   AUDIT_OPEN_UNTIL_STEP_SECONDS,
   AUDIT_PRESETS,
   CUSTOM_BUCKET_STEPS_SECONDS,
   CUSTOM_BUCKETS_MAX,
-  DISPLAY_TIME_ZONE_LABEL,
+  DISPLAY_TIME_ZONE_TAG,
   type AuditPresetId,
 } from "@/lib/constants"
-import { formatTimestamp } from "@/lib/format"
+import { displayZoneOffsetMs, formatTimestamp } from "@/lib/format"
 
 export type AuditRange =
   | { kind: "preset"; id: AuditPresetId }
@@ -29,14 +29,19 @@ export type AuditWindow = Bounds & { range: AuditRange }
 const MS_PER_SECOND = 1000
 const SECONDS_PER_DAY = 86400
 
+// Steps are counted on DISPLAY_TIME_ZONE's wall clock, not on UTC's: a 6-hour step starts
+// at 00, 06, 12 and 18 o'clock KST. KST is a whole hour ahead of UTC, so a step of a
+// minute or an hour falls where it does on UTC's clock.
 function floorTo(epochMs: number, stepSeconds: number): number {
   const step = stepSeconds * MS_PER_SECOND
-  return Math.floor(epochMs / step) * step
+  const offset = displayZoneOffsetMs(epochMs)
+  return Math.floor((epochMs + offset) / step) * step - offset
 }
 
 function ceilTo(epochMs: number, stepSeconds: number): number {
   const step = stepSeconds * MS_PER_SECOND
-  return Math.ceil(epochMs / step) * step
+  const offset = displayZoneOffsetMs(epochMs)
+  return Math.ceil((epochMs + offset) / step) * step - offset
 }
 
 export function presetOf(id: AuditPresetId) {
@@ -46,7 +51,7 @@ export function presetOf(id: AuditPresetId) {
 }
 
 /**
- * `[floor(now − span, step), ceil(now, step))` on UTC multiples of the step: the whole
+ * `[floor(now − span, step), ceil(now, step))` on KST multiples of the step: the whole
  * rolling span is inside, so the window is the span or one step longer, and may end up to
  * one step after now.
  */
@@ -77,6 +82,40 @@ export function customWindow(
   }
 }
 
+export type RangeProblem = { field: "since" | "until"; message: string }
+
+/**
+ * Why 직접 지정 cannot search these inputs, one problem per field ([] when it can). The
+ * browser accepts what this screen cannot name an instant for — a year past 9999, a day the
+ * month does not have — so they are refused here, before anything is sent. "" is open.
+ */
+export function checkCustomRange(
+  sinceLocal: string,
+  untilLocal: string
+): RangeProblem[] {
+  const fields = [
+    ["since", sinceLocal],
+    ["until", untilLocal],
+  ] as const
+  return fields.flatMap(([field, value]) => {
+    if (value === "") return []
+    try {
+      localInputToIso(value)
+      return []
+    } catch (error) {
+      // localInputToIso refuses with a RangeError; anything else is a bug, not an input.
+      if (!(error instanceof RangeError)) throw error
+      return [
+        {
+          field,
+          message:
+            "날짜와 시각으로 읽을 수 없습니다. 연도는 네 자리, 날짜는 그 달에 있는 날이어야 합니다.",
+        },
+      ]
+    }
+  })
+}
+
 /** Resolves a choice at `nowMs` — on applying it, and again on every 새로고침. */
 export function resolveWindow(range: AuditRange, nowMs: number): AuditWindow {
   const bounds =
@@ -87,33 +126,42 @@ export function resolveWindow(range: AuditRange, nowMs: number): AuditWindow {
 }
 
 /**
- * 직접 지정's bar width: the smallest ladder step that cuts `[since, until)` into at most
- * CUSTOM_BUCKETS_MAX bars — past the ladder, whole days. For a window of at least
- * AUDIT_BUCKET_MIN_SECONDS the step is never longer than the window.
+ * 직접 지정's bar width: the smallest ladder step, no narrower than the backend's
+ * `bucket_min_seconds`, that cuts `[since, until)` into at most CUSTOM_BUCKETS_MAX bars,
+ * or the backend's `buckets_max` if that is fewer — past the ladder, whole days. While
+ * `bucket_min_seconds` is a ladder step, a window at least that long never gets a step
+ * longer than itself.
  */
-export function customBucketSeconds(sinceMs: number, untilMs: number): number {
+export function customBucketSeconds(
+  sinceMs: number,
+  untilMs: number,
+  limits: AuditLimits
+): number {
   const span = (untilMs - sinceMs) / MS_PER_SECOND
+  const most = Math.min(CUSTOM_BUCKETS_MAX, limits.buckets_max)
   for (const step of CUSTOM_BUCKET_STEPS_SECONDS) {
-    if (Math.ceil(span / step) <= CUSTOM_BUCKETS_MAX) return step
+    if (step >= limits.bucket_min_seconds && Math.ceil(span / step) <= most)
+      return step
   }
-  return (
-    Math.ceil(span / CUSTOM_BUCKETS_MAX / SECONDS_PER_DAY) * SECONDS_PER_DAY
-  )
+  return Math.ceil(span / most / SECONDS_PER_DAY) * SECONDS_PER_DAY
 }
 
 /**
  * The bucket step the histogram reads the window in, or null when it is not drawn: an
- * open `since` (from the first row kept) or a window shorter than the narrowest bucket —
- * which the backend would refuse, so nothing is sent.
+ * open `since` (from the first row kept) or a window shorter than the narrowest bucket the
+ * backend accepts (`limits`, from the session) — it would refuse it, so nothing is sent.
  */
-export function histogramBucketSeconds(window: AuditWindow): number | null {
+export function histogramBucketSeconds(
+  window: AuditWindow,
+  limits: AuditLimits
+): number | null {
   if (!window.since || !window.until) return null
   const sinceMs = Date.parse(window.since)
   const untilMs = Date.parse(window.until)
-  if (untilMs - sinceMs < AUDIT_BUCKET_MIN_SECONDS * MS_PER_SECOND) return null
+  if (untilMs - sinceMs < limits.bucket_min_seconds * MS_PER_SECOND) return null
   return window.range.kind === "preset"
     ? presetOf(window.range.id).stepSeconds
-    : customBucketSeconds(sinceMs, untilMs)
+    : customBucketSeconds(sinceMs, untilMs, limits)
 }
 
 /** A bucket's `[start, end)`: one step from its start, the last one cut at `until`. */
@@ -149,7 +197,7 @@ export function describeWindow(window: AuditWindow): string {
     window.range.kind === "custom" && window.range.untilLocal === ""
       ? " (적용 시각 기준)"
       : ""
-  return `${since} ~ ${formatTimestamp(window.until)}${resolvedUntil} (${DISPLAY_TIME_ZONE_LABEL})`
+  return `${since} ~ ${formatTimestamp(window.until)}${resolvedUntil} ${DISPLAY_TIME_ZONE_TAG}`
 }
 
 // The search conditions besides the window, in the order the chips show them.

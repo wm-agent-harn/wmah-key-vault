@@ -76,6 +76,23 @@ describe("source rules", () => {
     expect(found).toEqual(allowed)
   })
 
+  it("tints no row or cell with a status colour", () => {
+    // #104 removed these tints for contrast (PR #108: 4.38:1); a status is a Status mark.
+    // The shadcn primitives in components/ui/ keep theirs for their own variants.
+    const tint = /\bbg-(warning|destructive|success|info)\/\d+/g
+    const hits = Object.entries(SOURCES)
+      .filter(
+        ([file]) =>
+          (file.startsWith("/src/views/") ||
+            file.startsWith("/src/components/")) &&
+          !file.startsWith("/src/components/ui/")
+      )
+      .flatMap(([file, text]) =>
+        [...text.matchAll(tint)].map((match) => `${file}: ${match[0]}`)
+      )
+    expect(hits).toEqual([])
+  })
+
   it("never words a time relative to now", () => {
     const hits = Object.entries(SOURCES).flatMap(([file, text]) =>
       RELATIVE_TIME.filter((needle) => text.includes(needle)).map(
@@ -83,6 +100,59 @@ describe("source rules", () => {
       )
     )
     expect(hits).toEqual([])
+  })
+
+  it("formats times with format.ts's three formatters only, all 24-hour by hourCycle", () => {
+    const format = SOURCES["/src/lib/format.ts"]
+    const built = [
+      ...format.matchAll(/const (\w+) = new Intl\.DateTimeFormat\(/g),
+    ].map((match) => match[1])
+    expect(built).toEqual([
+      "TIMESTAMP_FORMAT",
+      "CLOCK_FORMAT",
+      "WALL_CLOCK_FORMAT",
+    ])
+    expect(count(format, "new Intl.DateTimeFormat(")).toBe(built.length)
+    // `hour12: false` can print KST midnight as 24; hourCycle "h23" cannot.
+    const hour12 = Object.entries(SOURCES)
+      .filter(([, text]) => text.includes("hour12"))
+      .map(([file]) => file)
+    expect(hour12).toEqual([])
+  })
+
+  it("names the zone as DISPLAY_TIME_ZONE_TAG, bar the 직접 지정 input labels", () => {
+    const label = "DISPLAY_TIME_ZONE_LABEL"
+    // Each input names the zone it is read in inside its own parentheses.
+    const allowed = [
+      "since (이후, {DISPLAY_TIME_ZONE_LABEL})",
+      "until (이전, {DISPLAY_TIME_ZONE_LABEL})",
+    ]
+    const filters = "/src/components/audit-filters.tsx"
+    const found = Object.entries(SOURCES)
+      .filter(
+        ([file, text]) =>
+          file !== "/src/lib/constants.ts" && text.includes(label)
+      )
+      .map(([file]) => file)
+    expect(found).toEqual([filters])
+    const text = SOURCES[filters]
+    for (const literal of allowed) expect(text).toContain(literal)
+    // The import, and the two labels.
+    expect(count(text, label)).toBe(1 + allowed.length)
+  })
+
+  it("takes the bucket limits from the session, and restates only wmah-data's retention", () => {
+    const constants = SOURCES["/src/lib/constants.ts"]
+    // The backend enforces both and serves them as the session's audit_limits.
+    for (const name of ["AUDIT_BUCKET_MIN_SECONDS", "AUDIT_BUCKETS_MAX"]) {
+      const found = Object.entries(SOURCES)
+        .filter(([, text]) => text.includes(name))
+        .map(([file]) => file)
+      expect(found, name).toEqual([])
+    }
+    // wmah-data's sink enforces it; key-vault does not, so the UI keeps one labelled copy.
+    expect(constants).toMatch(/export const ACCESS_RETENTION_DAYS = \d+/)
+    expect(constants).toContain("VAULT_SINK_ACCESS_RETENTION_DAYS")
   })
 
   it("colours the key banner from the refusal, not a literal", () => {

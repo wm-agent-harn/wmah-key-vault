@@ -41,6 +41,23 @@ describe("LEDGER_ROWS", () => {
     ])
   })
 
+  it("links only the three recent figures an audit search reproduces", () => {
+    expect(
+      LEDGER_ROWS.flatMap((row) =>
+        row.searchAction === undefined ? [] : [[row.id, row.searchAction]]
+      )
+    ).toEqual([
+      ["denied", "permission_denied"],
+      ["decrypt-failures", "decrypt_failure"],
+      ["read-access", "read_access"],
+    ])
+    // A link opens the recent window: a row without a recent figure has none to link.
+    for (const row of LEDGER_ROWS) {
+      if (row.searchAction !== undefined)
+        expect(row.recent, row.id).not.toBeNull()
+    }
+  })
+
   it("gives every figure its own data-kpi", () => {
     const kpis = LEDGER_ROWS.flatMap((row) => [
       ...(row.recent ? [row.recent.kpi] : []),

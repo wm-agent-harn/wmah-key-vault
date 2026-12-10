@@ -1,15 +1,28 @@
 // Hash routes. The backend serves the build as static files, which answers a deep path
 // such as /vault-admin/secrets/... with a 404 — so the route lives after the `#`.
-// A route names a screen and, at most, a secret's path; never a value or a reason.
+// A route names a screen and, at most, a secret's path or the window 감사 opens on;
+// never a value or a reason.
+//
+// `#/audit?since=…&until=…&action=…` is how the overview's 최근 24시간 links open 감사: on
+// that exact window, as 직접 지정, with that action. The hash records how the screen was
+// opened: changing the window or the conditions there re-searches in place and leaves the
+// hash as it is, so a reload or Back returns to the linked window, and the 감사 menu
+// (`#/audit`) opens the default 24 hours.
 
 import { useSyncExternalStore } from "react"
 
+import { isOffsetInstant, isoToLocalInput, localInputToIso } from "@/lib/api"
+
 export type SecretRef = { env: string; service: string; secretName: string }
+
+/** The window and action a link opens 감사 on: `[since, until)` sent as given; "" = no
+ * action. */
+export type AuditLink = { since: string; until: string; action: string }
 
 export type Route =
   | { name: "overview" }
   | { name: "inventory" }
-  | { name: "audit" }
+  | { name: "audit"; link?: AuditLink }
   | { name: "secret"; secret: SecretRef }
   | { name: "write"; secret: SecretRef | null }
 
@@ -27,13 +40,57 @@ function secretFrom(segments: string[]): SecretRef | null {
   }
 }
 
+// What follows a bound's date and time: an optional fraction, then the offset.
+const FRACTION_AND_OFFSET = /(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
+
+/** A bound 직접 지정 can hold exactly: an instant with an offset whose date and time are
+ * real ones (V8 reads `2026-02-30` as 2 March, which the backend refuses), and which the
+ * KST round trip 새로고침 makes — isoToLocalInput, then localInputToIso — gives back: a
+ * whole second, in a KST year of four digits. */
+function linkBoundMs(value: string): number | null {
+  if (!isOffsetInstant(value)) return null
+  const spelled = value.replace(FRACTION_AND_OFFSET, "")
+  const spelledAsUtc = Date.parse(`${spelled}Z`)
+  if (
+    Number.isNaN(spelledAsUtc) ||
+    !new Date(spelledAsUtc).toISOString().startsWith(spelled)
+  )
+    return null
+  const epochMs = Date.parse(value)
+  try {
+    const reread = Date.parse(localInputToIso(isoToLocalInput(value)))
+    return reread === epochMs ? epochMs : null
+  } catch (error) {
+    // localInputToIso refuses with a RangeError; anything else is a bug, not a link.
+    if (!(error instanceof RangeError)) throw error
+    return null
+  }
+}
+
+/** Both bounds, in order, or no link at all: anything else opens the default window.
+ * Other parameters are ignored. */
+function auditLinkFrom(query: string): AuditLink | null {
+  const params = new URLSearchParams(query)
+  const since = params.get("since") ?? ""
+  const until = params.get("until") ?? ""
+  const sinceMs = linkBoundMs(since)
+  const untilMs = linkBoundMs(until)
+  if (sinceMs === null || untilMs === null || sinceMs >= untilMs) return null
+  return { since, until, action: params.get("action") ?? "" }
+}
+
 export function parseRoute(hash: string): Route {
-  const [head, ...rest] = hash.replace(/^#\/?/, "").split("/")
+  const body = hash.replace(/^#\/?/, "")
+  // `path?query`: path segments are percent-encoded, so the first `?` starts the query.
+  const queryAt = body.includes("?") ? body.indexOf("?") : body.length
+  const [head, ...rest] = body.slice(0, queryAt).split("/")
   switch (head) {
     case "inventory":
       return { name: "inventory" }
-    case "audit":
-      return { name: "audit" }
+    case "audit": {
+      const link = auditLinkFrom(body.slice(queryAt + 1))
+      return link ? { name: "audit", link } : { name: "audit" }
+    }
     case "secrets": {
       const secret = secretFrom(rest)
       return secret ? { name: "secret", secret } : { name: "inventory" }
@@ -57,8 +114,13 @@ export function routeHref(route: Route): string {
       return "#/overview"
     case "inventory":
       return "#/inventory"
-    case "audit":
-      return "#/audit"
+    case "audit": {
+      if (route.link === undefined) return "#/audit"
+      const { since, until, action } = route.link
+      const params = new URLSearchParams({ since, until })
+      if (action) params.set("action", action)
+      return `#/audit?${params}`
+    }
     case "secret":
       return `#/secrets/${secretSegments(route.secret)}`
     case "write":

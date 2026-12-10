@@ -1,9 +1,6 @@
 import type { Locator, Page } from "@playwright/test"
 
-import {
-  DISPLAY_TIME_ZONE,
-  DISPLAY_TIME_ZONE_LABEL,
-} from "../src/lib/constants.ts"
+import { DISPLAY_TIME_ZONE_LABEL } from "../src/lib/constants.ts"
 import {
   apiSignIn,
   apiWrite,
@@ -13,6 +10,7 @@ import {
   uniquePath,
   uniqueValue,
 } from "./fixtures.ts"
+import { browserTimeZone, kstClock, kstTimestamp, NON_KST_ZONE } from "./kst.ts"
 
 // The #104 visual system, measured in the browser: the fonts actually rendered, no screen
 // wider than the window, the banner landmark, and the layout fixes of the #104 review.
@@ -27,6 +25,24 @@ const MIN_GAP_PX = 8
 // Common rule 9 and the A direction's density line: a table row is 40 px, an audit row
 // (the compact density) 32 px.
 const ROW_PX = { default: 40, compact: 32 } as const
+// Common rule 9's square corners have one exception: the 「바로 활성화」 switch stays round,
+// as IBM Carbon's toggle is (user decision, 2026-12-08). Base UI draws it as
+// <span role="switch">, so the rule's selector names that role to measure it at all.
+const RADIUS_EXCEPTIONS = ["[data-slot=switch]"] as const
+// Rule 9's one row exception (user decision, 2026-12-08): one text-xs line under one text-sm
+// line; a third line or more padding exceeds it. Measured at 1280 on 2026-12-08: each
+// two-line cell's own height (padding + content) 48 px, every version row 48.5–49 px and
+// the active inventory row 48.5 px. Every version row is bounded, the inactive ones too:
+// their switch reads 롤백 or 활성화 without the version (user decision, 2026-12-08), since
+// 「<버전>로 롤백」 and 평문 보기 did not fit one line and wrapped the row to 76.5 px.
+const STACKED_ROW_MAX_PX = 49
+// The columns whose cells stack a second, text-xs line: key_id under the version, who
+// activated under when (the versions table and the inventory).
+const STACKED_COLUMNS = [
+  "버전",
+  `활성화 (${DISPLAY_TIME_ZONE_LABEL})`,
+  `활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
+]
 
 const path = uniquePath("wmah-layout")
 
@@ -113,6 +129,8 @@ test.describe("layout", () => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
     await apiWrite(bob, path, uniqueValue("layout-old"), false)
     await apiWrite(bob, path, uniqueValue("layout-new"), true)
+    // A newer version left inactive: its row carries the 활성화 switch, the old one 롤백.
+    await apiWrite(bob, path, uniqueValue("layout-pending"), false)
     await bob.context.dispose()
   })
 
@@ -169,8 +187,8 @@ test.describe("layout", () => {
     page,
     lane,
   }) => {
-    // The widest rows it has: versions named rv_<UTC time>, 직전 활성, and a rollback
-    // button that names its version.
+    // The widest rows it has: versions named rv_<UTC time>, 직전 활성, a rollback and an
+    // activation switch.
     const versions = uniquePath("wmah-layout", "VERSIONS")
     const bob = await apiSignIn(lane.keyedUrl, "bob")
     await apiWrite(bob, versions, uniqueValue("first"), true)
@@ -323,13 +341,31 @@ test.describe("layout", () => {
     lane,
   }) => {
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    // Desktop: STACKED_ROW_MAX_PX was measured at this width.
+    expect(page.viewportSize()?.width).toBe(WIDTHS[0])
     const densities = new Set<string>()
+    const stacked: { screen: string; column: string; own: number }[] = []
+    const boundedRows: {
+      screen: string
+      switchText: string | null
+      height: number
+    }[] = []
+    const measured: { screen: string; name: string | null; density: string }[] =
+      []
+    const leftAligned: string[] = []
     for (const screen of SCREENS) {
       await goTo(page, screen.hash)
       await expect(page.locator(screen.ready).first()).toBeVisible()
-      const { tables, rounded } = await page.evaluate(() => {
+      if (screen.name === "audit") {
+        // The histogram's bucket table is drawn only once opened.
+        await page.getByRole("button", { name: "표로 보기" }).click()
+        await expect(page.locator("tr[data-bucket-row]").first()).toBeVisible()
+      }
+      const { tables, rounded } = await page.evaluate((allowed) => {
         const height = (element: Element) =>
           element.getBoundingClientRect().height
+        const excepted = (element: Element) =>
+          allowed.some((selector) => element.matches(selector))
         return {
           tables: [...document.querySelectorAll("table")]
             .filter((table) => table.getClientRects().length > 0)
@@ -345,7 +381,32 @@ test.describe("layout", () => {
                 oneLine = height(copy)
                 copy.remove()
               }
+              // A path or a version reads from the left (not 버전 수, a count).
+              const headTexts = [...table.querySelectorAll("thead th")].map(
+                (head) => head.textContent?.trim() ?? ""
+              )
+              const left = headTexts.flatMap((head, index) =>
+                head.startsWith("경로") || head === "버전" ? [index] : []
+              )
               return {
+                name:
+                  table
+                    .closest("[data-slot=table-container]")
+                    ?.getAttribute("aria-label") ?? null,
+                leftHeads: left.map((index) => headTexts[index]),
+                notLeft: [...table.querySelectorAll("tbody tr")].flatMap(
+                  (row) =>
+                    left
+                      .map((index) => row.children[index])
+                      .filter(
+                        (cell) =>
+                          cell !== undefined &&
+                          !["start", "left"].includes(
+                            getComputedStyle(cell).textAlign
+                          )
+                      )
+                      .map((cell) => cell.textContent)
+                ),
                 density:
                   table.closest("[data-density=compact]") === null
                     ? ("default" as const)
@@ -361,7 +422,7 @@ test.describe("layout", () => {
             }),
           rounded: [
             ...document.querySelectorAll(
-              "button, input, select, textarea, [data-slot=card], [data-slot=badge], [data-slot=alert]"
+              "button, input, select, textarea, [role=switch], [data-slot=card], [data-slot=badge], [data-slot=alert]"
             ),
           ]
             .filter((element) => {
@@ -373,14 +434,35 @@ test.describe("layout", () => {
                 style.borderBottomLeftRadius,
               ].some((radius) => radius !== "0px")
             })
-            .map((element) => element.outerHTML.slice(0, 120)),
+            .map((element) => ({
+              html: element.outerHTML.slice(0, 120),
+              excepted: excepted(element),
+            })),
         }
-      })
-      expect(rounded, screen.name).toEqual([])
+      }, RADIUS_EXCEPTIONS)
+      expect(
+        rounded.filter((element) => !element.excepted),
+        screen.name
+      ).toEqual([])
+      // The exception is measured: on the write screen it is the one rounded element.
+      if (screen.name === "write")
+        expect(
+          rounded.filter((element) => element.excepted),
+          screen.name
+        ).toHaveLength(1)
       for (const table of tables) {
         densities.add(table.density)
+        measured.push({
+          screen: screen.name,
+          name: table.name,
+          density: table.density,
+        })
+        leftAligned.push(
+          ...table.leftHeads.map((head) => `${screen.name} ${head}`)
+        )
         const rowPx = ROW_PX[table.density]
         expect(table.centred, screen.name).toEqual([])
+        expect(table.notLeft, `${screen.name} 경로·버전 cells`).toEqual([])
         expect(table.heads.length, screen.name).toBeGreaterThan(0)
         for (const head of table.heads) {
           expect(head, `${screen.name} header row`).toBeCloseTo(rowPx, 1)
@@ -389,52 +471,130 @@ test.describe("layout", () => {
           expect(table.oneLine, `${screen.name} row`).toBeCloseTo(rowPx, 1)
         }
       }
+      // The versions (a reveal row is a tr[data-reveal-row]) and this test's active secret.
+      const rows = await page.evaluate(
+        ({ selector, columns }) =>
+          [...document.querySelectorAll(selector)].map((row) => {
+            const heads = [
+              ...(row.closest("table")?.querySelectorAll("thead th") ?? []),
+            ].map((head) => head.textContent?.trim() ?? "")
+            return {
+              // An inactive version row carries the switch: its text, or null.
+              switchText:
+                row
+                  .querySelector(
+                    "td:last-child button[aria-label$='롤백'], td:last-child button[aria-label$='활성화']"
+                  )
+                  ?.textContent?.trim() ?? null,
+              height: row.getBoundingClientRect().height,
+              // A cell's own height — its padding and its content — so a taller cell
+              // elsewhere in the row (the actions, when they wrap) cannot mask it.
+              cells: [...row.children]
+                .map((cell, index) => ({ cell, column: heads[index] }))
+                .filter(
+                  ({ cell, column }) =>
+                    columns.includes(column) &&
+                    cell.querySelector(":scope > div") !== null
+                )
+                .map(({ cell, column }) => {
+                  const style = getComputedStyle(cell)
+                  const content = document.createRange()
+                  content.selectNodeContents(cell)
+                  return {
+                    column,
+                    own:
+                      parseFloat(style.paddingTop) +
+                      parseFloat(style.paddingBottom) +
+                      content.getBoundingClientRect().height,
+                  }
+                }),
+            }
+          }),
+        {
+          selector: `tr[data-version], tr[data-path="${path}"]`,
+          columns: STACKED_COLUMNS,
+        }
+      )
+      for (const row of rows) {
+        boundedRows.push({
+          screen: screen.name,
+          switchText: row.switchText,
+          height: row.height,
+        })
+        for (const cell of row.cells)
+          stacked.push({ screen: screen.name, ...cell })
+      }
     }
+    // Rule 9's one row exception, measured on every two-line cell and on every version row.
+    expect(
+      stacked.map((cell) => `${cell.screen} ${cell.column}`).sort()
+    ).toEqual(
+      [
+        `inventory 활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
+        "secret detail 버전",
+        "secret detail 버전",
+        "secret detail 버전",
+        `secret detail 활성화 (${DISPLAY_TIME_ZONE_LABEL})`,
+      ].sort()
+    )
+    for (const cell of stacked) {
+      const name = `${cell.screen} ${cell.column}`
+      expect(cell.own, name).toBeGreaterThan(ROW_PX.default)
+      expect(cell.own, name).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
+    }
+    for (const row of boundedRows) {
+      const name = `${row.screen} row ${row.switchText ?? "without a switch"}`
+      expect(row.height, name).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
+    }
+    // This test's secret, newest first: the inactive newer version (활성화), the active one,
+    // the older one it replaced (롤백); and its inventory row. Both switches were the rows'
+    // widest content, so both are measured.
+    expect(boundedRows.map((row) => [row.screen, row.switchText])).toEqual([
+      ["inventory", null],
+      ["secret detail", "활성화"],
+      ["secret detail", null],
+      ["secret detail", "롤백"],
+    ])
     // Both densities were measured: the audit table is the compact one.
     expect([...densities].sort()).toEqual(["compact", "default"])
+    // ... and so is the histogram's bucket table, opened above.
+    expect(measured).toContainEqual({
+      screen: "audit",
+      name: "구간별 건수 표",
+      density: "compact",
+    })
+    // The left-alignment check read the path and version columns it is about.
+    expect(leftAligned).toEqual(
+      expect.arrayContaining([
+        "inventory 경로",
+        "secret detail 버전",
+        "audit 경로 / prefix",
+        "audit 버전",
+      ])
+    )
   })
 })
 
 // Common rule 8: every time is absolute and in KST, whatever zone the browser is in. The
 // browser runs in another zone here, so a browser-local time would show.
 test.describe("times in KST", () => {
-  test.use({ timezoneId: "America/New_York" })
-
-  const KST_CLOCK = new Intl.DateTimeFormat("ko-KR", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-    timeZone: DISPLAY_TIME_ZONE,
-  })
-  const KST_STAMP = new Intl.DateTimeFormat("ko-KR", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-    timeZone: DISPLAY_TIME_ZONE,
-  })
+  test.use({ timezoneId: NON_KST_ZONE })
 
   test("the read stamp and the time columns show KST", async ({
     page,
     lane,
   }) => {
     await signIn(page, lane.keyedUrl, "alice", `#/secrets/${path}`)
-    expect(
-      await page.evaluate(
-        () => Intl.DateTimeFormat().resolvedOptions().timeZone
-      )
-    ).toBe("America/New_York")
+    expect(await browserTimeZone(page)).toBe(NON_KST_ZONE)
 
     const stamp = page.getByTestId("last-read").first()
-    await expect(stamp).toHaveText(new RegExp(` ${DISPLAY_TIME_ZONE_LABEL}$`))
+    await expect(stamp).toHaveText(
+      new RegExp(` \\(${DISPLAY_TIME_ZONE_LABEL}\\)$`)
+    )
     const time = stamp.locator("time")
     const readAt = new Date((await time.getAttribute("datetime")) ?? "")
     // The time alone on the day of the read, with the date once that day is over.
-    expect([KST_CLOCK.format(readAt), KST_STAMP.format(readAt)]).toContain(
+    expect([kstClock(readAt), kstTimestamp(readAt)]).toContain(
       await time.textContent()
     )
 

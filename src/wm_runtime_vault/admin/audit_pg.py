@@ -27,6 +27,7 @@ from wm_runtime_vault.admin.auth import b64url_decode, b64url_encode
 from wm_runtime_vault.admin.config import (
     ADMIN_PROVENANCE,
     ADMIN_SERVICE_SEGMENT,
+    DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS,
     OVERVIEW_WINDOW_HOURS,
     OWN_SECRET_RECENT_LIMIT,
     PG_CONNECT_TIMEOUT_SECONDS,
@@ -154,13 +155,17 @@ def _condition_clauses(
 
 
 class AuditReader:
-    def __init__(self, dsn: str) -> None:
+    def __init__(
+        self, dsn: str, *, statement_timeout_ms: int = DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS
+    ) -> None:
         self._dsn = dsn
+        self._statement_timeout_ms = statement_timeout_ms
 
     @asynccontextmanager
     async def read_only_connection(self) -> AsyncIterator[psycopg.AsyncConnection[dict[str, Any]]]:
         """The one way this app talks to PostgreSQL: a fresh, read-only, non-autocommit
-        connection, rolled back and closed when the block ends."""
+        connection, rolled back and closed when the block ends. Every statement in it is
+        cancelled past statement_timeout_ms (psycopg.errors.QueryCanceled)."""
         connection = await psycopg.AsyncConnection.connect(
             self._dsn,
             autocommit=False,
@@ -169,6 +174,10 @@ class AuditReader:
         )
         try:
             await connection.set_read_only(True)
+            # The transaction's first statement. Local to the transaction (is_local = true),
+            # which pgbouncer's transaction pooling keeps on one server connection — unlike
+            # a startup option, which it does not forward (module docstring).
+            await connection.execute(_STATEMENT_TIMEOUT_SQL, (str(self._statement_timeout_ms),))
             yield connection
             await connection.rollback()
         finally:
@@ -223,8 +232,14 @@ class AuditReader:
             counts = await (await connection.execute(_OVERVIEW_COUNTS_SQL, params)).fetchone()
             provenance = await (await connection.execute(_PROVENANCE_TOP_SQL, params)).fetchall()
             own_writes = await (await connection.execute(_OWN_SECRET_WRITES_SQL, params)).fetchall()
+        figures = dict(counts or {})
+        counted_at = figures.pop("counted_at")
+        window_since = figures.pop("window_since")
         return {
-            "counts": dict(counts or {}),
+            "counts": figures,
+            # The window every *_24h figure counts: [since, until), until = counted_at.
+            "counted_at": counted_at,
+            "window": {"since": window_since, "until": counted_at},
             "read_access_by_provenance": [dict(row) for row in provenance],
             "own_secret_writes": {
                 "total": own_writes[0]["total"] if own_writes else 0,
@@ -243,18 +258,35 @@ def _audit_item(row: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+# PostgreSQL takes a unitless statement_timeout in milliseconds; is_local = true ends it with
+# the transaction.
+_STATEMENT_TIMEOUT_SQL = "select set_config('statement_timeout', %s, true)"
+
 # Ported from wmah-ops-console's vault read-model (vite.config.ts vaultReadModel, the KPI
-# query), with one deliberate change: the keyless count leaves out this app's own events.
-# The app lists the inventory without the master key, so every page view would otherwise
-# raise the very signal that is meant to catch keyless CLI access. The exclusion is
+# query), with two deliberate changes. First, the keyless count leaves out this app's own
+# events. The app lists the inventory without the master key, so every page view would
+# otherwise raise the very signal that is meant to catch keyless CLI access. The exclusion is
 # `IS DISTINCT FROM`, never `<>`: CLI events carry provenance NULL, and `NULL <> 'admin_ui'`
 # is NULL — `<>` would drop exactly the rows the figure exists to count, permanently.
 # The excluded events are counted on their own line, so the split is visible.
+# Second, the window is closed (kv#112): clock fixes counted_at, PostgreSQL's now() cut to
+# the second, once, and every *_24h figure counts [window_since, counted_at) — the bounds
+# the audit search takes as since (inclusive) and until (exclusive), so a search over them
+# lists exactly the rows a figure counted. ops-console counts from now() - 24 hours with no
+# upper bound. The filters read the bounds from clock, joined to every row; the select list
+# reads them through subqueries, so the aggregate, with no GROUP BY, still returns its one
+# row, bounds included, on an empty table.
 # Each signal is counted twice, over the window and over every row kept (access rows are
 # pruned by wmah-data's sink, lifecycle rows are not), so the overview's ledger can show both
 # columns from this one statement.
 _OVERVIEW_COUNTS_SQL = """
-select count(*)::int as total,
+with clock as (
+    select counted_at, counted_at - make_interval(hours => %(window_hours)s) as window_since
+    from (select date_trunc('second', now()) as counted_at) as truncated
+)
+select (select counted_at from clock) as counted_at,
+       (select window_since from clock) as window_since,
+       count(*)::int as total,
        count(*) filter (where is_lifecycle)::int as lifecycle,
        count(*) filter (where not is_lifecycle)::int as access,
        count(*) filter (where event_type = 'read_access')::int as read_access,
@@ -266,28 +298,32 @@ select count(*)::int as total,
          as keyless_admin_ui,
        count(*) filter (where can_decrypt is null)::int as unobserved,
        count(*) filter (where event_type = 'read_access'
-                        and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
-         as read_access_24h,
-       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+                        and occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at)::int as read_access_24h,
+       count(*) filter (where occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at
                         and can_decrypt is true)::int as keyed_24h,
-       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+       count(*) filter (where occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at
                         and can_decrypt is false
                         and provenance is distinct from %(admin_provenance)s)::int as keyless_24h,
-       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+       count(*) filter (where occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at
                         and can_decrypt is false
                         and provenance is not distinct from %(admin_provenance)s)::int
          as keyless_admin_ui_24h,
-       count(*) filter (where occurred_at >= now() - make_interval(hours => %(window_hours)s)
+       count(*) filter (where occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at
                         and can_decrypt is null)::int as unobserved_24h,
        count(*) filter (where event_type = 'permission_denied')::int as denied,
        count(*) filter (where event_type = 'permission_denied'
-                        and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
-         as denied_24h,
+                        and occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at)::int as denied_24h,
        count(*) filter (where event_type = 'decrypt_failure')::int as decrypt_failures,
        count(*) filter (where event_type = 'decrypt_failure'
-                        and occurred_at >= now() - make_interval(hours => %(window_hours)s))::int
-         as decrypt_failures_24h
-from vault_audit.audit_events
+                        and occurred_at >= clock.window_since
+                        and occurred_at < clock.counted_at)::int as decrypt_failures_24h
+from vault_audit.audit_events cross join clock
 """
 
 # The search's rows counted per bucket of [since, until): starts at since + k·stride, every

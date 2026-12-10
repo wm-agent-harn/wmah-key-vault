@@ -30,11 +30,9 @@ export const OWN_SERVICE_SEGMENT = "wmah-vault-admin"
 export const REVEAL_REASON_MAX_LENGTH = 500
 export const AUDIT_PAGE_MAX_LIMIT = 200
 
-// The audit histogram's counts (PostgreSQL only): the narrowest bucket it accepts, and the
-// most buckets one window may be cut into.
+// The audit histogram's counts (PostgreSQL only). The narrowest bucket it accepts and the
+// most buckets one window may be cut into come with the session (`audit_limits`).
 export const AUDIT_BUCKETS_PATH = `${AUDIT_PATH}/buckets`
-export const AUDIT_BUCKET_MIN_SECONDS = 60
-export const AUDIT_BUCKETS_MAX = 200
 
 // --- UI choices -------------------------------------------------------------------------
 
@@ -43,6 +41,9 @@ export const AUDIT_BUCKETS_MAX = 200
 // time since 1988, so the one label names every instant the audit holds.
 export const DISPLAY_TIME_ZONE = "Asia/Seoul"
 export const DISPLAY_TIME_ZONE_LABEL = "KST"
+// The one notation a time on screen carries — after a stamp, in a column head, in a
+// caption. Only the 직접 지정 input labels name the zone inside their own parentheses.
+export const DISPLAY_TIME_ZONE_TAG = `(${DISPLAY_TIME_ZONE_LABEL})`
 
 // How long a revealed value stays on screen before it is dropped from the DOM.
 export const REVEAL_AUTO_HIDE_SECONDS = 30
@@ -59,12 +60,15 @@ export const PROD_ENV = "prod"
 // The window behind the overview's "최근 24시간" column, as the backend counts it.
 export const OVERVIEW_WINDOW_HOURS = 24
 
-// How long wmah-data's audit sink keeps access rows in PostgreSQL (its default,
-// `VAULT_SINK_ACCESS_RETENTION_DAYS`); reveals and lifecycle rows are kept for good.
+// How long wmah-data's audit sink keeps access rows in PostgreSQL: the sink's default for
+// `VAULT_SINK_ACCESS_RETENTION_DAYS`, which wmah-data enforces and key-vault does not, so
+// this is the one restatement of it (a deployment that overrides the env is not followed);
+// reveals and lifecycle rows are kept for good.
 export const ACCESS_RETENTION_DAYS = 90
 
 // The audit screen's windows. Each resolves to [floor(now − seconds, step), ceil(now, step))
-// on UTC multiples of the step, so the whole rolling span is covered (lib/audit-range.ts).
+// on multiples of the step on the KST wall clock — KST 경계 (7일은 0·6·12·18시) — so the
+// whole rolling span is covered (lib/audit-range.ts).
 export const AUDIT_PRESETS = [
   { id: "1h", label: "1시간", seconds: 3600, stepSeconds: 300 },
   { id: "24h", label: "24시간", seconds: 86400, stepSeconds: 3600 },

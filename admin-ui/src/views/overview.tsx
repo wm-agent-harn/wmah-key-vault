@@ -28,7 +28,7 @@ import type { AuditBuckets, MasterKeySource, Overview } from "@/lib/api-types"
 import { presetOf, resolvePreset } from "@/lib/audit-range"
 import {
   ACCESS_RETENTION_DAYS,
-  DISPLAY_TIME_ZONE_LABEL,
+  DISPLAY_TIME_ZONE_TAG,
   LEDGER_SERIES_PRESET,
   OVERVIEW_WINDOW_HOURS,
 } from "@/lib/constants"
@@ -153,12 +153,29 @@ function Ledger({ data, series }: { data: Overview; series: Series }) {
                 )}
               </TableCell>
               <TableCell className="text-right">
-                {row.recent ? (
+                {row.recent === null ? (
+                  <span className="text-muted-foreground">—</span>
+                ) : row.searchAction === undefined ? (
                   <span data-kpi={row.recent.kpi}>
                     {data.audit[row.recent.count]}
                   </span>
                 ) : (
-                  <span className="text-muted-foreground">—</span>
+                  // The served window, unchanged: 감사 lists exactly the rows counted here.
+                  <a
+                    className="underline underline-offset-4"
+                    href={routeHref({
+                      name: "audit",
+                      link: { ...data.audit_window, action: row.searchAction },
+                    })}
+                  >
+                    <span data-kpi={row.recent.kpi}>
+                      {data.audit[row.recent.count]}
+                    </span>
+                    <span className="sr-only">
+                      건, {row.label} 최근 {OVERVIEW_WINDOW_HOURS}시간 —
+                      감사에서 보기
+                    </span>
+                  </a>
                 )}
               </TableCell>
               <TableCell className="text-right">
@@ -247,7 +264,7 @@ function OwnSecretWrites({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>시각 ({DISPLAY_TIME_ZONE_LABEL})</TableHead>
+                <TableHead>시각 {DISPLAY_TIME_ZONE_TAG}</TableHead>
                 <TableHead>이벤트</TableHead>
                 <TableHead>경로</TableHead>
                 <TableHead>버전</TableHead>
@@ -259,7 +276,6 @@ function OwnSecretWrites({
                 <TableRow
                   key={`${row.occurred_at}-${row.secret_path}-${row.version}`}
                   data-own-secret="true"
-                  className="bg-warning/10"
                 >
                   <TableCell>{formatTimestamp(row.occurred_at)}</TableCell>
                   <TableCell>{row.event_type}</TableCell>
@@ -326,6 +342,15 @@ function OverviewBody({ data, series }: { data: Overview; series: Series }) {
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <Ledger data={data} series={series} />
+          <p
+            data-testid="ledger-link-caption"
+            className="text-sm text-muted-foreground"
+          >
+            최근 {OVERVIEW_WINDOW_HOURS}시간 링크는 같은 창(집계 시각 기준{" "}
+            {OVERVIEW_WINDOW_HOURS}시간)으로 감사를 엽니다. sink 가 나중에
+            복제한 행이 더해질 수 있습니다. 링크가 없는 행은 감사 검색에 같은
+            조건이 없습니다.
+          </p>
           {series.isError && <ErrorAlert error={series.error} />}
           {series.isSuccess && (
             <LatestReplicated at={series.data.latest_event_at} />

@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import importlib.metadata
 import re
+import unicodedata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -13,14 +14,17 @@ from wm_runtime_vault.cli_run import build_parser as build_run_parser
 from wm_runtime_vault.cli_vault import build_parser as build_vault_parser
 from wm_runtime_vault.manifest import load_runtime_vault_manifest
 from wm_runtime_vault.redis_client import redis_urls_from_env
-from wm_runtime_vault.store import _AUDIT_STREAM_ALLOWED_FIELDS, REVEAL_REASON_MAX_LENGTH
-
+from wm_runtime_vault.store import (
+    _AUDIT_STREAM_ALLOWED_FIELDS,
+    REVEAL_REASON_MAX_LENGTH,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
 EXAMPLE_MANIFEST = ROOT / "examples" / "minimal.manifest.yaml"
 ADMIN_SRC = ROOT / "src" / "wm_runtime_vault" / "admin"
 STORE_SRC = ROOT / "src" / "wm_runtime_vault" / "store.py"
+MANIFEST_SRC = ROOT / "src" / "wm_runtime_vault" / "manifest.py"
 RUNBOOK = ROOT / "docs" / "operations" / "vault-admin-runbook.md"
 
 
@@ -251,8 +255,34 @@ def test_vault_admin_runbook_env_names_and_limits_match_admin_config() -> None:
         f"| 감사 분포 최소 구간 | {value('AUDIT_BUCKET_MIN_SECONDS')}초 |",
         f"| 세션 쿠키 `Secure` 기본값 (`{value('COOKIE_SECURE_ENV')}`) | "
         f"{'켜짐 (`1`)' if value('DEFAULT_COOKIE_SECURE') else '꺼짐 (`0`)'} ",
+        # The audit statement timeout (kv#112).
+        f"| 감사 쿼리 시간 제한 (`{value('AUDIT_STATEMENT_TIMEOUT_ENV')}`) | "
+        f"{value('DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS')}ms — ",
     ):
         assert row in runbook, row
+
+    # That timeout bounds one statement, not a request: the worst case the row quotes is the
+    # overview's statements x the default + the connect timeout, and the README states the
+    # same default.
+    timeout_seconds = value("DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS") / 1000  # type: ignore[operator]
+    connect_seconds = value("PG_CONNECT_TIMEOUT_SECONDS")
+    statements = sum(
+        1
+        for node in ast.walk(_function(ADMIN_SRC / "audit_pg.py", "overview"))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "execute"
+    )
+    worst = statements * timeout_seconds + connect_seconds  # type: ignore[operator]
+    assert (
+        f"개요 약 {worst:g}초(문장 {statements}개 × {timeout_seconds:g}초 + 연결 {connect_seconds}초)"
+        in runbook
+    )
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert (
+        f"| `{value('AUDIT_STATEMENT_TIMEOUT_ENV')}` | no | "
+        f"`{value('DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS')}` |"
+    ) in readme
 
     segment = value("ADMIN_SERVICE_SEGMENT")
     assert f"| 자기 시크릿 서비스 세그먼트 | `{segment}` — 경로 `*/{segment}/*` |" in runbook
@@ -354,6 +384,9 @@ def test_vault_admin_runbook_audit_vocabulary_matches_the_code() -> None:
         # Switching a path off (kv#90): the two refusals the runbook tells an operator about.
         (403, "own_secret_refused"),
         (409, "no_active_version"),
+        # An audit statement past its time limit (kv#112), told apart from a database down.
+        (503, "audit_query_timeout"),
+        (503, "audit_database_unavailable"),
     } <= quoted_codes
 
     store_strings = _string_constants(STORE_SRC)
@@ -402,6 +435,19 @@ def test_vault_admin_runbook_documents_switching_a_path_off() -> None:
     assert "secret_deactivate" in _string_constants(STORE_SRC)
 
 
+def test_vault_admin_runbook_names_every_manifest_key_that_pins_a_version() -> None:
+    """kv#112: a binding pinned with `version:` or `selector:` (read when `version` is
+    absent, manifest.py) never follows an activation. The runbook §3 line that says so
+    names both keys, and both are keys the manifest parser reads."""
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    rotation = runbook.split("## 3. 회전", 1)[1].split("\n## ", 1)[0]
+    pin_lines = [line for line in rotation.splitlines() if "고정한 바인딩" in line]
+    assert len(pin_lines) == 1, pin_lines
+    keys = re.findall(r"`([a-z_]+):`", pin_lines[0])
+    assert keys == ["version", "selector"], pin_lines[0]
+    assert set(keys) <= _string_constants(MANIFEST_SRC)
+
+
 def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_risk() -> None:
     """kv#74's acceptance criteria: the sections exist, and each accepted risk names the
     decision it came from — an interview item (`i21`…) or a PR (`kv#70`…)."""
@@ -441,6 +487,51 @@ def test_vault_admin_runbook_has_its_sections_and_a_source_for_every_accepted_ri
     for row in rows:
         decision = row.rsplit("|", 2)[-2]
         assert re.search(r"\bi\d+\b|kv#\d+", decision), row
+
+
+def test_vault_admin_runbook_prose_wraps_at_116_columns() -> None:
+    """kv#112: edits had left prose lines of up to 142 columns. Every prose line — outside
+    code fences, list-indented ones included, and tables — fits 116 display columns (East
+    Asian Wide and Fullwidth characters, Hangul and 「」 among them, take two), except the
+    long lines that predate the kv#112 ledger work."""
+    # Prose unchanged since a1bbc75 peaked at 114 columns (p90 110, p95 112) when kv#112
+    # measured it; 116 is that peak plus one Hangul glyph.
+    max_columns = 116
+    # The pre-existing long lines, one stable substring each. kv#112's plan counted 8; two of
+    # those (`# 매개변수가 다른 항목 …`, `wmah_read_secret WM_RUNTIME_VAULT_REDIS_URL …`)
+    # sit inside list-indented ```bash fences: code, not prose.
+    allowed = (
+        "**그러면 터널로 들어간다.**",
+        "보다 약한 매개변수의 목록으로는 기동을 거부한다(kv#85)",
+        "공개 포트로도 초당 약 1회 추측할 수 있다",
+        "- [ ] (kv#86 이전 버전에서 올릴 때)",
+        "「바로 활성화」 쓰기로 남겼다",
+        "예를 들어 아래 명령은 64자를 만든다(실측)",
+    )
+
+    def columns(line: str) -> int:
+        return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in line)
+
+    prose: list[str] = []
+    fenced = False
+    for line in RUNBOOK.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and not line.lstrip().startswith("|"):
+            prose.append(line)
+    assert not fenced, "the runbook leaves a code fence open"
+
+    # Each allowed line is still there, once, and still needs the exception.
+    for key in allowed:
+        matches = [line for line in prose if key in line]
+        assert len(matches) == 1, (key, matches)
+        assert columns(matches[0]) > max_columns, key
+    too_long = [
+        (columns(line), line)
+        for line in prose
+        if columns(line) > max_columns and not any(key in line for key in allowed)
+    ]
+    assert too_long == []
 
 
 def _uvicorn_run_keywords() -> dict[str, object]:

@@ -196,6 +196,12 @@ describe("formatTimestamp", () => {
     expect(formatTimestamp("not a time")).toBe("not a time")
     expect(formatTimestamp(null)).toBe("—")
   })
+
+  it("shows KST midnight as 00, never 24", () => {
+    expect(formatTimestamp("2026-12-03T15:00:00Z")).toBe(
+      "2026. 12. 04. 00:00:00"
+    )
+  })
 })
 
 describe("wall clocks in KST", () => {
@@ -249,6 +255,22 @@ describe("formatReadStamp", () => {
     expect(
       formatReadStamp(kst("2026-12-03T09:04:07"), kst("2026-12-04T08:00:00"))
     ).toBe("2026. 12. 03. 09:04:07")
+  })
+
+  it("dates a previous day's read exactly as formatTimestamp does", () => {
+    for (const wallClock of [
+      "2026-12-03T00:00:00",
+      "2026-12-03T09:04:07",
+      "2026-12-03T23:59:59",
+    ]) {
+      const readAt = kst(wallClock)
+      expect(formatReadStamp(readAt, kst("2026-12-04T12:00:00"))).toBe(
+        formatTimestamp(new Date(readAt).toISOString())
+      )
+    }
+    expect(
+      formatReadStamp(kst("2026-12-03T00:00:00"), kst("2026-12-04T12:00:00"))
+    ).toBe("2026. 12. 03. 00:00:00")
   })
 
   it("adds the date across a year boundary", () => {

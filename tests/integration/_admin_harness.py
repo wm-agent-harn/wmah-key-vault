@@ -26,16 +26,24 @@ from typing import Any
 import httpx
 import pytest
 import redis.asyncio as redis
-from redis.exceptions import NoPermissionError
 import uvicorn
+from redis.exceptions import NoPermissionError
 
-from tests.integration._docker_lane import REQUIRE_REDIS_ENV, lane_unavailable, require_docker
+from tests.integration._docker_lane import (
+    REQUIRE_REDIS_ENV,
+    lane_unavailable,
+    require_docker,
+)
 from tests.integration._fake_redis import FakeRedis, SharedRedisState
-from tests.integration.test_real_redis_contracts import REDIS_IMAGE, _wait_for_redis_ready
+from tests.integration.test_real_redis_contracts import (
+    REDIS_IMAGE,
+    _wait_for_redis_ready,
+)
 from wm_runtime_vault.admin import auth
 from wm_runtime_vault.admin.app import create_app
 from wm_runtime_vault.admin.config import (
     API_PREFIX,
+    AUDIT_STATEMENT_TIMEOUT_ENV,
     COOKIE_SECURE_ENV,
     CSRF_HEADER_NAME,
     DATABASE_URL_ENV,
@@ -56,7 +64,10 @@ from wm_runtime_vault.admin.config import (
     AdminConfig,
     load_config,
 )
-from wm_runtime_vault.master_key import DEV_ONLY_MASTER_KEY_FILE_NAME, DEV_ONLY_MASTER_KEY_SUBDIR
+from wm_runtime_vault.master_key import (
+    DEV_ONLY_MASTER_KEY_FILE_NAME,
+    DEV_ONLY_MASTER_KEY_SUBDIR,
+)
 from wm_runtime_vault.redis_client import REDIS_URL_ENV, RedisClientFactory
 from wm_runtime_vault.store import RuntimeVaultStore, vault_audit_stream_key
 
@@ -79,6 +90,7 @@ ADMIN_ENV_NAMES = (
     SESSION_KEY_ENV,
     SESSION_TTL_ENV,
     DATABASE_URL_ENV,
+    AUDIT_STATEMENT_TIMEOUT_ENV,
     MASTER_KEY_FILE_ENV,
     DEV_KEY_ENV,
     UI_DIST_ENV,

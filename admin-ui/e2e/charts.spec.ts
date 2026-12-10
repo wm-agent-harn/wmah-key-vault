@@ -6,8 +6,8 @@ import {
   AUDIT_BUCKETS_PATH,
   AUDIT_PATH,
   AUDIT_PRESETS,
-  DISPLAY_TIME_ZONE,
   DISPLAY_TIME_ZONE_LABEL,
+  DISPLAY_TIME_ZONE_TAG,
   LEDGER_SERIES_PRESET,
   ROTATION_AGE_WARN_DAYS,
 } from "../src/lib/constants.ts"
@@ -25,6 +25,7 @@ import {
   uniqueValue,
   type Written,
 } from "./fixtures.ts"
+import { kstClock, kstInputValue, kstTimestamp } from "./kst.ts"
 
 // The charts (#107) are read from PostgreSQL only: every figure on them is checked against
 // PostgreSQL's own count, and the vault stream is checked to move by exactly the screen's
@@ -92,35 +93,6 @@ async function tokenColor(page: Page, token: string): Promise<string> {
     probe.remove()
     return color
   }, token)
-}
-
-/** The instant as formatTimestamp shows it: in KST, whatever the browser's zone. */
-function shownAs(iso: string): string {
-  return new Intl.DateTimeFormat("ko-KR", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-    timeZone: DISPLAY_TIME_ZONE,
-  }).format(new Date(iso))
-}
-
-/** An instant as a datetime-local value: its KST wall clock, to the minute. */
-function kstInput(epochMs: number): string {
-  return new Intl.DateTimeFormat("sv-SE", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZone: DISPLAY_TIME_ZONE,
-  })
-    .format(epochMs)
-    .replace(" ", "T")
 }
 
 test.describe("audit histogram", () => {
@@ -207,7 +179,7 @@ test.describe("audit histogram", () => {
       "select to_json(max(occurred_at)) #>> '{}' from vault_audit.audit_events"
     )
     await expect(latest).toContainText(
-      `가장 최근 복제된 이벤트 ${shownAs(newest)} ${DISPLAY_TIME_ZONE_LABEL}`
+      `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
     )
     expect(
       Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
@@ -221,7 +193,7 @@ test.describe("audit histogram", () => {
     await signIn(page, lane.keyedUrl, "alice", "#/audit")
     await expect(page.getByTestId("histogram-total")).toBeVisible()
     await expect(page.getByTestId("retention-boundary")).toHaveCount(0)
-    const since = kstInput(Date.now() - 100 * MS_PER_DAY)
+    const since = kstInputValue(Date.now() - 100 * MS_PER_DAY)
     await page
       .getByRole("group", { name: "기간" })
       .getByRole("button", { name: "직접 지정" })
@@ -231,7 +203,7 @@ test.describe("audit histogram", () => {
     await page.getByRole("button", { name: "기간 적용" }).click()
     await counted
     await expect(page.getByTestId("retention-boundary")).toContainText(
-      `${DISPLAY_TIME_ZONE_LABEL} — 이 앞은 평문 보기·lifecycle 행만 남음 (access ${ACCESS_RETENTION_DAYS}일 보존)`
+      `${DISPLAY_TIME_ZONE_TAG} — 이 앞은 평문 보기·lifecycle 행만 남음 (access ${ACCESS_RETENTION_DAYS}일 보존)`
     )
   })
 
@@ -335,6 +307,12 @@ test("the overview's sparklines read PostgreSQL only, alongside the overview's o
   expect([preset.seconds, preset.seconds + preset.stepSeconds]).toContain(
     (Date.parse(window.until) - Date.parse(window.since)) / 1000
   )
+  // Its steps start on KST's clock — 00, 06, 12 and 18 o'clock for 6 hours — not UTC's.
+  for (const bound of [window.since, window.until]) {
+    const hour = /^(\d{2}):00:00$/.exec(kstClock(bound))?.[1]
+    expect(hour, `${bound} → ${kstClock(bound)}`).toBeDefined()
+    expect(Number(hour) % (preset.stepSeconds / SECONDS_PER_HOUR)).toBe(0)
+  }
   const [keyless] = pgRows(
     "select count(*) from vault_audit.audit_events where can_decrypt is false " +
       `and provenance is distinct from '${ADMIN_PROVENANCE}' ` +
@@ -442,7 +420,7 @@ test.describe("version timeline", () => {
         page
           .locator('[data-slot="card"]')
           .filter({ has: page.getByTestId("version-history-list") })
-      ).toContainText(`시각은 ${DISPLAY_TIME_ZONE_LABEL}`)
+      ).toContainText(`시각 ${DISPLAY_TIME_ZONE_TAG}`)
       await expect(items.nth(2)).toContainText(
         `${older.version}로 롤백 (${newer.version} → ${older.version})`
       )

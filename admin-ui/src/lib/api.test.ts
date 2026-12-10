@@ -17,6 +17,7 @@ import {
 } from "@/lib/api"
 import {
   CSRF_HEADER_NAME,
+  DISPLAY_TIME_ZONE,
   JSON_MEDIA_TYPE,
   SECRETS_PATH,
 } from "@/lib/constants"
@@ -63,6 +64,7 @@ describe("describeApiError", () => {
     [503, "master_key_unavailable", "master_key"],
     [503, "redis_unavailable", "unavailable"],
     [503, "audit_database_unavailable", "unavailable"],
+    [503, "audit_query_timeout", "unavailable"],
     [503, "audit_unavailable", "unavailable"],
   ]
 
@@ -89,6 +91,13 @@ describe("describeApiError", () => {
     expect(described(503, "master_key_unavailable").detail).toContain(
       "조회는 계속"
     )
+  })
+
+  it("tells the operator to narrow a timed-out audit query, not to retry it", () => {
+    const detail = described(503, "audit_query_timeout").detail
+    // The overview shows the same message and cannot be narrowed: it names the screen that can.
+    expect(detail).toContain("감사 화면에서 기간을 줄이")
+    expect(detail).not.toContain("잠시 후")
   })
 
   it("names the media type a 415 wants", () => {
@@ -212,6 +221,27 @@ describe("auditSearchParams", () => {
   })
 })
 
+/** The zone's offset at an instant as Intl names it: `GMT+08:27:52`, `GMT+09:00`. */
+function longOffset(epochMs: number): string {
+  return (
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: DISPLAY_TIME_ZONE,
+      timeZoneName: "longOffset",
+    })
+      .formatToParts(epochMs)
+      .find((part) => part.type === "timeZoneName")?.value ?? ""
+  )
+}
+
+function offsetMs(name: string): number {
+  const match = /^GMT([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(name)
+  if (match === null) throw new RangeError(`not an offset: ${name}`)
+  const [, sign, hours, minutes, seconds = "0"] = match
+  const ms =
+    ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000
+  return sign === "-" ? -ms : ms
+}
+
 describe("localInputToIso", () => {
   it("reads a datetime-local value as a KST wall clock", () => {
     expect(localInputToIso("2026-10-05T09:30")).toBe("2026-10-05T00:30:00.000Z")
@@ -220,10 +250,34 @@ describe("localInputToIso", () => {
     )
   })
 
-  it("keeps a year below 100 as written", () => {
-    // Not 1950. That far back the zone's offset is its local mean time, not +09:00.
-    expect(localInputToIso("0050-06-01T12:00")).toMatch(/^0050-06-01T03:/)
-  })
+  // Seoul's offset as tzdata has it: local mean time (+08:27:52) that far back, and +08:30
+  // until 1961-08-09T15:30Z — so 23:00 that day is still +08:30, an hour before the switch.
+  it.each([
+    {
+      wallClock: "0050-06-01T12:00",
+      iso: "0050-06-01T03:32:08.000Z",
+      offset: "GMT+08:27:52",
+    },
+    {
+      wallClock: "1961-08-09T23:00",
+      iso: "1961-08-09T14:30:00.000Z",
+      offset: "GMT+08:30",
+    },
+  ])(
+    "reads $wallClock with the offset Seoul had then ($offset)",
+    ({ wallClock, iso, offset }) => {
+      // A year below 100 stays as written (not 1950), to the second.
+      expect(localInputToIso(wallClock)).toBe(iso)
+      expect(isoToLocalInput(iso)).toBe(`${wallClock}:00`)
+      // An oracle apart from format.ts: the instant plus Intl's named offset there is the
+      // wall clock.
+      const at = Date.parse(iso)
+      expect(longOffset(at)).toBe(offset)
+      expect(new Date(at + offsetMs(longOffset(at))).toISOString()).toBe(
+        `${wallClock}:00.000Z`
+      )
+    }
+  )
 
   it("refuses a value that names no time", () => {
     for (const value of [

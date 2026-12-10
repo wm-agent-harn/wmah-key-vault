@@ -15,6 +15,7 @@ proven below comes from the read-only transaction alone, not from a missing priv
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
 import subprocess
@@ -32,11 +33,14 @@ psycopg = pytest.importorskip("psycopg")
 from tests.integration._admin_harness import (  # noqa: E402,F401
     OPERATOR,
     AdminClient,
+    FakeBackend,
     RealBackend,
     admin_config,
-    docker,
+    backend,
     container_ip,
+    docker,
     real_redis_urls,
+    running_app,
     serve,
 )
 from tests.integration._docker_lane import (  # noqa: E402
@@ -46,16 +50,22 @@ from tests.integration._docker_lane import (  # noqa: E402
 )
 from wm_runtime_vault.admin.app import create_app  # noqa: E402
 from wm_runtime_vault.admin.audit_pg import (  # noqa: E402
+    _OVERVIEW_COUNTS_SQL,
     AuditBucketsQuery,
     AuditFilters,
     AuditReader,
 )
 from wm_runtime_vault.admin.config import (  # noqa: E402
+    ADMIN_PROVENANCE,
     API_PREFIX,
-    AUDIT_BUCKETS_MAX,
     AUDIT_BUCKET_MIN_SECONDS,
+    AUDIT_BUCKETS_MAX,
     AUDIT_PAGE_MAX_LIMIT,
+    AUDIT_STATEMENT_TIMEOUT_ENV,
     DATABASE_URL_ENV,
+    DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS,
+    OVERVIEW_WINDOW_HOURS,
+    PG_STATEMENT_TIMEOUT_MAX_MS,
 )
 
 POSTGRES_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_POSTGRES_IMAGE", "postgres:17")
@@ -172,7 +182,13 @@ def audit_db() -> Iterator[dict[str, Any]]:
                     f"insert into vault_audit.audit_events ({', '.join(COLUMNS)}) values ({placeholders})",
                     row,
                 )
-        yield {"dsn": dsn, "container_id": container_id, "migrations": migrations}
+        yield {
+            "dsn": dsn,
+            # The harness's own account, to hold a lock the app's role must wait on.
+            "superuser_dsn": f"postgresql://postgres:{SUPERUSER_PASSWORD}@127.0.0.1:{port}/{DATABASE}",
+            "container_id": container_id,
+            "migrations": migrations,
+        }
     finally:
         docker("rm", "-f", "-v", container_id)
 
@@ -394,6 +410,134 @@ def test_overview_splits_24h_from_all_time(audit_db: dict[str, Any]) -> None:
     for figure, counterpart in WINDOW_COUNTERPARTS.items():
         assert counts[figure] > 0, (figure, counts)
         assert counts[figure] != counts[counterpart], (figure, counterpart, counts)
+
+
+def test_the_overview_serves_the_whole_second_its_24h_column_ends_at(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        before = datetime.now(timezone.utc)
+        response = client.get(f"{API_PREFIX}/overview")
+        after = datetime.now(timezone.utc)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    counted_at = datetime.fromisoformat(body["audit_counted_at"])
+    assert counted_at.tzinfo is not None and counted_at.microsecond == 0
+    # Cut to the second, so it may sit before `before` within that second, never after `after`.
+    assert before.replace(microsecond=0) <= counted_at <= after
+    window = body["audit_window"]
+    assert window["until"] == body["audit_counted_at"]
+    assert datetime.fromisoformat(window["since"]) == counted_at - timedelta(
+        hours=OVERVIEW_WINDOW_HOURS
+    )
+    # Served beside the figures, not among them.
+    assert not {"counted_at", "window_since"} & body["audit"].keys()
+
+
+BOUNDARY_PATH = "test/window/BOUNDARY"
+# Each action the audit search can reproduce, the ledger figure that counts it, and the
+# outcome its events carry.
+WINDOW_ACTIONS = {
+    "permission_denied": ("denied_24h", "denied"),
+    "decrypt_failure": ("decrypt_failures_24h", "decrypt_failed"),
+    "read_access": ("read_access_24h", "ok"),
+}
+
+
+def _boundary_rows(target: datetime) -> list[tuple[Any, ...]]:
+    """Per action: one row at the window's end, one at its start, one half a second before."""
+    start = target - timedelta(hours=OVERVIEW_WINDOW_HOURS)
+    return [
+        (f"window-{action}-{label}", action, at, BOUNDARY_PATH, "v1", "batch_bootstrap", "read", None, None, outcome, False, None, None)
+        for action, (_figure, outcome) in WINDOW_ACTIONS.items()
+        for label, at in (("end", target), ("start", start), ("before", start - timedelta(milliseconds=500)))
+    ]
+
+
+def test_the_24h_column_counts_one_closed_window_the_search_reproduces(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overview = f"{API_PREFIX}/overview"
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection, _app_client(
+        audit_db, real_redis_urls, monkeypatch
+    ) as base_url:
+        client = AdminClient(base_url).signed_in()
+        try:
+            # One retry: the request can land in the second after the one waited for.
+            for _attempt in range(2):
+                # A whole second of PostgreSQL's clock, two ahead: the rows go in before it
+                # starts, and the overview is read as soon as it does.
+                target = connection.execute(
+                    "select date_trunc('second', clock_timestamp()) + interval '2 seconds'"
+                ).fetchone()[0]
+                _insert(connection, _boundary_rows(target))
+                deadline = time.monotonic() + 5
+                while (
+                    connection.execute("select date_trunc('second', clock_timestamp())").fetchone()[0]
+                    < target
+                ):
+                    assert time.monotonic() < deadline, "PostgreSQL's clock never reached the target"
+                    time.sleep(0.02)
+                response = client.get(overview)
+                assert response.status_code == 200, response.text
+                body = response.json()
+                if datetime.fromisoformat(body["audit_counted_at"]) == target:
+                    break
+                connection.execute(
+                    "delete from vault_audit.audit_events where secret_path = %s", (BOUNDARY_PATH,)
+                )
+            assert datetime.fromisoformat(body["audit_counted_at"]) == target
+            window = body["audit_window"]
+            assert datetime.fromisoformat(window["since"]) == target - timedelta(
+                hours=OVERVIEW_WINDOW_HOURS
+            )
+            for action, (figure, _outcome) in WINDOW_ACTIONS.items():
+                # The window counted here from the target alone, independent of the app.
+                expected = connection.execute(
+                    "select count(*) from vault_audit.audit_events "
+                    "where event_type = %s and occurred_at >= %s and occurred_at < %s",
+                    (action, target - timedelta(hours=OVERVIEW_WINDOW_HOURS), target),
+                ).fetchone()[0]
+                assert body["audit"][figure] == expected, (figure, body["audit"])
+                # The served bounds, sent back unchanged, list exactly the rows it counted.
+                listed = _walk(
+                    client,
+                    limit=AUDIT_PAGE_MAX_LIMIT,
+                    action=action,
+                    since=window["since"],
+                    until=window["until"],
+                )
+                assert len(listed) == body["audit"][figure], action
+                # Of the three boundary rows only the one at the window's start is inside.
+                assert [
+                    item["stream_entry_id"] for item in listed if item["secret_path"] == BOUNDARY_PATH
+                ] == [f"window-{action}-start"]
+        finally:
+            connection.execute(
+                "delete from vault_audit.audit_events where secret_path = %s", (BOUNDARY_PATH,)
+            )
+
+
+def test_the_overview_counts_are_one_row_with_both_bounds_on_an_empty_table(
+    audit_db: dict[str, Any],
+) -> None:
+    # No GROUP BY: with no row to count the statement still returns its one row, bounds
+    # included, and overview() reads the window from it. Emptied inside a transaction that
+    # is rolled back, so the other tests keep their rows.
+    params = {"window_hours": OVERVIEW_WINDOW_HOURS, "admin_provenance": ADMIN_PROVENANCE}
+    with psycopg.connect(audit_db["dsn"], row_factory=psycopg.rows.dict_row) as connection:
+        try:
+            connection.execute("delete from vault_audit.audit_events")
+            rows = connection.execute(_OVERVIEW_COUNTS_SQL, params).fetchall()
+        finally:
+            connection.rollback()
+    assert len(rows) == 1, rows
+    figures = dict(rows[0])
+    counted_at = figures.pop("counted_at")
+    assert counted_at.tzinfo is not None and counted_at.microsecond == 0
+    assert figures.pop("window_since") == counted_at - timedelta(hours=OVERVIEW_WINDOW_HOURS)
+    assert figures and set(figures.values()) == {0}, figures
 
 
 # --- audit buckets (kv#107) ---------------------------------------------------------------
@@ -636,3 +780,97 @@ def test_audit_buckets_daily_stride_across_dst(audit_db: dict[str, Any]) -> None
     assert [later - earlier for earlier, later in zip(starts, starts[1:])] == [day, day, day]
     assert [bucket["events"] for bucket in body["buckets"]] == [0, 1, 2, 1]
     assert sum(bucket["events"] for bucket in body["buckets"]) == len(listed) == len(DST_ROWS)
+
+
+# --- statement timeout (kv#112) -----------------------------------------------------------
+
+
+def test_every_reader_transaction_carries_the_statement_timeout(audit_db: dict[str, Any]) -> None:
+    async def timeout_inside(reader: AuditReader) -> timedelta:
+        async with reader.read_only_connection() as connection:
+            row = await (
+                await connection.execute(
+                    "select current_setting('statement_timeout')::interval as timeout"
+                )
+            ).fetchone()
+            return row["timeout"]
+
+    assert asyncio.run(timeout_inside(AuditReader(audit_db["dsn"]))) == timedelta(
+        milliseconds=DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS
+    )
+    assert asyncio.run(
+        timeout_inside(AuditReader(audit_db["dsn"], statement_timeout_ms=1234))
+    ) == timedelta(milliseconds=1234)
+    # Control: the role's own sessions have none, so the value above is the reader's doing.
+    with psycopg.connect(audit_db["dsn"]) as connection:
+        assert connection.execute("show statement_timeout").fetchone()[0] == "0"
+
+
+def test_the_statement_timeout_ends_with_the_reader_transaction(audit_db: dict[str, Any]) -> None:
+    # Transaction-local, so a pooled server connection (pgbouncer, shared with wmah-data's
+    # sink) never carries it to another client. The transaction is ended by a commit, not
+    # the reader's own rollback: a rollback undoes a session-wide set_config too, so only a
+    # commit tells the two apart.
+    async def timeout_after_commit(reader: AuditReader) -> str:
+        async with reader.read_only_connection() as connection:
+            await connection.commit()
+            row = await (await connection.execute("show statement_timeout")).fetchone()
+            return row["statement_timeout"]
+
+    reader = AuditReader(audit_db["dsn"], statement_timeout_ms=1234)
+    assert asyncio.run(timeout_after_commit(reader)) == "0"
+
+
+def test_postgresql_holds_the_largest_statement_timeout_the_config_accepts(
+    audit_db: dict[str, Any],
+) -> None:
+    async def open_reader(timeout_ms: int) -> None:
+        async with AuditReader(audit_db["dsn"], statement_timeout_ms=timeout_ms).read_only_connection():
+            pass
+
+    asyncio.run(open_reader(PG_STATEMENT_TIMEOUT_MAX_MS))
+    with pytest.raises(psycopg.errors.InvalidParameterValue):
+        asyncio.run(open_reader(PG_STATEMENT_TIMEOUT_MAX_MS + 1))
+
+
+LOCKED_TIMEOUT_MS = 200
+
+
+def test_an_audit_query_past_its_time_limit_is_a_503_of_its_own(
+    audit_db: dict[str, Any],
+    backend: FakeBackend | RealBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    timed = []
+    # The timeout reaches the app through the real env parser.
+    with running_app(
+        backend,
+        monkeypatch,
+        **{DATABASE_URL_ENV: audit_db["dsn"], AUDIT_STATEMENT_TIMEOUT_ENV: str(LOCKED_TIMEOUT_MS)},
+    ) as client:
+        client.signed_in()
+        # Another session holds the table, so each statement that reads it waits on the lock
+        # until statement_timeout cancels it. Opened inside the app's block: a failure here
+        # releases the lock before the server is asked to stop.
+        with psycopg.connect(audit_db["superuser_dsn"]) as locker:
+            locker.execute("lock table vault_audit.audit_events in access exclusive mode")
+            for path in (f"{API_PREFIX}/audit", f"{API_PREFIX}/overview"):
+                started = time.monotonic()
+                response = client.get(path)
+                timed.append((path, response, time.monotonic() - started))
+            locker.rollback()
+    for path, response, elapsed in timed:
+        assert response.status_code == 503, (path, response.text)
+        assert response.json()["error"] == "audit_query_timeout", path
+        assert elapsed < LOCKED_TIMEOUT_MS / 1000 + 2, (path, elapsed)
+        assert audit_db["dsn"] not in response.text and APP_PASSWORD not in response.text
+    # PostgreSQL is read first, so the overview stopped before its inventory read.
+    assert backend.entries() == []
+    refused = [
+        record.vault_admin_code
+        for record in caplog.records
+        if record.getMessage() == "vault_admin_request_refused"
+    ]
+    assert refused == ["audit_query_timeout", "audit_query_timeout"]

@@ -32,11 +32,24 @@ import {
 } from "@/lib/audit-range"
 import { AUDIT_DEFAULT_PRESET, AUDIT_PAGE_SIZE } from "@/lib/constants"
 import { queryKeys } from "@/lib/query"
-import { useApi } from "@/session"
+import type { AuditLink } from "@/lib/route"
+import { useApi, useSession } from "@/session"
 
 // The first page carries the time it was read: 더 보기 adds older rows to the same
 // search, so it must not move the screen's 마지막 읽음.
 type ReadPage = AuditPage & { readAt?: number }
+
+/** `[since, until)` exactly, as 직접 지정: its inputs hold the bounds' KST wall clocks. */
+function exactWindow(bounds: Bounds): AuditWindow {
+  return {
+    range: {
+      kind: "custom",
+      sinceLocal: isoToLocalInput(bounds.since),
+      untilLocal: isoToLocalInput(bounds.until),
+    },
+    ...bounds,
+  }
+}
 
 function AppliedBar({
   appliedWindow,
@@ -69,15 +82,24 @@ function AppliedBar({
   )
 }
 
-export function AuditView() {
+/**
+ * The audit search. Opened from a link (`#/audit?since&until&action`, lib/route.ts) it
+ * starts on that window exactly, as 직접 지정, with that action; otherwise on the default
+ * preset. Either way it is only the start: later choices re-search in place.
+ */
+export function AuditView({ link }: { link?: AuditLink }) {
   const api = useApi()
+  const limits = useSession().audit_limits
   const queryClient = useQueryClient()
   // The window is resolved when it is applied and kept: rendering never reads the clock.
   const [appliedWindow, setAppliedWindow] = React.useState<AuditWindow>(() =>
-    resolveWindow({ kind: "preset", id: AUDIT_DEFAULT_PRESET }, Date.now())
+    link
+      ? exactWindow(link)
+      : resolveWindow({ kind: "preset", id: AUDIT_DEFAULT_PRESET }, Date.now())
   )
-  const [conditions, setConditions] =
-    React.useState<AuditFilters>(EMPTY_AUDIT_FILTERS)
+  const [conditions, setConditions] = React.useState<AuditFilters>(() =>
+    link ? { ...EMPTY_AUDIT_FILTERS, action: link.action } : EMPTY_AUDIT_FILTERS
+  )
   // Bumped when a bar narrows the window, so the filter bar opens on it as 직접 지정.
   const [narrowings, setNarrowings] = React.useState(0)
   const filters: AuditFilters = {
@@ -87,7 +109,7 @@ export function AuditView() {
   }
   const searchKey = hashKey(queryKeys.audit(filters))
   // The histogram counts the same search over the same window; null = not drawn, not read.
-  const step = histogramBucketSeconds(appliedWindow)
+  const step = histogramBucketSeconds(appliedWindow, limits)
   const bucketsKey = hashKey(queryKeys.auditBuckets(filters, step ?? 0))
   const search = useInfiniteQuery({
     queryKey: queryKeys.audit(filters),
@@ -110,7 +132,7 @@ export function AuditView() {
       since: nextWindow.since,
       until: nextWindow.until,
     }
-    const nextStep = histogramBucketSeconds(nextWindow)
+    const nextStep = histogramBucketSeconds(nextWindow, limits)
     setAppliedWindow(nextWindow)
     setConditions(nextConditions)
     if (hashKey(queryKeys.audit(nextFilters)) === searchKey) {
@@ -130,17 +152,7 @@ export function AuditView() {
 
   /** A bar's `[start, end)`, exactly, as 직접 지정 — the table and the histogram re-read. */
   function narrow(bounds: Bounds) {
-    show(
-      {
-        range: {
-          kind: "custom",
-          sinceLocal: isoToLocalInput(bounds.since),
-          untilLocal: isoToLocalInput(bounds.until),
-        },
-        ...bounds,
-      },
-      conditions
-    )
+    show(exactWindow(bounds), conditions)
     setNarrowings((count) => count + 1)
   }
 
