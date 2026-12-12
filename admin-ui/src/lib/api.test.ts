@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   ApiError,
   auditBucketsParams,
+  auditPathSeriesParams,
   auditSearchParams,
   buildRequestInit,
   describeApiError,
@@ -15,10 +16,12 @@ import {
   secretApiPath,
   type ErrorKind,
 } from "@/lib/api"
+import { presetOf, resolvePreset } from "@/lib/audit-range"
 import {
   CSRF_HEADER_NAME,
   DISPLAY_TIME_ZONE,
   JSON_MEDIA_TYPE,
+  LEDGER_SERIES_PRESET,
   SECRETS_PATH,
 } from "@/lib/constants"
 
@@ -317,6 +320,41 @@ describe("auditBucketsParams", () => {
     ]) {
       expect(() =>
         auditBucketsParams({ ...EMPTY_AUDIT_FILTERS, ...open }, 3600)
+      ).toThrow(RangeError)
+    }
+  })
+})
+
+describe("auditPathSeriesParams", () => {
+  it("sends the window and its step, and nothing else", () => {
+    const window = resolvePreset(
+      LEDGER_SERIES_PRESET,
+      Date.parse("2026-12-12T03:14:15.000Z")
+    )
+    const { stepSeconds } = presetOf(LEDGER_SERIES_PRESET)
+    expect(
+      Object.fromEntries(auditPathSeriesParams(window, stepSeconds))
+    ).toEqual({
+      since: window.since,
+      until: window.until,
+      bucket_seconds: String(stepSeconds),
+    })
+  })
+
+  it("refuses a window without both bounds, or a bound without an offset", () => {
+    const window = {
+      since: "2026-12-04T12:00:00.000Z",
+      until: "2026-12-11T18:00:00.000Z",
+    }
+    for (const bad of [
+      { ...window, since: "" },
+      { ...window, until: "" },
+      { ...window, since: "2026-12-04T12:00:00" },
+      { ...window, until: "not a time" },
+    ]) {
+      expect(
+        () => auditPathSeriesParams(bad, 21600),
+        JSON.stringify(bad)
       ).toThrow(RangeError)
     }
   })

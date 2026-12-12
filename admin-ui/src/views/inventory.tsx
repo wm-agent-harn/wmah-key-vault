@@ -31,7 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { presetOf } from "@/lib/audit-range"
+import { presetOf, resolvePreset } from "@/lib/audit-range"
 import {
   DISPLAY_TIME_ZONE_TAG,
   INSTANT_ATTR,
@@ -192,6 +192,21 @@ export function InventoryView() {
     staleTime: Infinity,
     gcTime: Infinity,
   })
+  // 7일 활동: PostgreSQL only, read with the inventory and on its 새로고침 (#22). The window
+  // is resolved when the read is made, never while rendering. A first read that failed is
+  // not made again when the screen opens again — not even after a change made here
+  // invalidates it (retryOnMount); 새로고침 reads it again.
+  const series = useQuery({
+    queryKey: queryKeys.inventorySeries,
+    queryFn: () =>
+      api.auditPathSeries(
+        resolvePreset(LEDGER_SERIES_PRESET, Date.now()),
+        SERIES_PRESET.stepSeconds
+      ),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    retryOnMount: false,
+  })
   const [ageSort, setAgeSort] = React.useState<AgeSort>("none")
   const SortIcon = SORT_ICON[ageSort]
   const { expanded, toggle, setExpanded } = useInventoryExpansion()
@@ -223,8 +238,11 @@ export function InventoryView() {
         description="다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
       >
         <RefreshButton
-          onRefresh={() => inventory.refetch()}
-          fetching={inventory.isFetching}
+          onRefresh={() => {
+            void inventory.refetch()
+            void series.refetch()
+          }}
+          fetching={inventory.isFetching || series.isFetching}
           readAt={inventory.dataUpdatedAt}
         />
       </PageHeader>

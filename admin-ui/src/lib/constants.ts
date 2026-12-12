@@ -33,6 +33,9 @@ export const AUDIT_PAGE_MAX_LIMIT = 200
 // The audit histogram's counts (PostgreSQL only). The narrowest bucket it accepts and the
 // most buckets one window may be cut into come with the session (`audit_limits`).
 export const AUDIT_BUCKETS_PATH = `${AUDIT_PATH}/buckets`
+// The inventory's 7일 활동 (PostgreSQL only): every path's counted reads and changes per
+// bucket of one window, refused by the same bucket rules as the histogram.
+export const AUDIT_PATH_SERIES_PATH = `${AUDIT_PATH}/path-series`
 
 // --- UI choices -------------------------------------------------------------------------
 

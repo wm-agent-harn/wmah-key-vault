@@ -121,6 +121,20 @@ export type AuditBuckets = {
   latest_event_at: string | null
 }
 
+// GET /audit/path-series: per path, the reads (`read_access` with operation `read`) and the
+// changes (lifecycle events) in each bucket of [since, until).
+export type AuditPathSeries = {
+  since: string
+  until: string
+  bucket_seconds: number
+  // How many buckets every array holds; the last one ends at until.
+  bucket_count: number
+  // The newest event in the projection (null: none at all).
+  latest_event_at: string | null
+  // Only paths with a counted event in the window, ordered by path.
+  paths: { secret_path: string; reads: number[]; changes: number[] }[]
+}
+
 export type MasterKeySource = "file" | "dev" | "disabled"
 
 export type Overview = {

@@ -7,6 +7,7 @@ import type {
   ActivateResult,
   AuditBuckets,
   AuditPage,
+  AuditPathSeries,
   DeactivateResult,
   Inventory,
   Overview,
@@ -18,6 +19,7 @@ import type {
 import {
   AUDIT_BUCKETS_PATH,
   AUDIT_PATH,
+  AUDIT_PATH_SERIES_PATH,
   CSRF_HEADER_NAME,
   INVENTORY_PATH,
   JSON_MEDIA_TYPE,
@@ -422,6 +424,22 @@ export function auditBucketsParams(
   return params
 }
 
+/** The path series' query: a window with both bounds and its step, no condition — every
+ * path is counted. */
+export function auditPathSeriesParams(
+  window: { since: string; until: string },
+  bucketSeconds: number
+): URLSearchParams {
+  if (!window.since || !window.until) {
+    throw new RangeError("a path series needs both since and until")
+  }
+  return new URLSearchParams({
+    since: isoInstant(window.since),
+    until: isoInstant(window.until),
+    bucket_seconds: String(bucketSeconds),
+  })
+}
+
 export type ApiHooks = {
   csrf: () => string | null
   // A request came back 401 unauthenticated: the session is gone.
@@ -505,8 +523,8 @@ export class ApiClient {
     return this.send("POST", LOGOUT_PATH)
   }
 
-  // --- reads (each one is recorded in the vault audit stream, except the audit search and
-  // its buckets, which read PostgreSQL only) ---
+  // --- reads (each one is recorded in the vault audit stream, except the audit search, its
+  // buckets and the path series, which read PostgreSQL only) ---
 
   overview(): Promise<Overview> {
     return this.send("GET", OVERVIEW_PATH)
@@ -538,6 +556,16 @@ export class ApiClient {
     return this.send(
       "GET",
       `${AUDIT_BUCKETS_PATH}?${auditBucketsParams(filters, bucketSeconds)}`
+    )
+  }
+
+  auditPathSeries(
+    window: { since: string; until: string },
+    bucketSeconds: number
+  ): Promise<AuditPathSeries> {
+    return this.send(
+      "GET",
+      `${AUDIT_PATH_SERIES_PATH}?${auditPathSeriesParams(window, bucketSeconds)}`
     )
   }
 

@@ -1,6 +1,10 @@
 import type { Page } from "@playwright/test"
 
-import { AUDIT_BUCKETS_PATH, AUDIT_PATH } from "../src/lib/constants.ts"
+import {
+  AUDIT_BUCKETS_PATH,
+  AUDIT_PATH,
+  AUDIT_PATH_SERIES_PATH,
+} from "../src/lib/constants.ts"
 import {
   apiSignIn,
   apiWrite,
@@ -65,14 +69,15 @@ test.describe("no automatic re-reads", () => {
     await bob.context.dispose()
   })
 
-  // `seriesReads`: the PostgreSQL bucket reads one 새로고침 makes besides the screen's own
-  // (the overview's ledger sparklines).
+  // `seriesReads` and `pathSeriesReads`: the PostgreSQL reads one 새로고침 makes besides
+  // the screen's own — the overview's ledger sparklines, the inventory's 7일 활동.
   const screens = [
     {
       name: "overview",
       hash: "#/overview",
       ready: '[data-testid="series-keyless"]',
       seriesReads: 1,
+      pathSeriesReads: 0,
     },
     {
       name: "inventory",
@@ -80,12 +85,14 @@ test.describe("no automatic re-reads", () => {
       // The path's group row: its rows start collapsed.
       ready: `tr[data-group="${groupKeyOf(path)}"]`,
       seriesReads: 0,
+      pathSeriesReads: 1,
     },
     {
       name: "secret detail",
       hash: `#/secrets/${path}`,
       ready: "tr[data-active=true]",
       seriesReads: 0,
+      pathSeriesReads: 0,
     },
   ]
 
@@ -121,9 +128,15 @@ test.describe("no automatic re-reads", () => {
       await expect
         .poll(() => sentTo(traffic, since, AUDIT_BUCKETS_PATH).length)
         .toBe(screen.seriesReads)
+      await expect
+        .poll(() => sentTo(traffic, since, AUDIT_PATH_SERIES_PATH).length)
+        .toBe(screen.pathSeriesReads)
       await settle(page)
       expect(sentTo(traffic, since, AUDIT_BUCKETS_PATH)).toHaveLength(
         screen.seriesReads
+      )
+      expect(sentTo(traffic, since, AUDIT_PATH_SERIES_PATH)).toHaveLength(
+        screen.pathSeriesReads
       )
     })
   }
