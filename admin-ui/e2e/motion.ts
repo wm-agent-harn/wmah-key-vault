@@ -17,13 +17,6 @@ export const ROUTE_TRANSITION_MAX_MS = Math.max(
   MOTION_RANGES_MS["--motion-route-exit"][1],
   MOTION_RANGES_MS["--motion-route-enter"][1]
 )
-// RAIL's response budget, from the action to the transition's first frame (`ready`):
-// https://web.dev/articles/rail — held by the median of ROUTE_START_SAMPLES per route.
-export const ROUTE_START_BUDGET_MS = 100
-// Samples per route change whose median is held to the budget: the statistic the plan's
-// timing triggers and before/after table use (plan §2 E5, E6 and §9: median of 5), so one
-// late frame on a loaded host does not decide a check about the app.
-export const ROUTE_START_SAMPLES = 5
 
 export type RunningAnimation = {
   // The pseudo-element it runs on (a view-transition part), or null for an element.
@@ -170,18 +163,6 @@ export async function transitionsSettled(page: Page) {
         (record) => record.finishedAt !== null
       ),
     LOG_KEY
-  )
-}
-
-/** Waits until nothing on the page animates: no transition part, and no spinner — the
- * 새로고침 spin runs while a read is in flight (page-header.tsx) — so a sample starts
- * from a screen that has finished reading, as the before/after measurement does. */
-export async function screenSettled(page: Page) {
-  await transitionsSettled(page)
-  await page.waitForFunction(() =>
-    document
-      .getAnimations()
-      .every((animation) => animation.playState !== "running")
   )
 }
 

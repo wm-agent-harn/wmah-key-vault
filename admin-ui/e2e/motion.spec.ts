@@ -18,10 +18,7 @@ import {
   motionLog,
   recordMotion,
   roleMs,
-  ROUTE_START_BUDGET_MS,
-  ROUTE_START_SAMPLES,
   ROUTE_TRANSITION_MAX_MS,
-  screenSettled,
   setHash,
   transitionsSettled,
   type TransitionRecord,
@@ -99,14 +96,6 @@ async function transitionsSince(
   return (await motionLog(page)).transitions.slice(count)
 }
 
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2 === 1
-    ? sorted[middle]
-    : (sorted[middle - 1] + sorted[middle]) / 2
-}
-
 test.describe("motion", () => {
   test.beforeAll(async ({ lane }) => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
@@ -118,14 +107,10 @@ test.describe("motion", () => {
     await recordMotion(page)
   })
 
-  test("a route change runs one short view transition, started within the response budget; loading and signing in or out run none", async ({
+  test("a route change runs one short view transition whose parts last their role tokens; loading and signing in or out run none", async ({
     page,
     lane,
   }) => {
-    // ROUTE_START_SAMPLES rounds of five route changes, each waiting for its transition to
-    // finish: on a loaded lane host that passes the default 60 s. slow() triples the
-    // budget; no check is relaxed.
-    test.slow()
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     await expect(page.locator(READY.overview)).toBeVisible()
     await settle(page)
@@ -156,84 +141,64 @@ test.describe("motion", () => {
     const enterMs = await roleMs(page, "--motion-route-enter")
     const changes = routeChanges(page)
     const start = (await motionLog(page)).transitions.length
+    // Latency is judged against the base on the same lane (the user's decision for #115,
+    // 「전후 차이로 판정」), not here: action → ready is recorded for the record only.
     const samples: {
       how: string
-      round: number
       actionToCallMs: number
       actionToReadyMs: number
     }[] = []
-    // The five changes end on the screen they start from (개요), so each round starts
-    // where the last one ended, without a reload.
-    for (let round = 0; round < ROUTE_START_SAMPLES; round++) {
-      for (const change of changes) {
-        const name = `${change.how} #${round + 1}`
-        await screenSettled(page)
-        const before = (await motionLog(page)).transitions.length
-        await change.act()
-        await expect(page.locator(change.ready).first()).toBeVisible()
-        await transitionsSettled(page)
-        const records = await transitionsSince(page, before)
-        expect(records, name).toHaveLength(1)
-        const [record] = records
-        expect(record.actionAt, name).not.toBeNull()
-        expect(record.readyAt, name).not.toBeNull()
-        samples.push({
-          how: change.how,
-          round,
-          actionToCallMs: record.calledAt - (record.actionAt ?? 0),
-          actionToReadyMs: (record.readyAt ?? 0) - (record.actionAt ?? 0),
-        })
-        // The stylesheet's parts: the screen left fades out over the exit role,
-        // everything else (the screen shown, the page's own cross-fade) over the enter
-        // role.
-        const styled = record.parts.filter((part) => part.css)
-        const exits = styled.filter(
+    for (const change of changes) {
+      const before = (await motionLog(page)).transitions.length
+      await change.act()
+      await expect(page.locator(change.ready).first()).toBeVisible()
+      await transitionsSettled(page)
+      const records = await transitionsSince(page, before)
+      expect(records, change.how).toHaveLength(1)
+      const [record] = records
+      expect(record.actionAt, change.how).not.toBeNull()
+      expect(record.readyAt, change.how).not.toBeNull()
+      samples.push({
+        how: change.how,
+        actionToCallMs: record.calledAt - (record.actionAt ?? 0),
+        actionToReadyMs: (record.readyAt ?? 0) - (record.actionAt ?? 0),
+      })
+      // The stylesheet's parts: the screen left fades out over the exit role, everything
+      // else (the screen shown, the page's own cross-fade) over the enter role.
+      const styled = record.parts.filter((part) => part.css)
+      const exits = styled.filter(
+        (part) =>
+          part.pseudo?.startsWith("::view-transition-old(") &&
+          part.pseudo !== "::view-transition-old(root)"
+      )
+      expect(exits.length, `${change.how}: the screen left`).toBeGreaterThan(0)
+      expect(
+        styled.some(
           (part) =>
-            part.pseudo?.startsWith("::view-transition-old(") &&
-            part.pseudo !== "::view-transition-old(root)"
-        )
-        expect(exits.length, `${name}: the screen left`).toBeGreaterThan(0)
+            part.pseudo?.startsWith("::view-transition-new(") &&
+            part.pseudo !== "::view-transition-new(root)"
+        ),
+        `${change.how}: the screen shown`
+      ).toBe(true)
+      for (const part of styled) {
+        const role = exits.includes(part) ? exitMs : enterMs
+        expect(part.duration, `${change.how}: ${part.pseudo}`).toBe(role)
+      }
+      // React's own parts (hiding an unchanged page) are instant.
+      for (const part of record.parts.filter((part) => !part.css)) {
+        expect(part.duration, `${change.how}: ${part.pseudo}`).toBe(0)
+      }
+      for (const part of record.parts) {
         expect(
-          styled.some(
-            (part) =>
-              part.pseudo?.startsWith("::view-transition-new(") &&
-              part.pseudo !== "::view-transition-new(root)"
-          ),
-          `${name}: the screen shown`
-        ).toBe(true)
-        for (const part of styled) {
-          const role = exits.includes(part) ? exitMs : enterMs
-          expect(part.duration, `${name}: ${part.pseudo}`).toBe(role)
-        }
-        // React's own parts (hiding an unchanged page) are instant.
-        for (const part of record.parts.filter((part) => !part.css)) {
-          expect(part.duration, `${name}: ${part.pseudo}`).toBe(0)
-        }
-        for (const part of record.parts) {
-          expect(part.duration, `${name}: ${part.pseudo}`).toBeLessThanOrEqual(
-            ROUTE_TRANSITION_MAX_MS
-          )
-        }
+          part.duration,
+          `${change.how}: ${part.pseudo}`
+        ).toBeLessThanOrEqual(ROUTE_TRANSITION_MAX_MS)
       }
     }
-    const medians = changes.map(({ how }) => ({
-      how,
-      actionToReadyMs: median(
-        samples
-          .filter((sample) => sample.how === how)
-          .map((sample) => sample.actionToReadyMs)
-      ),
-    }))
     await test.info().attach("action-to-ready", {
-      body: JSON.stringify({ samples, medians }),
+      body: JSON.stringify(samples),
       contentType: "application/json",
     })
-    for (const { how, actionToReadyMs } of medians) {
-      expect(
-        actionToReadyMs,
-        `${how}: median action → ready of ${ROUTE_START_SAMPLES}`
-      ).toBeLessThanOrEqual(ROUTE_START_BUDGET_MS)
-    }
 
     // Signing out and in again changes no route: no transition.
     await page.getByRole("button", { name: "로그아웃" }).click()
@@ -246,7 +211,7 @@ test.describe("motion", () => {
     expect(
       await transitionsSince(page, start),
       "one per route change, none for signing out and in"
-    ).toHaveLength(changes.length * ROUTE_START_SAMPLES)
+    ).toHaveLength(changes.length)
   })
 
   test("a revealed value is hidden in the frame a navigation starts, and gone before the old screen is captured", async ({
