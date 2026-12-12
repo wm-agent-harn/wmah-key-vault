@@ -132,6 +132,25 @@ def test_readme_states_that_the_admin_charts_read_postgresql_only() -> None:
     ) in readme
 
 
+def test_readme_names_the_path_series_among_the_postgresql_only_chart_reads() -> None:
+    """The inventory's activity column (#115) is a chart like the others: a PostgreSQL read
+    and no vault read. Its sentence is pinned right after the charts sentence above, which
+    stays as it was, with the route it names taken from the code."""
+    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    api_prefix = _config_value("API_PREFIX", _config_assignments())
+    assert "/audit/path-series" in _string_constants(ADMIN_SRC / "app.py")
+    charts = (
+        f"Charts read PostgreSQL only (`GET {api_prefix}/audit/buckets` and the audit search), "
+        "together with their screen's own read — no extra vault reads."
+    )
+    series = (
+        "The inventory's *7일 활동* column does the same through "
+        f"`GET {api_prefix}/audit/path-series`, which counts each path's reads and changes in "
+        "PostgreSQL."
+    )
+    assert f"{charts} {series}" in readme
+
+
 def test_only_the_wmah_command_names_are_installed() -> None:
     # wmah-key-vault#66 removed the legacy wm-* aliases once no downstream caller used them.
     # Read from the installed metadata, since that is what puts a name on PATH.
