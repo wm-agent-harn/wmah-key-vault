@@ -124,12 +124,25 @@
      that name them. Screens use a role, never a duration of their own. */
   --motion-duration-fast-02: 110ms;
   --motion-duration-moderate-01: 150ms;
+  --motion-duration-moderate-02: 240ms;
   --motion-ease-productive: cubic-bezier(0.2, 0, 0.38, 0.9);
   --motion-ease-entrance: cubic-bezier(0, 0, 0.38, 0.9);
   --motion-ease-exit: cubic-bezier(0.2, 0, 1, 0.9);
-  /* #30: a route change cross-fades in 110–150 ms. */
+  /* Each duration role stays in its decided range, MOTION_RANGES_MS in lib/constants.ts
+     (a source rule reads this block). #30: a route change cross-fades in 110–150 ms. */
   --motion-route-exit: var(--motion-duration-fast-02);
   --motion-route-enter: var(--motion-duration-moderate-01);
+  /* #36: content replacing its skeleton fades in over Carbon's fast-02. */
+  --motion-content-in: var(--motion-duration-fast-02);
+  /* #37: one group's rows open or close in 150–240 ms. */
+  --motion-group-toggle: var(--motion-duration-moderate-01);
+  /* The room a clipping reveal wrapper leaves around its content for the primitives'
+     focus ring (focus-visible:ring-3, components/ui/). */
+  --motion-focus-room: 3px;
+  /* Marks drawn for conditions other than the ones requested (#33): the opacity the
+     primitives give an inactive control (disabled:opacity-50, components/ui/button.tsx),
+     as those marks are aria-disabled while they show. */
+  --motion-stale-mark-opacity: 0.5;
 }
 
 .dark {
@@ -209,4 +222,25 @@
    not in the frame the navigation starts, not in a view-transition snapshot (App.tsx). */
 [data-route-pending] [data-sensitive] {
   visibility: hidden;
+}
+
+/* #32 (WCAG 2.3.3): under prefers-reduced-motion every animation and transition here is
+   off — the primitives' spinners and pulse, transition-all and transition-colors, the
+   toast and dialog motion — and so is the route cross-fade: the new screen shows at once
+   and the old one is not drawn. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+  ::view-transition-old(*) {
+    animation: none !important;
+    opacity: 0;
+  }
 }

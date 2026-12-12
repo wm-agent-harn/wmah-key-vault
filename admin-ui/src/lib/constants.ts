@@ -106,3 +106,14 @@ export const TOAST_TIMEOUT_MS = 5000
 // cannot import these, so a source rule checks index.css names them.
 export const ROUTE_PENDING_ATTR = "data-route-pending"
 export const SENSITIVE_ATTR = "data-sensitive"
+
+// The decided range of each motion role index.css defines, in ms — inclusive bounds a
+// source rule checks the stylesheet against: a route change's exit and enter 110–150 (#30),
+// content replacing its skeleton Carbon's fast-02, 110 (#36), one group's open or close
+// 150–240 (#37).
+export const MOTION_RANGES_MS = {
+  "--motion-route-exit": [110, 150],
+  "--motion-route-enter": [110, 150],
+  "--motion-content-in": [110, 110],
+  "--motion-group-toggle": [150, 240],
+} as const satisfies Record<`--motion-${string}`, readonly [number, number]>

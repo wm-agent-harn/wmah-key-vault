@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 
-import { ROUTE_PENDING_ATTR, SENSITIVE_ATTR } from "@/lib/constants"
+import {
+  MOTION_RANGES_MS,
+  ROUTE_PENDING_ATTR,
+  SENSITIVE_ATTR,
+} from "@/lib/constants"
 
 // Rules about the UI's source text, checked on the text itself. Read through Vite (the app
 // typechecks against `vite/client` only, so no `node:fs`); this file is left out because it
@@ -28,6 +32,50 @@ const TRANSITION_APIS = [
 /** `text` as a RegExp source that matches it literally. */
 function literal(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+// A duration written into a screen or a component instead of naming a motion role: a
+// Tailwind duration or delay, or a time literal. components/ui/ (the shadcn primitives)
+// keep their own.
+const DURATION_LITERAL =
+  /\b(?:duration|delay)-(?:\d|\[)|(?<![\w.])\d+(?:\.\d+)?m?s\b/g
+
+/** The rule whose prelude is `prelude`: its body, with nested braces kept. */
+function cssBlock(css: string, prelude: string): string | null {
+  const start = css.indexOf(`${prelude} {`)
+  if (start === -1) return null
+  const open = css.indexOf("{", start)
+  let depth = 0
+  for (let at = open; at < css.length; at++) {
+    if (css[at] === "{") depth++
+    else if (css[at] === "}" && --depth === 0) return css.slice(open + 1, at)
+  }
+  return null
+}
+
+/** The custom properties `:root` declares, comments dropped. */
+function rootProperties(css: string): Map<string, string> {
+  const body = (cssBlock(css, ":root") ?? "").replace(/\/\*[\s\S]*?\*\//g, "")
+  return new Map(
+    [...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((match) => [
+      match[1],
+      match[2].trim(),
+    ])
+  )
+}
+
+/** A custom property's value in ms, following var() references; null when not a time. */
+function durationMs(
+  properties: Map<string, string>,
+  name: string
+): number | null {
+  const value = properties.get(name)
+  if (value === undefined) return null
+  const reference = value.match(/^var\((--[\w-]+)\)$/)
+  if (reference) return durationMs(properties, reference[1])
+  const time = value.match(/^(\d+(?:\.\d+)?)(ms|s)$/)
+  if (time === null) return null
+  return Number(time[1]) * (time[2] === "s" ? 1000 : 1)
 }
 
 // Red is for real risk only. Every `destructive` in a screen or component (the shadcn
@@ -227,6 +275,62 @@ describe("source rules", () => {
     expect(exit, "exit class").toBeDefined()
     expect(INDEX_CSS).toContain(`::view-transition-new(.${enter})`)
     expect(INDEX_CSS).toContain(`::view-transition-old(.${exit})`)
+  })
+
+  it("keeps every motion role within its decided range (#30, #36, #37)", () => {
+    const properties = rootProperties(INDEX_CSS)
+    for (const [role, [low, high]] of Object.entries(MOTION_RANGES_MS)) {
+      const ms = durationMs(properties, role)
+      expect(ms, role).not.toBeNull()
+      expect(ms, role).toBeGreaterThanOrEqual(low)
+      expect(ms, role).toBeLessThanOrEqual(high)
+    }
+    // Every other motion duration is one of the base durations the roles name, so no
+    // role escapes the ranges by not being listed.
+    const unlisted = [...properties.keys()].filter(
+      (name) =>
+        name.startsWith("--motion-") &&
+        !name.startsWith("--motion-duration-") &&
+        !(name in MOTION_RANGES_MS) &&
+        durationMs(properties, name) !== null
+    )
+    expect(unlisted).toEqual([])
+    // The roles that are not durations are there for the screens that name them.
+    expect(properties.get("--motion-focus-room")).toMatch(/^\d+px$/)
+    expect(properties.get("--motion-stale-mark-opacity")).toMatch(/^0?\.\d+$/)
+  })
+
+  it("names no duration of its own outside components/ui/", () => {
+    const hits = Object.entries(SOURCES)
+      .filter(
+        ([file]) =>
+          file.endsWith(".tsx") && !file.startsWith("/src/components/ui/")
+      )
+      .flatMap(([file, text]) =>
+        [...text.matchAll(DURATION_LITERAL)].map(
+          (match) => `${file}: ${match[0]}`
+        )
+      )
+    expect(hits).toEqual([])
+  })
+
+  it("turns every animation off under prefers-reduced-motion, view transitions included (#32)", () => {
+    const block = cssBlock(INDEX_CSS, "@media (prefers-reduced-motion: reduce)")
+    expect(block, "the reduced-motion block").not.toBeNull()
+    const rules = new Map(
+      [...(block ?? "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => [
+        match[1].replace(/\s+/g, " ").trim(),
+        match[2].replace(/\s+/g, " ").trim(),
+      ])
+    )
+    const off = "animation: none !important;"
+    expect(rules.get("*, *::before, *::after")).toBe(
+      `${off} transition: none !important;`
+    )
+    expect(
+      rules.get("::view-transition-group(*), ::view-transition-new(*)")
+    ).toBe(off)
+    expect(rules.get("::view-transition-old(*)")).toBe(`${off} opacity: 0;`)
   })
 
   it("hides sensitive nodes while a route is pending, by constants.ts's names", () => {
