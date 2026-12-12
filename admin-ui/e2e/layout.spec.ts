@@ -350,14 +350,35 @@ test.describe("layout", () => {
       )
     }
     const scrollLeft = () => region.evaluate((element) => element.scrollLeft)
+    // A press scrolls smoothly — 40 px over about 130 ms in the lane's Chromium (measured
+    // 2026-12-12) — so each one is judged after its scroll has ended: the next check reads
+    // where it stopped, never a frame on the way there.
+    const SCROLL_END = "__e2eScrollEnd"
+    const armScrollEnd = () =>
+      region.evaluate((element, key) => {
+        Reflect.set(
+          window,
+          key,
+          new Promise<void>((resolve) =>
+            element.addEventListener("scrollend", () => resolve(), {
+              once: true,
+            })
+          )
+        )
+      }, SCROLL_END)
     expect(await ageInside()).toBe(false)
     await region.focus()
     for (let press = 0; !(await ageInside()); press += 1) {
       // Every press moves it, so the overflow bounds how many it takes.
       expect(press, "presses past the overflow").toBeLessThan(scrollable)
       const before = await scrollLeft()
+      await armScrollEnd()
       await page.keyboard.press("ArrowRight")
       await expect.poll(scrollLeft).toBeGreaterThan(before)
+      await page.evaluate(
+        (key) => Reflect.get(window, key) as Promise<void>,
+        SCROLL_END
+      )
     }
 
     // A closed group's rows still size the columns: closing every group moves none.
