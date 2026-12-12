@@ -781,6 +781,19 @@ def create_app(
             )
         )
 
+    @app.get(f"{API_PREFIX}/audit/path-series")
+    async def audit_path_series(
+        _user: str = Depends(_current_user),
+        since: datetime = Query(),
+        until: datetime = Query(),
+        bucket_seconds: int = Query(ge=AUDIT_BUCKET_MIN_SECONDS),
+    ) -> dict[str, Any]:
+        # PostgreSQL only, like the buckets, and refused by the same rules in the same order;
+        # it takes no filter, so there is no NUL check between them.
+        _require_offsets(since, until)
+        _bucket_window(since, until, bucket_seconds)
+        return await audit.path_series(since=since, until=until, bucket_seconds=bucket_seconds)
+
     @app.get(f"{API_PREFIX}/overview")
     async def overview(user: str = Depends(_current_user)) -> dict[str, Any]:
         # PostgreSQL first: if it is down, the request fails before any inventory read
