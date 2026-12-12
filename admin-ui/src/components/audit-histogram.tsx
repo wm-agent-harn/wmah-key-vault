@@ -30,6 +30,7 @@ import {
   STALE_STATUS_TEXT,
 } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
+import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
 import { useApi, useSession } from "@/session"
 
@@ -365,6 +366,7 @@ export function AuditHistogram({
     // until the new ones land.
     placeholderData: keepPreviousData,
   })
+  const enter = useEnterAfterLoad(query.isPending)
   return (
     <Card size="sm" data-testid="audit-histogram">
       <CardHeader>
@@ -390,12 +392,14 @@ export function AuditHistogram({
             {query.isPending && <Skeleton className="h-40 w-full" />}
             {query.isError && <ErrorAlert error={query.error} />}
             {query.isSuccess && (
-              <Chart
-                data={query.data}
-                readAt={query.data.readAt}
-                stale={query.isPlaceholderData}
-                onNarrow={onNarrow}
-              />
+              <div {...enter}>
+                <Chart
+                  data={query.data}
+                  readAt={query.data.readAt}
+                  stale={query.isPlaceholderData}
+                  onNarrow={onNarrow}
+                />
+              </div>
             )}
           </>
         )}

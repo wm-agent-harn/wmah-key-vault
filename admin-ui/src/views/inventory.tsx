@@ -54,6 +54,7 @@ import {
   type InventoryActivity,
   type InventoryGroup,
 } from "@/lib/inventory-groups"
+import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
 import { cn } from "@/lib/utils"
@@ -299,6 +300,7 @@ export function InventoryView() {
     gcTime: Infinity,
     retryOnMount: false,
   })
+  const enter = useEnterAfterLoad(inventory.isPending)
   const [ageSort, setAgeSort] = React.useState<AgeSort>("none")
   const SortIcon = SORT_ICON[ageSort]
   const { expanded, toggle, setExpanded } = useInventoryExpansion()
@@ -345,7 +347,7 @@ export function InventoryView() {
       {inventory.isPending && <Skeleton className="h-48 w-full" />}
       {inventory.isError && <ErrorAlert error={inventory.error} />}
       {inventory.isSuccess && inventory.data.secrets.length === 0 && (
-        <Empty>
+        <Empty {...enter}>
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <KeyRoundIcon />
@@ -358,7 +360,7 @@ export function InventoryView() {
         </Empty>
       )}
       {inventory.isSuccess && inventory.data.secrets.length > 0 && (
-        <div className="flex flex-col gap-2">
+        <div {...enter} className="flex flex-col gap-2">
           {/* Above the table, not in its header (plan §2 V1): the header rows keep their
               40 px and their column names. */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">

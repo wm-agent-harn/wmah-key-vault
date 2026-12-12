@@ -37,6 +37,7 @@ import {
   STALE_ATTR,
   STALE_STATUS_TEXT,
 } from "@/lib/constants"
+import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
 import type { AuditLink } from "@/lib/route"
 import { useApi, useSession } from "@/session"
@@ -139,6 +140,7 @@ export function AuditView({ link }: { link?: AuditLink }) {
   })
   const stale = search.isPlaceholderData
   const staleId = React.useId()
+  const enter = useEnterAfterLoad(search.isPending)
 
   /** Shows a window and searches it. The same search again (a preset still inside its
    * step) is re-read in place, table and histogram — every press is a read. */
@@ -222,6 +224,7 @@ export function AuditView({ link }: { link?: AuditLink }) {
           data-testid="audit-results"
           aria-busy={stale || undefined}
           {...(stale ? STALE : {})}
+          {...enter}
           className="flex flex-col gap-4"
         >
           {items.length > 0 ? (

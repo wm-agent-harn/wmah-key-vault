@@ -240,6 +240,18 @@
   opacity: var(--motion-stale-mark-opacity);
 }
 
+/* #36: content that replaces its skeleton in the same mount fades in over
+   --motion-content-in (lib/motion.ts); content a remount finds in the cache shows at once.
+   Opacity alone, so the fade itself moves nothing. */
+@keyframes content-in {
+  from {
+    opacity: 0;
+  }
+}
+[data-content-enter] {
+  animation: content-in var(--motion-content-in) var(--motion-ease-entrance);
+}
+
 /* #37 (plan D7, D8): one inventory group opens and closes over --motion-group-toggle,
    entrance easing as it opens and exit as it closes. Its path rows grow and shrink rather
    than jump: their opacity and bottom border, their cells' padding and height, and each

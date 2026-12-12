@@ -26,6 +26,7 @@ import {
   type HistoryEntry,
   type HistoryEvent,
 } from "@/lib/history"
+import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
 
@@ -176,24 +177,31 @@ function HistoryList({ entries }: { entries: HistoryEntry[] }) {
 
 /**
  * V3: which version was active when, from the path's lifecycle audit rows — read when the
- * page opens and on its own 새로고침, never from the vault.
+ * page opens and on its own 새로고침, never from the vault. The card is drawn from the
+ * page's first frame (#35); the history is read and drawn once the detail has the versions
+ * it is drawn against.
  */
 export function VersionTimeline({
   path,
   versions,
 }: {
   path: string
-  versions: VersionView[]
+  // null while the page's detail is still being read.
+  versions: VersionView[] | null
 }) {
   const api = useApi()
   const read = useQuery({
     queryKey: queryKeys.secretHistory(path),
     queryFn: () => readHistory(api, path),
+    enabled: versions !== null,
   })
   // Measured up to the read, not to the render: rendering never reads the clock.
-  const history = read.isSuccess
-    ? activationHistory(read.data, versions, read.dataUpdatedAt)
-    : null
+  const history =
+    read.isSuccess && versions !== null
+      ? activationHistory(read.data, versions, read.dataUpdatedAt)
+      : null
+  const loading = history === null && !read.isError
+  const enter = useEnterAfterLoad(loading)
   return (
     <Card>
       <CardHeader>
@@ -214,27 +222,29 @@ export function VersionTimeline({
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {read.isPending && <Skeleton className="h-24 w-full" />}
+        {loading && <Skeleton className="h-24 w-full" />}
         {read.isError && <ErrorAlert error={read.error} />}
         {history !== null && history.entries.length === 0 && (
-          <p data-testid="version-history-empty" className="text-sm">
+          <p {...enter} data-testid="version-history-empty" className="text-sm">
             기록된 활성 전환이 없습니다 — 투영 첫 기록 이전 이력 없음.
           </p>
         )}
-        {history !== null && history.entries.length > 0 && (
-          <>
-            <Lanes
-              history={history}
-              versions={versions.map((version) => version.version)}
-            />
-            <HistoryList entries={history.entries} />
-            <p className="text-xs text-muted-foreground">
-              {history.truncated
-                ? `동작마다 최근 ${VERSION_HISTORY_MAX_PAGES * AUDIT_PAGE_MAX_LIMIT}건까지만 읽었습니다 — 그 앞은 감사 화면에서 path 와 action 으로 봅니다.`
-                : "투영 첫 기록 이전 이력 없음 — 감사 파이프라인 전의 전환은 보이지 않습니다."}
-            </p>
-          </>
-        )}
+        {history !== null &&
+          versions !== null &&
+          history.entries.length > 0 && (
+            <div {...enter} className="flex flex-col gap-3">
+              <Lanes
+                history={history}
+                versions={versions.map((version) => version.version)}
+              />
+              <HistoryList entries={history.entries} />
+              <p className="text-xs text-muted-foreground">
+                {history.truncated
+                  ? `동작마다 최근 ${VERSION_HISTORY_MAX_PAGES * AUDIT_PAGE_MAX_LIMIT}건까지만 읽었습니다 — 그 앞은 감사 화면에서 path 와 action 으로 봅니다.`
+                  : "투영 첫 기록 이전 이력 없음 — 감사 파이프라인 전의 전환은 보이지 않습니다."}
+              </p>
+            </div>
+          )}
       </CardContent>
     </Card>
   )

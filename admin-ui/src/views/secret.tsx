@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   EyeIcon,
   FilePlusIcon,
@@ -42,11 +42,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { SecretView as SecretData } from "@/lib/api-types"
+import type { Inventory, SecretView as SecretData } from "@/lib/api-types"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import {
   DISPLAY_TIME_ZONE_TAG,
   SECRET_RECENT_AUDIT_LIMIT,
+  SKELETON_DEFAULT_ROWS,
 } from "@/lib/constants"
 import {
   formatTimestamp,
@@ -54,6 +55,7 @@ import {
   versionState,
   type VersionState,
 } from "@/lib/format"
+import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
 import { routeHref, type SecretRef } from "@/lib/route"
 import { useApi } from "@/session"
@@ -78,6 +80,52 @@ const VERSION_COLUMNS: { head: string; className?: string }[] = [
   { head: `활성화 ${DISPLAY_TIME_ZONE_TAG}` },
   { head: "동작", className: "text-right" },
 ]
+
+/**
+ * The versions table as it will stand while the detail is read (#35): its header, and a row
+ * per version with the 버전 cell's two lines, which set a version row's height (rule 9's
+ * stacked row) — so the card keeps its height when the rows land. Hidden from assistive
+ * tech, and with no data-version or data-active: none of it is a version yet.
+ */
+function VersionsSkeleton({ rows }: { rows: number }) {
+  return (
+    <div aria-hidden="true">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            {VERSION_COLUMNS.map((column) => (
+              <TableHead key={column.head} className={column.className}>
+                {column.head}
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {Array.from({ length: rows }, (_, index) => (
+            <TableRow key={index}>
+              <TableCell>
+                <Skeleton className="h-lh w-16" />
+                <Skeleton className="h-lh w-28 text-xs" />
+              </TableCell>
+              <TableCell>
+                <Skeleton className="h-lh w-12" />
+              </TableCell>
+              <TableCell>
+                <Skeleton className="h-lh w-36" />
+              </TableCell>
+              <TableCell>
+                <Skeleton className="h-lh w-36" />
+              </TableCell>
+              <TableCell>
+                <Skeleton className="ml-auto h-7 w-40" />
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  )
+}
 
 function Versions({
   secret,
@@ -238,6 +286,7 @@ function RecentAudit({ path }: { path: string }) {
         { limit: SECRET_RECENT_AUDIT_LIMIT, cursor: null }
       ),
   })
+  const enter = useEnterAfterLoad(recent.isPending)
   return (
     <Card>
       <CardHeader>
@@ -260,9 +309,11 @@ function RecentAudit({ path }: { path: string }) {
         {recent.isError && <ErrorAlert error={recent.error} />}
         {recent.isSuccess &&
           (recent.data.items.length === 0 ? (
-            <p className="text-sm text-muted-foreground">기록이 없습니다.</p>
+            <p {...enter} className="text-sm text-muted-foreground">
+              기록이 없습니다.
+            </p>
           ) : (
-            <div data-testid="secret-recent-audit">
+            <div {...enter} data-testid="secret-recent-audit">
               <AuditTable items={recent.data.items} />
             </div>
           ))}
@@ -280,6 +331,15 @@ export function SecretView({ secret }: { secret: SecretRef }) {
     queryKey: queryKeys.secret(path),
     queryFn: () => api.secret(secret.env, secret.service, secret.secretName),
   })
+  const enter = useEnterAfterLoad(detail.isPending)
+  const queryClient = useQueryClient()
+  // The skeleton's rows: how many versions the inventory read last listed for the path. It
+  // only sizes the skeleton; what the page shows is its own read.
+  const skeletonRows =
+    queryClient
+      .getQueryData<Inventory>(queryKeys.inventory)
+      ?.secrets.find((item) => item.path === path)?.versions.length ??
+    SKELETON_DEFAULT_ROWS
   const [activateTarget, setActivateTarget] =
     React.useState<ActivateTarget | null>(null)
   const [deactivateTarget, setDeactivateTarget] =
@@ -300,6 +360,10 @@ export function SecretView({ secret }: { secret: SecretRef }) {
               <ActiveBadge activeVersion={detail.data.active_version} />
               {detail.data.own_secret && <OwnSecretBadge />}
             </span>
+          ) : detail.isPending ? (
+            // The badges' line, held while the detail is read, so nothing under it moves
+            // when they land (#36).
+            <span aria-hidden="true">{"\u00a0"}</span>
           ) : undefined
         }
       >
@@ -337,19 +401,26 @@ export function SecretView({ secret }: { secret: SecretRef }) {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {detail.isPending && <Skeleton className="h-32 w-full" />}
+          {detail.isPending && <VersionsSkeleton rows={skeletonRows} />}
           {detail.isError && <ErrorAlert error={detail.error} />}
           {detail.isSuccess && (
-            <Versions
-              secret={secret}
-              data={detail.data}
-              onActivate={setActivateTarget}
-            />
+            <div {...enter}>
+              <Versions
+                secret={secret}
+                data={detail.data}
+                onActivate={setActivateTarget}
+              />
+            </div>
           )}
         </CardContent>
       </Card>
-      {detail.isSuccess && (
-        <VersionTimeline path={path} versions={detail.data.versions} />
+      {/* There from the first frame, so its arrival moves nothing under it (#35); it reads
+          the history once the detail has the versions it is drawn against. */}
+      {!detail.isError && (
+        <VersionTimeline
+          path={path}
+          versions={detail.isSuccess ? detail.data.versions : null}
+        />
       )}
       <RecentAudit path={path} />
       <ActivateDialog

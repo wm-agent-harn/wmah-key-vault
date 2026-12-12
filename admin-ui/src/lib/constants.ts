@@ -136,6 +136,14 @@ export const STALE_ATTR = "data-stale"
 // What the audit screen says, in its live status, while it shows those results.
 export const STALE_STATUS_TEXT = "새 조건으로 읽는 중"
 
+// #36: content that replaces its skeleton in the same mount carries CONTENT_ENTER_ATTR
+// (lib/motion.ts), and index.css fades it in over --motion-content-in. A source rule checks
+// the stylesheet names it.
+export const CONTENT_ENTER_ATTR = "data-content-enter"
+// #35: a secret's versions skeleton has one row per version the cached inventory lists for
+// the path; with no inventory read yet, this many — every path holds at least one version.
+export const SKELETON_DEFAULT_ROWS = 1
+
 // The decided range of each motion role index.css defines, in ms — inclusive bounds a
 // source rule checks the stylesheet against: a route change's exit and enter 110–150 (#30),
 // content replacing its skeleton Carbon's fast-02, 110 (#36), one group's open or close

@@ -1,6 +1,12 @@
 import type { Page } from "@playwright/test"
 
-import { ROUTE_PENDING_ATTR, SENSITIVE_ATTR } from "../src/lib/constants.ts"
+import {
+  CONTENT_ENTER_ATTR,
+  ROUTE_PENDING_ATTR,
+  SECRETS_PATH,
+  SENSITIVE_ATTR,
+  SKELETON_DEFAULT_ROWS,
+} from "../src/lib/constants.ts"
 import {
   apiSignIn,
   apiWrite,
@@ -49,6 +55,95 @@ const READY = {
   audit: '[data-testid="audit-row-count"]',
   secret: "tr[data-version]",
 } as const
+
+// web.dev's "good" Cumulative Layout Shift, https://web.dev/articles/cls: a secret's page
+// going from its skeletons to its content moves no more than this, every entry counted,
+// those after an input included (#35, #36).
+const LAYOUT_SHIFT_GOOD_MAX = 0.1
+// A card's height across its skeleton's release, in CSS px: within a pixel.
+const CARD_HEIGHT_TOLERANCE_PX = 1
+
+type EntryLog = {
+  // The sum of every layout-shift entry.
+  shift: number
+  // Frames and DOM changes with the secret's page drawn, and those without its history card.
+  drawn: number
+  withoutHistory: number
+  // Each fade that started: the card it is in and its duration.
+  fades: { card: string | null; duration: number }[]
+}
+
+const ENTRY_KEY = "__e2eEntry"
+
+/**
+ * From now on, records how the page for `path` is drawn: the layout shifts, whether its
+ * 활성 전환 이력 card is there in each frame and DOM change, and every content fade.
+ */
+async function watchEntry(page: Page, path: string) {
+  await page.evaluate(
+    ({ key, heading, enterAttr }) => {
+      const log: EntryLog = {
+        shift: 0,
+        drawn: 0,
+        withoutHistory: 0,
+        fades: [],
+      }
+      Reflect.set(window, key, log)
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries())
+          log.shift += (entry as PerformanceEntry & { value: number }).value
+      }).observe({ type: "layout-shift" })
+      const titleOf = (element: Element | null) =>
+        element?.querySelector('[data-slot="card-title"]')?.textContent ?? null
+      const sample = () => {
+        if (document.querySelector("main h1")?.textContent !== heading) return
+        log.drawn += 1
+        const cards = [...document.querySelectorAll('main [data-slot="card"]')]
+        if (!cards.some((card) => titleOf(card) === "활성 전환 이력"))
+          log.withoutHistory += 1
+      }
+      new MutationObserver(sample).observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+      })
+      const frame = () => {
+        sample()
+        requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+      document.addEventListener(
+        "animationstart",
+        (event) => {
+          const target = event.target
+          if (!(target instanceof Element) || !target.hasAttribute(enterAttr))
+            return
+          const animation = target
+            .getAnimations()
+            .find(
+              (item) =>
+                item instanceof CSSAnimation &&
+                item.animationName === event.animationName
+            )
+          log.fades.push({
+            card: titleOf(target.closest('[data-slot="card"]')),
+            duration: Number(animation?.effect?.getTiming().duration ?? 0),
+          })
+        },
+        { capture: true }
+      )
+    },
+    { key: ENTRY_KEY, heading: path, enterAttr: CONTENT_ENTER_ATTR }
+  )
+}
+
+async function entryLog(page: Page): Promise<EntryLog> {
+  return await page.evaluate(
+    (key) => Reflect.get(window, key) as EntryLog,
+    ENTRY_KEY
+  )
+}
 
 function menuLink(page: Page, name: string) {
   return page
@@ -429,6 +524,106 @@ test.describe("motion", () => {
     expect(await animationsIn(), "reduced motion").toBe(0)
     await expect(rows.first()).toBeVisible()
     await thaw()
+  })
+
+  test("a secret's page read while held keeps its 버전 card's height, has its history card from the first frame, barely moves, and fades its content in once (#35, #36)", async ({
+    page,
+    lane,
+  }) => {
+    // Two versions, more than the skeleton's default: its rows must come from the
+    // inventory read for the card to keep its height.
+    const entry = uniquePath("wmah-motion-entry")
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, entry, uniqueValue("entry"), false)
+    await apiWrite(bob, entry, uniqueValue("entry"), true)
+    await bob.context.dispose()
+    expect(SKELETON_DEFAULT_ROWS).toBeLessThan(2)
+    await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    await expect(page.locator(READY.inventoryDrawn).first()).toBeVisible()
+    await expandGroupOf(page, entry)
+    const link = page.locator(`tr[data-path="${entry}"] a`)
+    const versionsCard = page.locator('main [data-slot="card"]').filter({
+      has: page.locator('[data-slot="card-title"]', { hasText: /^버전$/ }),
+    })
+    const height = () =>
+      versionsCard.evaluate((card) => card.getBoundingClientRect().height)
+    const landed = async () => {
+      await expect(page.locator(READY.secret).first()).toBeVisible()
+      await expect(
+        page
+          .getByTestId("version-history-list")
+          .or(page.getByTestId("version-history-empty"))
+      ).toBeVisible()
+      await expect(
+        page
+          .getByTestId("secret-recent-audit")
+          .or(page.getByText("기록이 없습니다."))
+      ).toBeVisible()
+      await transitionsSettled(page)
+      // Fades and any late shift have run their course.
+      await settle(page)
+    }
+
+    // The detail read is held (as auth.spec.ts holds it) and then sent on, unanswered by us.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let requested!: () => void
+    const arrived = new Promise<void>((resolve) => {
+      requested = resolve
+    })
+    let onward: Promise<void> | null = null
+    const isDetail = (url: URL) => url.pathname === `${SECRETS_PATH}/${entry}`
+    await page.route(isDetail, (route) => {
+      requested()
+      onward = held.then(() => route.continue())
+      return onward
+    })
+    await watchEntry(page, entry)
+    await link.click()
+    await arrived
+    await expect(page.getByRole("heading", { name: entry })).toBeVisible()
+    await transitionsSettled(page)
+    await expect(page.locator(READY.secret)).toHaveCount(0)
+    const heldHeight = await height()
+    release()
+    await onward
+    await page.unroute(isDetail)
+    await landed()
+
+    expect(Math.abs((await height()) - heldHeight)).toBeLessThanOrEqual(
+      CARD_HEIGHT_TOLERANCE_PX
+    )
+    const log = await entryLog(page)
+    expect(log.drawn).toBeGreaterThan(0)
+    expect(log.withoutHistory, "frames without the history card").toBe(0)
+    await test.info().attach("layout-shift", {
+      body: JSON.stringify({ shift: log.shift }),
+      contentType: "application/json",
+    })
+    expect(log.shift).toBeLessThanOrEqual(LAYOUT_SHIFT_GOOD_MAX)
+    const contentMs = await roleMs(page, "--motion-content-in")
+    expect(log.fades.map((fade) => fade.card)).toContain("버전")
+    for (const fade of log.fades) expect(fade.duration).toBe(contentMs)
+
+    // Back to the inventory, and in again: both are on show at once, with no fade, while
+    // the detail is read again (it is read on every open).
+    await page.evaluate(
+      (key) => ((Reflect.get(window, key) as EntryLog).fades = []),
+      ENTRY_KEY
+    )
+    await goBack(page)
+    await expect(page.locator(READY.inventory)).toBeVisible()
+    await transitionsSettled(page)
+    const reread = page.waitForRequest(
+      (request) =>
+        new URL(request.url()).pathname === `${SECRETS_PATH}/${entry}`
+    )
+    await link.click()
+    await reread
+    await landed()
+    expect((await entryLog(page)).fades, "a cached re-entry").toEqual([])
   })
 
   test("under reduced motion a route change runs no animation or transition", async ({

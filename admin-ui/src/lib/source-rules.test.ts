@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  CONTENT_ENTER_ATTR,
   INSTANT_ATTR,
   MOTION_RANGES_MS,
   ROUTE_PENDING_ATTR,
@@ -370,6 +371,21 @@ describe("source rules", () => {
     const spelled = Object.entries(SOURCES)
       .filter(([file]) => file !== "/src/lib/constants.ts")
       .filter(([, text]) => text.includes(STALE_ATTR))
+      .map(([file]) => file)
+    expect(spelled).toEqual([])
+  })
+
+  it("fades content in over its role, by constants.ts's name (#36)", () => {
+    const rule = INDEX_CSS.match(
+      new RegExp(
+        `\\[${literal(CONTENT_ENTER_ATTR)}\\]\\s*\\{\\s*animation:\\s*([\\w-]+)\\s+var\\(--motion-content-in\\)\\s+var\\(--motion-ease-entrance\\);?\\s*\\}`
+      )
+    )
+    expect(rule, "the fade rule").not.toBeNull()
+    expect(INDEX_CSS).toContain(`@keyframes ${rule?.[1]} {`)
+    const spelled = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/lib/constants.ts")
+      .filter(([, text]) => text.includes(CONTENT_ENTER_ATTR))
       .map(([file]) => file)
     expect(spelled).toEqual([])
   })
