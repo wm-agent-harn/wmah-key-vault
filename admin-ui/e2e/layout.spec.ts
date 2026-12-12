@@ -53,8 +53,15 @@ const OWN_SECRET_ROW_MAX_PX = 57
 // The long path's row, whose path breaks after its slashes (e9fc5fc maximum 73.0 px).
 const LONG_PATH_ROW_MAX_PX = 73
 // #26b: a 1600 px window shows the whole inventory table with production-length keys —
-// the inventory's main column at its wide cap less the menu (plan E7).
+// the inventory's main column at its wide cap less the menu (plan E7). It is checked on the
+// lane's own keys, before this file writes its long path.
 const FIT_WIDTH = 1600
+// The longest group key production has: prod/wmah-llm-auth-gateway, 26 characters (the dev
+// host's longest, measured 2026-12-12, is prod/wmah-observability at 23). A group row is one
+// line, so the table only widens as its longest key grows: a fit with a lane key at least
+// this long covers every production key. So the lane's longest key must reach this bound
+// (a lower bound) for the FIT_WIDTH check to prove anything about production.
+const PRODUCTION_KEY_MAX_CHARS = 26
 // The columns whose cells stack a second, text-xs line: key_id under the version, who
 // activated under when (the versions table and the inventory).
 const STACKED_COLUMNS = [
@@ -278,11 +285,23 @@ test.describe("layout", () => {
     const overflow = () =>
       region.evaluate((element) => element.scrollWidth - element.clientWidth)
 
-    // Before this test writes its own paths, with every group open, the whole table
-    // shows at FIT_WIDTH: the specs before this one write no key longer than this file's.
+    // Before this test writes its own paths, with every group open, the whole table shows
+    // at FIT_WIDTH — with the lane's longest group key at least as long as production's, so
+    // the fit covers every production key (PRODUCTION_KEY_MAX_CHARS).
     await page.setViewportSize({ width: FIT_WIDTH, height: HEIGHT })
     await signIn(page, lane.keyedUrl, "alice", "#/inventory")
     await expandAllGroups(page)
+    const longestKey = (
+      await page
+        .locator("tr[data-group]")
+        .evaluateAll((rows) =>
+          rows.map((row) => row.getAttribute("data-group") ?? "")
+        )
+    ).reduce((longest, key) => (key.length > longest.length ? key : longest))
+    expect(
+      longestKey.length,
+      `the lane's longest group key, ${longestKey} (${longestKey.length} characters)`
+    ).toBeGreaterThanOrEqual(PRODUCTION_KEY_MAX_CHARS)
     expect(await overflow(), `at ${FIT_WIDTH}px`).toBeLessThanOrEqual(0)
 
     // Far longer than any production path (prod/wmah-llm-auth-gateway/LAG_PROVIDER_API_KEY)
