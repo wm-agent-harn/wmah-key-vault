@@ -44,6 +44,14 @@ const STACKED_COLUMNS = [
   `활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
 ]
 
+// #26a: the inventory alone lifts the main column's cap, to Tailwind's --breakpoint-2xl
+// (96rem); every other screen keeps max-w-6xl (--container-6xl, 72rem) —
+// node_modules/tailwindcss/theme.css:331 and :344, at the 16 px root font size.
+const MAIN_MAX_WIDTH_PX = { wide: 1536, default: 1152 } as const
+// Wider than the wide cap plus the 224 px menu column (md:w-56), so the window hides
+// neither cap.
+const WIDE_WINDOW = { width: 1920, height: 1080 }
+
 const path = uniquePath("wmah-layout")
 
 const SCREENS = [
@@ -180,6 +188,30 @@ test.describe("layout", () => {
           innerWidth
         )
       }
+    }
+  })
+
+  test("only the inventory widens the main column (#26a)", async ({
+    page,
+    lane,
+  }) => {
+    await page.setViewportSize(WIDE_WINDOW)
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    const main = page.getByRole("main")
+    for (const screen of SCREENS) {
+      await goTo(page, screen.hash)
+      await expect(page.locator(screen.ready).first()).toBeVisible()
+      const expected =
+        screen.name === "inventory"
+          ? MAIN_MAX_WIDTH_PX.wide
+          : MAIN_MAX_WIDTH_PX.default
+      const box = await main.evaluate((element) => ({
+        maxWidth: getComputedStyle(element).maxWidth,
+        width: element.getBoundingClientRect().width,
+      }))
+      expect(box.maxWidth, screen.name).toBe(`${expected}px`)
+      // The cap, not the window, sets the column's width.
+      expect(box.width, screen.name).toBe(expected)
     }
   })
 

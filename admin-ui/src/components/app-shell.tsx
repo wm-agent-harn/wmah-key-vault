@@ -15,7 +15,7 @@ import { ErrorAlert } from "@/components/error-alert"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
-import { routeHref, type Route } from "@/lib/route"
+import { mainWidthFor, routeHref, type Route } from "@/lib/route"
 import { cn } from "@/lib/utils"
 import { useSession, useSessionContext } from "@/session"
 
@@ -145,7 +145,12 @@ export function AppShell({
           </div>
         </div>
       </header>
-      <main className="flex w-full max-w-6xl min-w-0 flex-1 flex-col gap-5 p-4 md:p-8">
+      {/* The width follows the route on show, so it changes in the commit that changes
+          the screen; nothing is keyed by it. */}
+      <main
+        data-main-width={mainWidthFor(route)}
+        className="flex w-full max-w-6xl min-w-0 flex-1 flex-col gap-5 p-4 data-[main-width=wide]:max-w-main-wide md:p-8"
+      >
         {keyBanner && (
           <Alert
             variant={keyBanner.variant}

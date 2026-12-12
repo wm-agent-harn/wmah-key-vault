@@ -130,6 +130,15 @@ export function routeHref(route: Route): string {
   }
 }
 
+/** How wide the main column may grow on a route's screen. */
+export type MainWidth = "default" | "wide"
+
+/** The inventory alone is wide: its table needs more than the default column holds (#26a);
+ * every other screen keeps the default. */
+export function mainWidthFor(route: Route): MainWidth {
+  return route.name === "inventory" ? "wide" : "default"
+}
+
 export function secretRefFromPath(path: string): SecretRef {
   const [env, service, secretName] = path.split("/", 3)
   return { env, service, secretName }

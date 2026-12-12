@@ -21,6 +21,14 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* The inventory's main column (components/app-shell.tsx, #26a): Tailwind's
+   --breakpoint-2xl, 96rem (node_modules/tailwindcss/theme.css:331), so a 1600–1920 px
+   window has room for the whole inventory table and the column stops growing past
+   1536 px. Every other screen keeps max-w-6xl. */
+@theme {
+  --container-main-wide: 96rem;
+}
+
 @theme inline {
   --font-heading: var(--font-sans);
   --font-sans: "IBM Plex Sans KR", sans-serif;
