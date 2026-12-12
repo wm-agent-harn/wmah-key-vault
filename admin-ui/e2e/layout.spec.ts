@@ -1,10 +1,16 @@
 import type { Locator, Page } from "@playwright/test"
 
-import { DISPLAY_TIME_ZONE_LABEL } from "../src/lib/constants.ts"
+import {
+  DISPLAY_TIME_ZONE_LABEL,
+  OWN_SERVICE_SEGMENT,
+} from "../src/lib/constants.ts"
 import {
   apiSignIn,
   apiWrite,
+  expandAllGroups,
+  expandGroupOf,
   expect,
+  groupKeyOf,
   signIn,
   test,
   uniquePath,
@@ -35,7 +41,20 @@ const RADIUS_EXCEPTIONS = ["[data-slot=switch]"] as const
 // the active inventory row 48.5 px. Every version row is bounded, the inactive ones too:
 // their switch reads 롤백 or 활성화 without the version (user decision, 2026-12-08), since
 // 「<버전>로 롤백」 and 평문 보기 did not fit one line and wrapped the row to 76.5 px.
+// It bounds the inventory's layout path row as well (e9fc5fc maximum 49.0 px, plan §15) and,
+// a priori, every group row: one line by design (#26b), measured 42 px.
 const STACKED_ROW_MAX_PX = 49
+// Rule 9 for the inventory's other rows, against their e9fc5fc baselines (plan §15), never
+// growing. Heights are read at 0.1 px (Math.round(h × 10) / 10) and a bound is the e9fc5fc
+// maximum rounded up to the next 0.5 px, as STACKED_ROW_MAX_PX is; the rows' reveal wrappers
+// measured no taller (plan F31), so no tolerance is added.
+// An own-secret row, whose 상태 cell stacks 활성 and 자기 시크릿 (e9fc5fc maximum 57.0 px).
+const OWN_SECRET_ROW_MAX_PX = 57
+// The long path's row, whose path breaks after its slashes (e9fc5fc maximum 73.0 px).
+const LONG_PATH_ROW_MAX_PX = 73
+// #26b: a 1600 px window shows the whole inventory table with production-length keys —
+// the inventory's main column at its wide cap less the menu (plan E7).
+const FIT_WIDTH = 1600
 // The columns whose cells stack a second, text-xs line: key_id under the version, who
 // activated under when (the versions table and the inventory).
 const STACKED_COLUMNS = [
@@ -250,33 +269,131 @@ test.describe("layout", () => {
     await expect.poll(overflow).toBeGreaterThan(0)
   })
 
-  test("the inventory table keeps its age column on a desktop window", async ({
+  test("the inventory table scrolls inside its own region, never the page, and no row grows (#26)", async ({
     page,
     lane,
   }) => {
+    const [desktop, , phone] = WIDTHS
+    const region = page.getByRole("region", { name: "인벤토리 표" })
+    const overflow = () =>
+      region.evaluate((element) => element.scrollWidth - element.clientWidth)
+
+    // Before this test writes its own paths, with every group open, the whole table
+    // shows at FIT_WIDTH: the specs before this one write no key longer than this file's.
+    await page.setViewportSize({ width: FIT_WIDTH, height: HEIGHT })
+    await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    await expandAllGroups(page)
+    expect(await overflow(), `at ${FIT_WIDTH}px`).toBeLessThanOrEqual(0)
+
     // Far longer than any production path (prod/wmah-llm-auth-gateway/LAG_PROVIDER_API_KEY)
-    // and than every other spec's path, so this row decides the table's width whatever
-    // ran before: unbroken, it cannot fit at 1280 px; broken after its slashes, it does.
+    // and than every other spec's path, so this row and its group's key decide the table's
+    // width whatever ran before; and an own-secret row, the tallest kind.
     const long = uniquePath(
       "wmah-llm-auth-gateway-nightly-rotation",
       "LAG_PROVIDER_API_KEY_SECONDARY_REGION"
     )
+    const own = uniquePath(OWN_SERVICE_SEGMENT, "WMAH_VAULT_ADMIN_DATABASE_URL")
     const bob = await apiSignIn(lane.keyedUrl, "bob")
     await apiWrite(bob, long, uniqueValue("long"), true)
+    await apiWrite(bob, own, uniqueValue("own"), true)
     await bob.context.dispose()
+    await page.getByRole("button", { name: "새로고침" }).click()
+    await expect(
+      page.locator(`tr[data-group="${groupKeyOf(long)}"]`)
+    ).toBeVisible()
+    await expandAllGroups(page)
 
-    const [desktop, , phone] = WIDTHS
-    await page.setViewportSize({ width: desktop, height: HEIGHT })
-    await signIn(page, lane.keyedUrl, "alice", "#/inventory")
-    await expect(page.locator(`tr[data-path="${long}"]`)).toBeVisible()
-    const table = page.getByRole("region", { name: "인벤토리 표" })
-    const overflow = () =>
-      table.evaluate((element) => element.scrollWidth - element.clientWidth)
-    expect(await overflow(), `at ${desktop}px`).toBeLessThanOrEqual(0)
-
-    // Precondition that makes the check able to fail: a phone-wide window scrolls it.
+    // Precondition that makes the checks able to fail: a phone-wide window scrolls it.
     await page.setViewportSize({ width: phone, height: HEIGHT })
     await expect.poll(overflow).toBeGreaterThan(0)
+
+    // At a desktop width the table scrolls inside its region and the page does not; the
+    // region is a named keyboard stop, and the keyboard alone reaches the last column.
+    await page.setViewportSize({ width: desktop, height: HEIGHT })
+    const scrollable = await overflow()
+    expect(scrollable, `at ${desktop}px`).toBeGreaterThan(0)
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth
+      )
+    ).toBe(true)
+    await expect(region).toHaveAttribute("tabindex", "0")
+    const age = page.getByRole("columnheader", { name: "활성 후 경과일" })
+    // In whole pixels: scrollLeft moves in them, so at the far end a column can still pass
+    // the region's edge by a fraction of one.
+    const ageInside = async () => {
+      const box = await region.boundingBox()
+      const head = await age.boundingBox()
+      if (box === null || head === null) throw new Error("not laid out")
+      return (
+        Math.round(head.x) >= Math.round(box.x) &&
+        Math.round(head.x + head.width) <= Math.round(box.x + box.width)
+      )
+    }
+    const scrollLeft = () => region.evaluate((element) => element.scrollLeft)
+    expect(await ageInside()).toBe(false)
+    await region.focus()
+    for (let press = 0; !(await ageInside()); press += 1) {
+      // Every press moves it, so the overflow bounds how many it takes.
+      expect(press, "presses past the overflow").toBeLessThan(scrollable)
+      const before = await scrollLeft()
+      await page.keyboard.press("ArrowRight")
+      await expect.poll(scrollLeft).toBeGreaterThan(before)
+    }
+
+    // A closed group's rows still size the columns: closing every group moves none.
+    await region.evaluate((element) => {
+      element.scrollLeft = 0
+    })
+    const columns = () =>
+      page.locator("thead th").evaluateAll((heads) =>
+        heads.map((head) => {
+          const box = head.getBoundingClientRect()
+          return { x: box.x, width: box.width }
+        })
+      )
+    const open = await columns()
+    await page.getByRole("button", { name: "모두 접기" }).click()
+    await expect(
+      page.locator('tr[data-group][data-expanded="true"]')
+    ).toHaveCount(0)
+    expect(await columns()).toEqual(open)
+    await expandAllGroups(page)
+
+    // Rule 9, row by row, at the width the baselines were measured at.
+    const heights = await page.evaluate(
+      ({ layout, long, own }) => {
+        const height = (row: Element | null) =>
+          row === null
+            ? null
+            : Math.round(row.getBoundingClientRect().height * 10) / 10
+        const pathRow = (path: string) =>
+          height(document.querySelector(`tr[data-path="${path}"]`))
+        return {
+          groups: [...document.querySelectorAll("tr[data-group]")].map(height),
+          layout: pathRow(layout),
+          long: pathRow(long),
+          own: pathRow(own),
+        }
+      },
+      { layout: path, long, own }
+    )
+    expect(heights.groups.length).toBeGreaterThan(0)
+    for (const height of heights.groups)
+      expect(height, "group row").toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
+    expect(heights.layout, "layout path row").toBeLessThanOrEqual(
+      STACKED_ROW_MAX_PX
+    )
+    expect(heights.own, "own-secret row").toBeLessThanOrEqual(
+      OWN_SECRET_ROW_MAX_PX
+    )
+    expect(heights.long, "long path row").toBeLessThanOrEqual(
+      LONG_PATH_ROW_MAX_PX
+    )
+
+    // A wide window shows the whole table, the long path's group included.
+    await page.setViewportSize(WIDE_WINDOW)
+    await expect.poll(overflow).toBeLessThanOrEqual(0)
   })
 
   test("the main menu sits in the banner landmark", async ({ page, lane }) => {
@@ -372,6 +489,11 @@ test.describe("layout", () => {
     page,
     lane,
   }) => {
+    // An own-secret row, bounded by its own baseline on the inventory.
+    const own = uniquePath(OWN_SERVICE_SEGMENT, "WMAH_VAULT_ADMIN_DATABASE_URL")
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, own, uniqueValue("own"), true)
+    await bob.context.dispose()
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     // Desktop: STACKED_ROW_MAX_PX was measured at this width.
     expect(page.viewportSize()?.width).toBe(WIDTHS[0])
@@ -379,6 +501,7 @@ test.describe("layout", () => {
     const stacked: { screen: string; column: string; own: number }[] = []
     const boundedRows: {
       screen: string
+      kind: string
       switchText: string | null
       height: number
     }[] = []
@@ -388,6 +511,11 @@ test.describe("layout", () => {
     for (const screen of SCREENS) {
       await goTo(page, screen.hash)
       await expect(page.locator(screen.ready).first()).toBeVisible()
+      if (screen.name === "inventory") {
+        // The rows measured below, open.
+        await expandGroupOf(page, path)
+        await expandGroupOf(page, own)
+      }
       if (screen.name === "audit") {
         // The histogram's bucket table is drawn only once opened.
         await page.getByRole("button", { name: "표로 보기" }).click()
@@ -503,14 +631,23 @@ test.describe("layout", () => {
           expect(table.oneLine, `${screen.name} row`).toBeCloseTo(rowPx, 1)
         }
       }
-      // The versions (a reveal row is a tr[data-reveal-row]) and this test's active secret.
+      // The versions (a reveal row is a tr[data-reveal-row]), this test's active secret and
+      // its group's row, and the own-secret row.
       const rows = await page.evaluate(
         ({ selector, columns }) =>
-          [...document.querySelectorAll(selector)].map((row) => {
+          [...document.querySelectorAll<HTMLElement>(selector)].map((row) => {
             const heads = [
               ...(row.closest("table")?.querySelectorAll("thead th") ?? []),
             ].map((head) => head.textContent?.trim() ?? "")
             return {
+              kind:
+                row.dataset.group !== undefined
+                  ? "group"
+                  : row.dataset.ownSecret === "true"
+                    ? "own"
+                    : row.dataset.path !== undefined
+                      ? "path"
+                      : "version",
               // An inactive version row carries the switch: its text, or null.
               switchText:
                 row
@@ -518,7 +655,7 @@ test.describe("layout", () => {
                     "td:last-child button[aria-label$='롤백'], td:last-child button[aria-label$='활성화']"
                   )
                   ?.textContent?.trim() ?? null,
-              height: row.getBoundingClientRect().height,
+              height: Math.round(row.getBoundingClientRect().height * 10) / 10,
               // A cell's own height — its padding and its content — so a taller cell
               // elsewhere in the row (the actions, when they wrap) cannot mask it.
               cells: [...row.children]
@@ -526,7 +663,11 @@ test.describe("layout", () => {
                 .filter(
                   ({ cell, column }) =>
                     columns.includes(column) &&
-                    cell.querySelector(":scope > div") !== null
+                    // A second line: a div of its own, inside an inventory row's reveal
+                    // wrapper or straight in the cell.
+                    cell.querySelector(
+                      ":scope > div:not([data-slot=row-reveal]), :scope > [data-slot=row-reveal] > div > div"
+                    ) !== null
                 )
                 .map(({ cell, column }) => {
                   const style = getComputedStyle(cell)
@@ -543,13 +684,14 @@ test.describe("layout", () => {
             }
           }),
         {
-          selector: `tr[data-version], tr[data-path="${path}"]`,
+          selector: `tr[data-version], tr[data-group="${groupKeyOf(path)}"], tr[data-path="${path}"], tr[data-path="${own}"]`,
           columns: STACKED_COLUMNS,
         }
       )
       for (const row of rows) {
         boundedRows.push({
           screen: screen.name,
+          kind: row.kind,
           switchText: row.switchText,
           height: row.height,
         })
@@ -563,6 +705,7 @@ test.describe("layout", () => {
     ).toEqual(
       [
         `inventory 활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
+        `inventory 활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
         "secret detail 버전",
         "secret detail 버전",
         "secret detail 버전",
@@ -575,17 +718,23 @@ test.describe("layout", () => {
       expect(cell.own, name).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
     }
     for (const row of boundedRows) {
-      const name = `${row.screen} row ${row.switchText ?? "without a switch"}`
-      expect(row.height, name).toBeLessThanOrEqual(STACKED_ROW_MAX_PX)
+      const name = `${row.screen} ${row.kind} row ${row.switchText ?? "without a switch"}`
+      const bound =
+        row.kind === "own" ? OWN_SECRET_ROW_MAX_PX : STACKED_ROW_MAX_PX
+      expect(row.height, name).toBeLessThanOrEqual(bound)
     }
     // This test's secret, newest first: the inactive newer version (활성화), the active one,
-    // the older one it replaced (롤백); and its inventory row. Both switches were the rows'
-    // widest content, so both are measured.
-    expect(boundedRows.map((row) => [row.screen, row.switchText])).toEqual([
-      ["inventory", null],
-      ["secret detail", "활성화"],
-      ["secret detail", null],
-      ["secret detail", "롤백"],
+    // the older one it replaced (롤백); and on the inventory its group's row, its row and
+    // the own-secret row. Both switches were the rows' widest content, so both are measured.
+    expect(
+      boundedRows.map((row) => [row.screen, row.kind, row.switchText])
+    ).toEqual([
+      ["inventory", "group", null],
+      ["inventory", "path", null],
+      ["inventory", "own", null],
+      ["secret detail", "version", "활성화"],
+      ["secret detail", "version", null],
+      ["secret detail", "version", "롤백"],
     ])
     // Both densities were measured: the audit table is the compact one.
     expect([...densities].sort()).toEqual(["compact", "default"])

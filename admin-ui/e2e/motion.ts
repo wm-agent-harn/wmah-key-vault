@@ -4,7 +4,7 @@
 // on requestAnimationFrame: in the headless shell frames arrive on time when the page is
 // idle and late under paint load, so a frame clock would time the load, not the transition.
 
-import type { Page } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 
 import {
   MOTION_RANGES_MS,
@@ -176,4 +176,67 @@ export async function roleMs(page: Page, role: string): Promise<number> {
   const time = value.match(/^(\d*\.?\d+)(ms|s)$/)
   if (time === null) throw new Error(`${role} is not a time: "${value}"`)
   return Number(time[1]) * (time[2] === "s" ? 1000 : 1)
+}
+
+/**
+ * Holds every animation's clock still — the document timeline's playback rate set to 0
+ * through CDP — so a transition the next action starts waits at its start until a test
+ * seeks it, however late the test's next step reaches the page. Call what it returns to let
+ * time run again.
+ */
+export async function freezeAnimations(
+  page: Page
+): Promise<() => Promise<void>> {
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send("Animation.enable")
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 0 })
+  return async () => {
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 })
+    await cdp.detach()
+  }
+}
+
+export type Transition = { property: string; duration: number }
+
+/** Every CSS transition on or under the elements `locator` matches. */
+export async function transitionsOf(locator: Locator): Promise<Transition[]> {
+  return await locator.evaluateAll((elements) =>
+    elements
+      .flatMap((element) => element.getAnimations({ subtree: true }))
+      .filter((animation) => animation instanceof CSSTransition)
+      .map((animation) => ({
+        property: (animation as CSSTransition).transitionProperty,
+        duration: Number(animation.effect?.getTiming().duration ?? 0),
+      }))
+  )
+}
+
+/**
+ * Pauses every animation on or under the elements `locator` matches and moves it to
+ * `fraction` of its duration; returns how many it moved.
+ */
+export async function seekTransitions(
+  locator: Locator,
+  fraction: number
+): Promise<number> {
+  return await locator.evaluateAll((elements, at) => {
+    const animations = elements.flatMap((element) =>
+      element.getAnimations({ subtree: true })
+    )
+    for (const animation of animations) {
+      animation.pause()
+      animation.currentTime =
+        Number(animation.effect?.getTiming().duration ?? 0) * at
+    }
+    return animations.length
+  }, fraction)
+}
+
+/** Finishes every animation on or under the elements `locator` matches. */
+export async function finishTransitions(locator: Locator) {
+  await locator.evaluateAll((elements) => {
+    for (const element of elements)
+      for (const animation of element.getAnimations({ subtree: true }))
+        animation.finish()
+  })
 }

@@ -143,9 +143,32 @@ export async function apiWrite(
   return await response.json()
 }
 
+/** An env no other spec (or earlier run against the same lane) uses. */
+function uniqueEnv(): string {
+  return `e2e-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
 /** A path no other spec (or earlier run against the same lane) uses. */
 export function uniquePath(service: string, name = "TOKEN"): string {
-  return `e2e-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}/${service}/${name}`
+  return `${uniqueEnv()}/${service}/${name}`
+}
+
+// The inventory lists every path under its group, env/service (views/inventory.tsx).
+export type Group = { env: string; service: string; key: string }
+
+/** An inventory group no other spec uses: paths made with pathIn share it. */
+export function uniqueGroup(service: string): Group {
+  const env = uniqueEnv()
+  return { env, service, key: `${env}/${service}` }
+}
+
+export function pathIn(group: Group, name: string): string {
+  return `${group.key}/${name}`
+}
+
+/** The inventory group a path is listed under: its env and service. */
+export function groupKeyOf(path: string): string {
+  return path.split("/").slice(0, 2).join("/")
 }
 
 /** A value that cannot occur anywhere by accident, so "absent" is a real check. */
@@ -181,6 +204,37 @@ export async function signIn(
   await page.getByLabel("비밀번호").fill(OPERATORS[user])
   await page.getByRole("button", { name: "로그인" }).click()
   await expect(page.getByTestId("signed-in-user")).toHaveText(user)
+}
+
+/** Opens the inventory group holding `path`, unless it is open, and waits until its rows
+ * have finished opening. */
+export async function expandGroupOf(page: Page, path: string) {
+  const key = groupKeyOf(path)
+  const toggle = page.locator(`tr[data-group="${key}"] button[aria-expanded]`)
+  if ((await toggle.getAttribute("aria-expanded")) === "false") {
+    await toggle.click()
+  }
+  await expect(page.locator(`tr[data-path="${path}"]`)).toBeVisible()
+  await expect
+    .poll(() =>
+      page
+        .locator(`tr[data-group-of="${key}"]`)
+        .evaluateAll(
+          (rows) =>
+            rows
+              .flatMap((row) => row.getAnimations({ subtree: true }))
+              .filter((animation) => animation.playState === "running").length
+        )
+    )
+    .toBe(0)
+}
+
+/** Opens every inventory group with 모두 펼치기. */
+export async function expandAllGroups(page: Page) {
+  await page.getByRole("button", { name: "모두 펼치기" }).click()
+  await expect(
+    page.locator('tr[data-group][data-expanded="false"]')
+  ).toHaveCount(0)
 }
 
 // The open alert dialog's text, sampled while it closes (traceDialogWhileClosing).

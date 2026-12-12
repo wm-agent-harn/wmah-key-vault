@@ -4,6 +4,7 @@ import { INVENTORY_PATH, OVERVIEW_PATH } from "../src/lib/constants.ts"
 import {
   apiSignIn,
   apiWrite,
+  expandGroupOf,
   expect,
   expectAdminEvent,
   settle,
@@ -178,7 +179,7 @@ test.describe("list reads are kept for the session", () => {
     await expect(palette).toBeHidden()
     // …and it is the inventory screen's list as well.
     await go(page, "인벤토리")
-    await expect(page.locator(`tr[data-path="${detailPath}"]`)).toBeVisible()
+    await expandGroupOf(page, detailPath)
     await settle(page)
     expect(await stream.since(mark)).toEqual([])
   })
@@ -204,6 +205,7 @@ test.describe("list reads are kept for the session", () => {
     await expect(page.getByTestId("write-result")).toContainText("저장됨")
 
     await go(page, "인벤토리")
+    await expandGroupOf(page, path)
     await expect(page.locator(`tr[data-path="${path}"]`)).toContainText(
       "활성 버전 없음"
     )
@@ -220,6 +222,7 @@ test.describe("list reads are kept for the session", () => {
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     const withoutActive = await figure(page, "without-active")
     await go(page, "인벤토리")
+    await expandGroupOf(page, toActivate)
     const row = page.locator(`tr[data-path="${toActivate}"]`)
     await expect(row).toContainText("활성 버전 없음")
 
@@ -237,7 +240,9 @@ test.describe("list reads are kept for the session", () => {
       inactive.version
     )
 
+    // Its group is still open: the open groups outlive the screen (#6).
     await go(page, "인벤토리")
+    await expect(row).toBeVisible()
     await expect(row).toContainText(`활성 ${inactive.version}`)
     await go(page, "개요")
     await expect(page.locator('[data-kpi="without-active"]')).toHaveText(
@@ -252,6 +257,7 @@ test.describe("list reads are kept for the session", () => {
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     const withoutActive = await figure(page, "without-active")
     await go(page, "인벤토리")
+    await expandGroupOf(page, toSwitchOff)
     const row = page.locator(`tr[data-path="${toSwitchOff}"]`)
     await expect(row).toContainText(`활성 ${active.version}`)
 
@@ -263,6 +269,7 @@ test.describe("list reads are kept for the session", () => {
     await expect(page.locator("tr[data-active=true]")).toHaveCount(0)
 
     await go(page, "인벤토리")
+    await expect(row).toBeVisible()
     await expect(row).toContainText("활성 버전 없음")
     await go(page, "개요")
     await expect(page.locator('[data-kpi="without-active"]')).toHaveText(
@@ -276,8 +283,8 @@ test.describe("list reads are kept for the session", () => {
     stream,
   }) => {
     await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    await expandGroupOf(page, detailPath)
     const row = page.locator(`tr[data-path="${detailPath}"]`)
-    await expect(row).toBeVisible()
 
     for (const entry of ["first", "second"]) {
       await settle(page)
@@ -292,6 +299,7 @@ test.describe("list reads are kept for the session", () => {
         ]),
         `${entry} entry`
       ).toEqual([["inspect", detailPath]])
+      // Opened once: its group is still open on every return (#6).
       await go(page, "인벤토리")
       await expect(row).toBeVisible()
     }

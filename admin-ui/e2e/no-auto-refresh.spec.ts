@@ -5,6 +5,7 @@ import {
   apiSignIn,
   apiWrite,
   expect,
+  groupKeyOf,
   settle,
   signIn,
   test,
@@ -76,7 +77,8 @@ test.describe("no automatic re-reads", () => {
     {
       name: "inventory",
       hash: "#/inventory",
-      ready: `tr[data-path="${path}"]`,
+      // The path's group row: its rows start collapsed.
+      ready: `tr[data-group="${groupKeyOf(path)}"]`,
       seriesReads: 0,
     },
     {

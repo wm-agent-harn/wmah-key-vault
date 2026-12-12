@@ -4,28 +4,37 @@ import { ROUTE_PENDING_ATTR, SENSITIVE_ATTR } from "../src/lib/constants.ts"
 import {
   apiSignIn,
   apiWrite,
+  expandGroupOf,
   expect,
+  pathIn,
   settle,
   signIn,
   test,
+  uniqueGroup,
   uniquePath,
   uniqueValue,
   type Written,
 } from "./fixtures.ts"
 import { OPERATORS } from "./lane.ts"
 import {
+  finishTransitions,
+  freezeAnimations,
   goBack,
   motionLog,
   recordMotion,
   roleMs,
   ROUTE_TRANSITION_MAX_MS,
+  seekTransitions,
   setHash,
+  transitionsOf,
   transitionsSettled,
   type TransitionRecord,
 } from "./motion.ts"
 
 // Route changes cross-fade through one view transition (#29, #30, AC6), a revealed value is
-// in no frame of the screen being left (D12), and reduced motion turns it all off (#32).
+// in no frame of the screen being left (D12), one inventory group opens and closes over its
+// role while opening or closing every group is instant (#37), and reduced motion turns it
+// all off (#32).
 
 const path = uniquePath("wmah-motion")
 const value = uniqueValue("motion")
@@ -65,7 +74,11 @@ function routeChanges(page: Page) {
     },
     {
       how: "path link 인벤토리 → 시크릿",
-      act: () => page.locator(`tr[data-path="${path}"] a`).click(),
+      // The link is in the path's group; a group already open stays so (#6).
+      act: async () => {
+        await expandGroupOf(page, path)
+        await page.locator(`tr[data-path="${path}"] a`).click()
+      },
       ready: READY.secret,
     },
     {
@@ -129,6 +142,8 @@ test.describe("motion", () => {
       await setHash(page, hash)
       await expect(page.locator("main h1").first()).toBeVisible()
       await transitionsSettled(page)
+      // Opened here, so the path link below is one click: no group opens during the round.
+      if (hash === "#/inventory") await expandGroupOf(page, path)
     }
     await setHash(page, "#/overview")
     await expect(page.locator(READY.overview)).toBeVisible()
@@ -325,6 +340,93 @@ test.describe("motion", () => {
     for (const record of await transitionsSince(page, before))
       for (const visibility of record.sensitiveAtCall)
         expect(visibility).toBe("hidden")
+  })
+
+  test("one group opens and closes over the group-toggle role, and 모두 펼치기 and 모두 접기 start no transition (#37)", async ({
+    page,
+    lane,
+  }) => {
+    const group = uniqueGroup("wmah-motion-group")
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    for (const name of ["FIRST", "SECOND"])
+      await apiWrite(bob, pathIn(group, name), uniqueValue("group"), true)
+    await bob.context.dispose()
+    await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    const toggle = page.locator(`tr[data-group="${group.key}"] button`)
+    const rows = page.locator(`tr[data-group-of="${group.key}"]`)
+    // The group's own row and its path rows: everything one toggle moves.
+    const moved = page.locator(
+      `tr[data-group="${group.key}"], tr[data-group-of="${group.key}"]`
+    )
+    const table = page.getByRole("region", { name: "인벤토리 표" })
+    const animationsIn = () =>
+      table.evaluate(
+        (element) => element.getAnimations({ subtree: true }).length
+      )
+    const heights = () =>
+      rows.evaluateAll((list) =>
+        list.map((row) => row.getBoundingClientRect().height)
+      )
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    const toggleMs = await roleMs(page, "--motion-group-toggle")
+    // What a toggle animates: the rows' opacity, visibility and bottom border, the cells'
+    // padding and height, and each cell's reveal wrapper.
+    const animated = [
+      "opacity",
+      "visibility",
+      "border-bottom-width",
+      "padding-top",
+      "padding-bottom",
+      "height",
+      "grid-template-rows",
+    ]
+
+    // Every clock held, so each transition waits at its start until it is seeked.
+    let thaw = await freezeAnimations(page)
+    await toggle.click()
+    const opening = await transitionsOf(moved)
+    expect(opening.map((item) => item.property)).toEqual(
+      expect.arrayContaining(animated)
+    )
+    for (const item of opening)
+      expect(item.duration, `open: ${item.property}`).toBe(toggleMs)
+    expect(await seekTransitions(moved, 0.5)).toBe(opening.length)
+    const [half] = await heights()
+    await finishTransitions(moved)
+    const [full] = await heights()
+    // Halfway open, the first row is part of its height: it grows, it does not jump.
+    expect(half).toBeGreaterThan(0)
+    expect(half).toBeLessThan(full)
+
+    await toggle.click()
+    const closing = await transitionsOf(moved)
+    expect(closing.map((item) => item.property)).toEqual(
+      expect.arrayContaining(animated)
+    )
+    for (const item of closing)
+      expect(item.duration, `close: ${item.property}`).toBe(toggleMs)
+    await thaw()
+    // Closed once the transitions have run out: no height, collapsed.
+    await expect.poll(async () => (await transitionsOf(moved)).length).toBe(0)
+    const closed = await heights()
+    expect(closed.reduce((sum, height) => sum + height, 0)).toBeLessThan(1)
+    await expect(rows.first()).toHaveCSS("visibility", "collapse")
+
+    // 모두 펼치기 and 모두 접기: every row at once, no transition at all.
+    thaw = await freezeAnimations(page)
+    for (const name of ["모두 펼치기", "모두 접기"]) {
+      await page.getByRole("button", { name }).click()
+      expect(await animationsIn(), name).toBe(0)
+    }
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+
+    // Under reduced motion one group's toggle is instant too.
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await toggle.click()
+    await expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(await animationsIn(), "reduced motion").toBe(0)
+    await expect(rows.first()).toBeVisible()
+    await thaw()
   })
 
   test("under reduced motion a route change runs no animation or transition", async ({
