@@ -3,6 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query"
 
 import { AppShell } from "@/components/app-shell"
 import { ErrorAlert } from "@/components/error-alert"
+import { InventoryExpansionProvider } from "@/components/inventory-expansion"
 import { Spinner } from "@/components/ui/spinner"
 import { Toaster } from "@/components/ui/toast"
 import { ROUTE_PENDING_ATTR, TOAST_TIMEOUT_MS } from "@/lib/constants"
@@ -38,24 +39,29 @@ function Screen({ route }: { route: Route }) {
  */
 const SignedInShell = React.memo(function SignedInShell({
   route,
+  user,
 }: {
   route: Route
+  user: string
 }) {
   return (
-    <AppShell route={route}>
-      {/* Keyed by the route so leaving a screen drops its local state (a typed value,
-          a revealed one) rather than carrying it to the next secret. The boundary is the
-          keyed element, so a route change is an exit of the old screen and an enter of
-          the new one; nothing else in a screen animates through it (default none). */}
-      <React.ViewTransition
-        key={JSON.stringify(route)}
-        enter="route-enter"
-        exit="route-exit"
-        default="none"
-      >
-        <Screen route={route} />
-      </React.ViewTransition>
-    </AppShell>
+    // The open inventory groups outlive a screen's remount but not its operator (#6).
+    <InventoryExpansionProvider key={user}>
+      <AppShell route={route}>
+        {/* Keyed by the route so leaving a screen drops its local state (a typed value,
+            a revealed one) rather than carrying it to the next secret. The boundary is the
+            keyed element, so a route change is an exit of the old screen and an enter of
+            the new one; nothing else in a screen animates through it (default none). */}
+        <React.ViewTransition
+          key={JSON.stringify(route)}
+          enter="route-enter"
+          exit="route-exit"
+          default="none"
+        >
+          <Screen route={route} />
+        </React.ViewTransition>
+      </AppShell>
+    </InventoryExpansionProvider>
   )
 })
 
@@ -91,7 +97,7 @@ function Root() {
     case "signed-out":
       return <LoginView reason={state.reason} />
     case "signed-in":
-      return <SignedInShell route={route} />
+      return <SignedInShell route={route} user={state.session.user} />
   }
 }
 

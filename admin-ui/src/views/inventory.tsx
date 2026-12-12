@@ -4,10 +4,12 @@ import {
   ArrowDownIcon,
   ArrowUpDownIcon,
   ArrowUpIcon,
+  ChevronRightIcon,
   KeyRoundIcon,
 } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
+import { useInventoryExpansion } from "@/components/inventory-expansion"
 import { PageHeader, RefreshButton } from "@/components/page-header"
 import { ActiveBadge, OwnSecretBadge } from "@/components/secret-badges"
 import { Status } from "@/components/status"
@@ -29,16 +31,28 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { SecretView } from "@/lib/api-types"
-import { DISPLAY_TIME_ZONE_TAG, ROTATION_AGE_WARN_DAYS } from "@/lib/constants"
+import { presetOf } from "@/lib/audit-range"
+import {
+  DISPLAY_TIME_ZONE_TAG,
+  INSTANT_ATTR,
+  LEDGER_SERIES_PRESET,
+  ROTATION_AGE_WARN_DAYS,
+} from "@/lib/constants"
 import { formatTimestamp, rotationAgeDays, rotationAgeWarn } from "@/lib/format"
+import {
+  groupInventory,
+  pathRowId,
+  type AgeSort,
+  type InventoryGroup,
+} from "@/lib/inventory-groups"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
 import { cn } from "@/lib/utils"
 import { useApi } from "@/session"
 
-// 활성 후 경과일's sort: none → descending (oldest activation first) → ascending.
-type AgeSort = "none" | "descending" | "ascending"
+// The window of the 7일 활동 column: the overview ledger's preset, the same 7 days (#11).
+const SERIES_PRESET = presetOf(LEDGER_SERIES_PRESET)
+
 const NEXT_SORT: Record<AgeSort, AgeSort> = {
   none: "descending",
   descending: "ascending",
@@ -48,18 +62,6 @@ const SORT_ICON = {
   none: ArrowUpDownIcon,
   descending: ArrowDownIcon,
   ascending: ArrowUpIcon,
-}
-
-/** Sorted on the activation instant itself; paths with no active version always last. */
-function sortByAge(secrets: SecretView[], sort: AgeSort): SecretView[] {
-  if (sort === "none") return secrets
-  const older = sort === "descending" ? 1 : -1
-  return [...secrets].sort((a, b) => {
-    if (a.activated_at === null || b.activated_at === null) {
-      return Number(a.activated_at === null) - Number(b.activated_at === null)
-    }
-    return older * (Date.parse(a.activated_at) - Date.parse(b.activated_at))
-  })
 }
 
 // A long path may break only after a "/", so the table fits a desktop window without
@@ -99,6 +101,88 @@ function RotationAge({ days }: { days: number | null }) {
   )
 }
 
+/** A path row cell's content, in the wrapper that closes to no height with its group
+ * (index.css, #37). */
+function RowReveal({ children }: { children?: React.ReactNode }) {
+  return (
+    <div data-slot="row-reveal">
+      <div>{children}</div>
+    </div>
+  )
+}
+
+/**
+ * A group's row: the key that opens and closes it, how many paths it holds and how many
+ * of them have no active version or an old one. One line by design (#26b): nothing in it
+ * wraps, so it is never taller than a path row.
+ */
+function GroupRow({
+  group,
+  open,
+  readAt,
+  onToggle,
+}: {
+  group: InventoryGroup
+  open: boolean
+  readAt: number
+  onToggle: () => void
+}) {
+  const off = group.secrets.filter(
+    (secret) => secret.active_version === null
+  ).length
+  const aged = group.secrets.filter((secret) =>
+    rotationAgeWarn(rotationAgeDays(secret.activated_at, readAt))
+  ).length
+  const versions = group.secrets.reduce(
+    (sum, secret) => sum + secret.versions.length,
+    0
+  )
+  return (
+    <TableRow data-group={group.key} data-expanded={open}>
+      <TableCell>
+        <div className="flex items-center gap-2">
+          {/* A disclosure in a native table, an ordinary Tab stop (#3); its name is the
+              key. The rows it controls stay in the DOM while closed. */}
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={group.secrets
+              .map((secret) => pathRowId(secret.path))
+              .join(" ")}
+            className="inline-flex min-h-6 items-center gap-1 font-mono underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            onClick={onToggle}
+          >
+            <ChevronRightIcon
+              aria-hidden="true"
+              data-slot="group-chevron"
+              className={cn("size-4 shrink-0", open && "rotate-90")}
+            />
+            {group.key}
+          </button>
+          <span className="text-muted-foreground">
+            경로 {group.secrets.length}개
+          </span>
+        </div>
+      </TableCell>
+      <TableCell>
+        <div className="flex gap-1">
+          {off > 0 && <Status kind="off">활성 버전 없음 {off}</Status>}
+          {aged > 0 && (
+            <Status kind="warning">
+              {ROTATION_AGE_WARN_DAYS}일 넘음 {aged}
+            </Status>
+          )}
+        </div>
+      </TableCell>
+      {/* 7일 활동: drawn from the path series (#115 S4). */}
+      <TableCell />
+      <TableCell className="text-right tabular-nums">{versions}</TableCell>
+      <TableCell />
+      <TableCell />
+    </TableRow>
+  )
+}
+
 export function InventoryView() {
   const api = useApi()
   // Read once per session, then on 새로고침 or after a change made here (lib/query.ts).
@@ -110,6 +194,27 @@ export function InventoryView() {
   })
   const [ageSort, setAgeSort] = React.useState<AgeSort>("none")
   const SortIcon = SORT_ICON[ageSort]
+  const { expanded, toggle, setExpanded } = useInventoryExpansion()
+  const groups = inventory.isSuccess
+    ? groupInventory(inventory.data.secrets, ageSort)
+    : []
+
+  // 모두 펼치기 and 모두 접기 move every row at once, more than any frame budget allows at
+  // a real inventory's size (plan §2 V3), so they are instant: the click marks the table,
+  // which turns its transitions off; once the new rows are committed, a style read takes
+  // the change with them off, and only then is the mark removed (as theme-provider.tsx
+  // does for a theme change). A single group's toggle leaves no mark and animates.
+  const table = React.useRef<HTMLTableElement>(null)
+  React.useLayoutEffect(() => {
+    const element = table.current
+    if (element === null || !element.hasAttribute(INSTANT_ATTR)) return
+    void getComputedStyle(element).opacity
+    element.removeAttribute(INSTANT_ATTR)
+  }, [expanded])
+  const setAll = (keys: string[]) => {
+    table.current?.setAttribute(INSTANT_ATTR, "")
+    setExpanded(keys)
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -139,85 +244,135 @@ export function InventoryView() {
         </Empty>
       )}
       {inventory.isSuccess && inventory.data.secrets.length > 0 && (
-        <Table scrollLabel="인벤토리 표">
-          <TableCaption>
-            경로{" "}
-            <span data-testid="inventory-count">
-              {inventory.data.secrets.length}
-            </span>
-            개 · ⌘K 로 경로 검색
-          </TableCaption>
-          <TableHeader>
-            <TableRow>
-              <TableHead>경로</TableHead>
-              <TableHead>상태</TableHead>
-              <TableHead className="text-right">버전 수</TableHead>
-              <TableHead>활성화 시각 {DISPLAY_TIME_ZONE_TAG}</TableHead>
-              <TableHead aria-sort={ageSort}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="-ml-2.5"
-                  onClick={() => setAgeSort(NEXT_SORT[ageSort])}
-                >
-                  활성 후 경과일
-                  <SortIcon data-icon="inline-end" aria-hidden="true" />
-                </Button>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {sortByAge(inventory.data.secrets, ageSort).map((secret) => (
-              <TableRow
-                key={secret.path}
-                data-path={secret.path}
-                data-own-secret={secret.own_secret}
-                data-activated-at={secret.activated_at ?? ""}
-              >
-                <TableCell className="font-mono whitespace-normal">
-                  <a
-                    className="underline-offset-4 hover:underline"
-                    href={routeHref({
-                      name: "secret",
-                      secret: secretRefFromPath(secret.path),
-                    })}
+        <div className="flex flex-col gap-2">
+          {/* Above the table, not in its header (plan §2 V1): the header rows keep their
+              40 px and their column names. */}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setAll(groups.map((group) => group.key))}
+            >
+              모두 펼치기
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setAll([])}>
+              모두 접기
+            </Button>
+          </div>
+          <Table ref={table} scrollLabel="인벤토리 표">
+            <TableCaption>
+              묶음 {groups.length}개 · 경로{" "}
+              <span data-testid="inventory-count">
+                {inventory.data.secrets.length}
+              </span>
+              개 · ⌘K 로 경로 검색
+            </TableCaption>
+            <TableHeader>
+              <TableRow>
+                <TableHead>경로</TableHead>
+                <TableHead>상태</TableHead>
+                <TableHead>{SERIES_PRESET.label} 활동</TableHead>
+                <TableHead className="text-right">버전 수</TableHead>
+                <TableHead>활성화 시각 {DISPLAY_TIME_ZONE_TAG}</TableHead>
+                <TableHead aria-sort={ageSort}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="-ml-2.5"
+                    onClick={() => setAgeSort(NEXT_SORT[ageSort])}
                   >
-                    <PathText path={secret.path} />
-                  </a>
-                </TableCell>
-                <TableCell>
-                  <div className="flex flex-wrap gap-1">
-                    <ActiveBadge activeVersion={secret.active_version} />
-                    {secret.own_secret && <OwnSecretBadge />}
-                  </div>
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {secret.versions.length}
-                </TableCell>
-                <TableCell>
-                  {/* Who activated sits under when, as in the versions table: one column
-                      fewer keeps the age column on a desktop screen. */}
-                  {formatTimestamp(secret.activated_at)}
-                  {secret.activated_by !== null && (
-                    <div className="text-xs text-muted-foreground">
-                      <span className="sr-only">활성화한 사람 </span>
-                      {secret.activated_by}
-                    </div>
-                  )}
-                </TableCell>
-                <TableCell>
-                  {/* Measured at the read the table shows, not at render. */}
-                  <RotationAge
-                    days={rotationAgeDays(
-                      secret.activated_at,
-                      inventory.dataUpdatedAt
-                    )}
-                  />
-                </TableCell>
+                    활성 후 경과일
+                    <SortIcon data-icon="inline-end" aria-hidden="true" />
+                  </Button>
+                </TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {groups.map((group) => {
+                const open = expanded.has(group.key)
+                return (
+                  <React.Fragment key={group.key}>
+                    <GroupRow
+                      group={group}
+                      open={open}
+                      readAt={inventory.dataUpdatedAt}
+                      onToggle={() => toggle(group.key)}
+                    />
+                    {/* Rendered closed too, so they size the columns and opening a group
+                      moves none (#3); closed, they take no height and no focus. */}
+                    {group.secrets.map((secret) => (
+                      <TableRow
+                        key={secret.path}
+                        id={pathRowId(secret.path)}
+                        data-path={secret.path}
+                        data-own-secret={secret.own_secret}
+                        data-activated-at={secret.activated_at ?? ""}
+                        data-group-of={group.key}
+                        data-collapsed={!open}
+                      >
+                        {/* Indented to where the key starts, past its chevron. */}
+                        <TableCell className="pl-8 font-mono whitespace-normal">
+                          <RowReveal>
+                            <a
+                              className="underline-offset-4 hover:underline"
+                              href={routeHref({
+                                name: "secret",
+                                secret: secretRefFromPath(secret.path),
+                              })}
+                            >
+                              <PathText path={secret.path} />
+                            </a>
+                          </RowReveal>
+                        </TableCell>
+                        <TableCell>
+                          <RowReveal>
+                            <div className="flex flex-wrap gap-1">
+                              <ActiveBadge
+                                activeVersion={secret.active_version}
+                              />
+                              {secret.own_secret && <OwnSecretBadge />}
+                            </div>
+                          </RowReveal>
+                        </TableCell>
+                        {/* 7일 활동: drawn from the path series (#115 S4). */}
+                        <TableCell>
+                          <RowReveal />
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          <RowReveal>{secret.versions.length}</RowReveal>
+                        </TableCell>
+                        <TableCell>
+                          <RowReveal>
+                            {/* Who activated sits under when, as in the versions table: one
+                              column fewer keeps the age column on a desktop screen. */}
+                            {formatTimestamp(secret.activated_at)}
+                            {secret.activated_by !== null && (
+                              <div className="text-xs text-muted-foreground">
+                                <span className="sr-only">활성화한 사람 </span>
+                                {secret.activated_by}
+                              </div>
+                            )}
+                          </RowReveal>
+                        </TableCell>
+                        <TableCell>
+                          <RowReveal>
+                            {/* Measured at the read the table shows, not at render. */}
+                            <RotationAge
+                              days={rotationAgeDays(
+                                secret.activated_at,
+                                inventory.dataUpdatedAt
+                              )}
+                            />
+                          </RowReveal>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </React.Fragment>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </div>
       )}
     </div>
   )

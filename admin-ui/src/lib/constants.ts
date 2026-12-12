@@ -107,6 +107,11 @@ export const TOAST_TIMEOUT_MS = 5000
 export const ROUTE_PENDING_ATTR = "data-route-pending"
 export const SENSITIVE_ATTR = "data-sensitive"
 
+// 모두 펼치기 and 모두 접기 mark the inventory table with INSTANT_ATTR for the one commit
+// that opens or closes every group; index.css turns every transition under it off, so the
+// change is instant (#37 animates a single group only). A source rule checks the name.
+export const INSTANT_ATTR = "data-instant"
+
 // The decided range of each motion role index.css defines, in ms — inclusive bounds a
 // source rule checks the stylesheet against: a route change's exit and enter 110–150 (#30),
 // content replacing its skeleton Carbon's fast-02, 110 (#36), one group's open or close

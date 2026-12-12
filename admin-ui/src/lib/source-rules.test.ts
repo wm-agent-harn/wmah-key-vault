@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  INSTANT_ATTR,
   MOTION_RANGES_MS,
   ROUTE_PENDING_ATTR,
   SENSITIVE_ATTR,
@@ -331,6 +332,26 @@ describe("source rules", () => {
       rules.get("::view-transition-group(*), ::view-transition-new(*)")
     ).toBe(off)
     expect(rules.get("::view-transition-old(*)")).toBe(`${off} opacity: 0;`)
+  })
+
+  it("keeps Web Storage to the theme alone; the open inventory groups are memory only (#6)", () => {
+    const hits = Object.entries(SOURCES)
+      .filter(([, text]) => /\b(?:localStorage|sessionStorage)\b/.test(text))
+      .map(([file]) => file)
+    expect(hits).toEqual(["/src/components/theme-provider.tsx"])
+  })
+
+  it("turns every transition off under the instant mark, by constants.ts's name (#37)", () => {
+    expect(INDEX_CSS).toMatch(
+      new RegExp(
+        `\\[${literal(INSTANT_ATTR)}\\]\\s+\\*\\s*\\{\\s*transition:\\s*none\\s*!important;?\\s*\\}`
+      )
+    )
+    const spelled = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/lib/constants.ts")
+      .filter(([, text]) => text.includes(INSTANT_ATTR))
+      .map(([file]) => file)
+    expect(spelled).toEqual([])
   })
 
   it("hides sensitive nodes while a route is pending, by constants.ts's names", () => {

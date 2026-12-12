@@ -224,6 +224,66 @@
   visibility: hidden;
 }
 
+/* #37 (plan D7, D8): one inventory group opens and closes over --motion-group-toggle,
+   entrance easing as it opens and exit as it closes. Its path rows grow and shrink rather
+   than jump: their opacity and bottom border, their cells' padding and height, and each
+   cell's row-reveal wrapper, a one-row grid from 0fr to 1fr whose content is clipped with
+   room for a focus ring. visibility turns visible as an open starts and collapse as a close
+   ends, so a closed row takes no height, no focus and no place in the accessibility tree,
+   yet still sizes the columns: opening a group moves no column. The group row's own
+   colours and its chevron follow the same role. */
+tr[data-group],
+tr[data-group-of],
+tr[data-group-of] > td,
+[data-slot="row-reveal"],
+[data-slot="group-chevron"] {
+  transition-duration: var(--motion-group-toggle);
+  transition-timing-function: var(--motion-ease-entrance);
+}
+tr[data-group-of] {
+  transition-property:
+    opacity, visibility, border-bottom-width, background-color;
+}
+tr[data-group-of] > td {
+  transition-property: padding-top, padding-bottom, height;
+}
+[data-slot="row-reveal"] {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition-property: grid-template-rows;
+}
+[data-slot="row-reveal"] > * {
+  min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: var(--motion-focus-room);
+}
+[data-slot="group-chevron"] {
+  transition-property: rotate;
+}
+tr[data-collapsed="true"] {
+  opacity: 0;
+  visibility: collapse;
+  border-bottom-width: 0;
+}
+tr[data-collapsed="true"] > td {
+  padding-block: 0;
+  height: 0;
+}
+tr[data-collapsed="true"] [data-slot="row-reveal"] {
+  grid-template-rows: 0fr;
+}
+tr[data-collapsed="true"],
+tr[data-collapsed="true"] > td,
+tr[data-collapsed="true"] [data-slot="row-reveal"],
+[aria-expanded="false"] > [data-slot="group-chevron"] {
+  transition-timing-function: var(--motion-ease-exit);
+}
+/* 모두 펼치기 and 모두 접기 (views/inventory.tsx) are instant: every row at once is more
+   work than a frame allows at a real inventory's size (plan §2 V3). */
+[data-instant] * {
+  transition: none !important;
+}
+
 /* #32 (WCAG 2.3.3): under prefers-reduced-motion every animation and transition here is
    off — the primitives' spinners and pulse, transition-all and transition-colors, the
    toast and dialog motion — and so is the route cross-fade: the new screen shows at once
