@@ -169,25 +169,34 @@ export async function startRedis(workDir: string): Promise<RedisLane> {
 
 export type PostgresLane = { container: string; dsn: string }
 
+// psql as the superuser on the lane's database, stopping at the first error.
+function psqlArgs(container: string): string[] {
+  return [
+    "exec",
+    "-i",
+    container,
+    "psql",
+    "-U",
+    "postgres",
+    "-d",
+    PG_DATABASE,
+    "-v",
+    "ON_ERROR_STOP=1",
+  ]
+}
+
 export function psql(container: string, sql: string): string {
-  return docker(
-    [
-      "exec",
-      "-i",
-      container,
-      "psql",
-      "-U",
-      "postgres",
-      "-d",
-      PG_DATABASE,
-      "-v",
-      "ON_ERROR_STOP=1",
-      "-tA",
-    ],
-    {
-      input: sql,
-    }
-  )
+  return docker([...psqlArgs(container), "-tA"], {
+    input: sql,
+  })
+}
+
+/** A psql session that stays open, reading statements from its stdin as they are written —
+ * for a transaction that must outlive one statement (fixtures.ts auditLock). */
+export function psqlSession(container: string): ChildProcess {
+  return spawn("docker", [...psqlArgs(container), "-q"], {
+    stdio: ["pipe", "ignore", "pipe"],
+  })
 }
 
 export async function startPostgres(migrations: string): Promise<PostgresLane> {

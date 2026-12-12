@@ -44,6 +44,8 @@ let written: Written
 const READY = {
   overview: '[data-kpi="secrets"]',
   inventory: '[data-testid="inventory-count"]',
+  // The inventory with its 7일 활동 drawn (AC4.8: the entry is measured with the cell).
+  inventoryDrawn: '[data-testid="activity-totals"]',
   audit: '[data-testid="audit-row-count"]',
   secret: "tr[data-version]",
 } as const
@@ -60,7 +62,7 @@ function routeChanges(page: Page) {
     {
       how: "menu click 개요 → 인벤토리",
       act: () => menuLink(page, "인벤토리").click(),
-      ready: READY.inventory,
+      ready: READY.inventoryDrawn,
     },
     {
       how: "hash 인벤토리 → 감사",

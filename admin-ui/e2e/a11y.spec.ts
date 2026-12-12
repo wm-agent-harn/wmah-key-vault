@@ -56,8 +56,9 @@ test.describe("accessibility", () => {
 
       await page.getByRole("link", { name: "인벤토리" }).click()
       await expect(page.getByTestId("inventory-count")).toBeVisible()
-      // Settled: the read is over, so 새로고침 is enabled again.
+      // Settled: both reads are over, so 새로고침 is enabled again, and the 7일 활동 is drawn.
       await expect(page.getByRole("button", { name: "새로고침" })).toBeEnabled()
+      await expect(page.getByTestId("activity-totals").first()).toBeVisible()
       await expectAccessible(page, "inventory, every group collapsed")
       await expandGroupOf(page, path)
       await expectAccessible(page, "inventory, one group open")

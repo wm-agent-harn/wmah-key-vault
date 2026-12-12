@@ -93,6 +93,20 @@ export const CUSTOM_BUCKETS_MAX = 48
 // The window behind the overview ledger's sparklines, read in that preset's steps.
 export const LEDGER_SERIES_PRESET: AuditPresetId = "7d"
 
+// The inventory's 7일 활동 spark (components/activity-spark.tsx; plan §4 Encoding, values
+// from its dataviz pass), in SVG user units, which are CSS px at 1×: a 1-unit bar keeps
+// whole device pixels. Each slot is a bar and a gap, so the preset's 29 slots are the 58 px
+// the cell was sized at (plan §15). Reads grow up from one baseline hairline in a 14-unit
+// band, a bucket with any read at least 1 unit tall; a change is a tick 2 units under the
+// baseline, 3 tall. 19 units in all, under the overview sparkline's 24 px, so no row grows.
+export const ACTIVITY_SLOT_PITCH = 2
+export const ACTIVITY_BAR_WIDTH = 1
+export const ACTIVITY_PLOT_HEIGHT = 14
+export const ACTIVITY_BAR_MIN = 1
+export const ACTIVITY_BASELINE_HEIGHT = 1
+export const ACTIVITY_TICK_GAP = 2
+export const ACTIVITY_TICK_HEIGHT = 3
+
 // The version timeline reads each lifecycle action in pages of AUDIT_PAGE_MAX_LIMIT, up to
 // this many pages, and says so when there is more.
 export const VERSION_HISTORY_MAX_PAGES = 5

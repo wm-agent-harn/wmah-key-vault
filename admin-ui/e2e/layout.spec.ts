@@ -85,7 +85,8 @@ const SCREENS = [
   {
     name: "inventory",
     hash: "#/inventory",
-    ready: '[data-testid="inventory-count"]',
+    // Its 7일 활동 drawn: the table at its full width.
+    ready: '[data-testid="activity-totals"]',
   },
   {
     name: "secret detail",
@@ -291,6 +292,8 @@ test.describe("layout", () => {
     await page.setViewportSize({ width: FIT_WIDTH, height: HEIGHT })
     await signIn(page, lane.keyedUrl, "alice", "#/inventory")
     await expandAllGroups(page)
+    // Measured with every 7일 활동 cell drawn.
+    await expect(page.getByTestId("latest-replicated")).toBeVisible()
     const longestKey = (
       await page
         .locator("tr[data-group]")
@@ -320,6 +323,9 @@ test.describe("layout", () => {
     await expect(
       page.locator(`tr[data-group="${groupKeyOf(long)}"]`)
     ).toBeVisible()
+    // Both reads settled: the list and its 7일 활동.
+    await expect(page.getByRole("button", { name: "새로고침" })).toBeEnabled()
+    await expect(page.getByTestId("latest-replicated")).toBeVisible()
     await expandAllGroups(page)
 
     // Precondition that makes the checks able to fail: a phone-wide window scrolls it.

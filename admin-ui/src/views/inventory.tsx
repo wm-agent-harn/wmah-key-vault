@@ -8,6 +8,12 @@ import {
   KeyRoundIcon,
 } from "lucide-react"
 
+import {
+  activityLabel,
+  ActivitySpark,
+  type ActivityLevel,
+} from "@/components/activity-spark"
+import { LatestReplicated, stepLabel } from "@/components/audit-histogram"
 import { ErrorAlert } from "@/components/error-alert"
 import { useInventoryExpansion } from "@/components/inventory-expansion"
 import { PageHeader, RefreshButton } from "@/components/page-header"
@@ -41,8 +47,11 @@ import {
 import { formatTimestamp, rotationAgeDays, rotationAgeWarn } from "@/lib/format"
 import {
   groupInventory,
+  inventoryActivity,
   pathRowId,
+  type Activity,
   type AgeSort,
+  type InventoryActivity,
   type InventoryGroup,
 } from "@/lib/inventory-groups"
 import { queryKeys } from "@/lib/query"
@@ -101,6 +110,78 @@ function RotationAge({ days }: { days: number | null }) {
   )
 }
 
+/** What the 7일 활동 marks mean (#12), once above the table rather than in every cell. */
+function ActivityLegend() {
+  return (
+    <ul
+      aria-label={`${SERIES_PRESET.label} 활동 범례`}
+      className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
+    >
+      <li className="flex items-center gap-1.5">
+        <span aria-hidden="true" className="h-3 w-0.5 bg-chart-1" />
+        읽기 ({stepLabel(SERIES_PRESET.stepSeconds)})
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span aria-hidden="true" className="h-1 w-0.5 bg-foreground" />
+        변경
+      </li>
+    </ul>
+  )
+}
+
+/**
+ * A row's 7일 활동 (#12–#17): the spark on its level's scale, the totals beside it, and on a
+ * path never read in the window 「7일 읽힘 없음」 — only once the series is read, so the
+ * toolbar shows the newest replicated event beside it (#17). `—` when the read failed
+ * (#23), a still placeholder while it is made.
+ */
+function ActivityCell({
+  activity,
+  max,
+  level,
+  failed,
+}: {
+  activity: Activity | undefined
+  max: number
+  level: ActivityLevel
+  failed: boolean
+}) {
+  if (failed) return <span className="text-muted-foreground">—</span>
+  if (activity === undefined) {
+    return (
+      <span className="text-muted-foreground">
+        …<span className="sr-only">{SERIES_PRESET.label} 활동 읽는 중</span>
+      </span>
+    )
+  }
+  const sum = (counts: number[]) => counts.reduce((total, n) => total + n, 0)
+  const reads = sum(activity.reads)
+  return (
+    <span className="inline-flex items-center gap-2">
+      <ActivitySpark
+        reads={activity.reads}
+        changes={activity.changes}
+        max={max}
+        level={level}
+      />
+      <span data-testid="activity-totals" className="text-xs tabular-nums">
+        읽기 {reads} · 변경 {sum(activity.changes)}
+      </span>
+      <span className="sr-only">
+        {activityLabel(
+          activity.reads,
+          activity.changes,
+          SERIES_PRESET.label,
+          SERIES_PRESET.stepSeconds
+        )}
+      </span>
+      {level === "path" && reads === 0 && (
+        <Status kind="neutral">{SERIES_PRESET.label} 읽힘 없음</Status>
+      )}
+    </span>
+  )
+}
+
 /** A path row cell's content, in the wrapper that closes to no height with its group
  * (index.css, #37). */
 function RowReveal({ children }: { children?: React.ReactNode }) {
@@ -120,11 +201,15 @@ function GroupRow({
   group,
   open,
   readAt,
+  activity,
+  failed,
   onToggle,
 }: {
   group: InventoryGroup
   open: boolean
   readAt: number
+  activity: InventoryActivity | null
+  failed: boolean
   onToggle: () => void
 }) {
   const off = group.secrets.filter(
@@ -174,8 +259,15 @@ function GroupRow({
           )}
         </div>
       </TableCell>
-      {/* 7일 활동: drawn from the path series (#115 S4). */}
-      <TableCell />
+      {/* Its paths' reads and changes, summed (#7). */}
+      <TableCell>
+        <ActivityCell
+          activity={activity?.groups.get(group.key)}
+          max={activity?.groupMax ?? 0}
+          level="group"
+          failed={failed}
+        />
+      </TableCell>
       <TableCell className="text-right tabular-nums">{versions}</TableCell>
       <TableCell />
       <TableCell />
@@ -213,6 +305,10 @@ export function InventoryView() {
   const groups = inventory.isSuccess
     ? groupInventory(inventory.data.secrets, ageSort)
     : []
+  // Whatever data a failed re-read left, a failed series shows none (#23).
+  const activity = series.isSuccess
+    ? inventoryActivity(groups, series.data)
+    : null
 
   // 모두 펼치기 and 모두 접기 move every row at once, more than any frame budget allows at
   // a real inventory's size (plan §2 V3), so they are instant: the click marks the table,
@@ -265,17 +361,29 @@ export function InventoryView() {
         <div className="flex flex-col gap-2">
           {/* Above the table, not in its header (plan §2 V1): the header rows keep their
               40 px and their column names. */}
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setAll(groups.map((group) => group.key))}
-            >
-              모두 펼치기
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => setAll([])}>
-              모두 접기
-            </Button>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {/* A line of its own, before the legend. */}
+            {series.isError && (
+              <div className="basis-full">
+                <ErrorAlert error={series.error} />
+              </div>
+            )}
+            <ActivityLegend />
+            {series.isSuccess && (
+              <LatestReplicated at={series.data.latest_event_at} />
+            )}
+            <div className="ml-auto flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setAll(groups.map((group) => group.key))}
+              >
+                모두 펼치기
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setAll([])}>
+                모두 접기
+              </Button>
+            </div>
           </div>
           <Table ref={table} scrollLabel="인벤토리 표">
             <TableCaption>
@@ -314,6 +422,8 @@ export function InventoryView() {
                       group={group}
                       open={open}
                       readAt={inventory.dataUpdatedAt}
+                      activity={activity}
+                      failed={series.isError}
                       onToggle={() => toggle(group.key)}
                     />
                     {/* Rendered closed too, so they size the columns and opening a group
@@ -352,9 +462,15 @@ export function InventoryView() {
                             </div>
                           </RowReveal>
                         </TableCell>
-                        {/* 7일 활동: drawn from the path series (#115 S4). */}
                         <TableCell>
-                          <RowReveal />
+                          <RowReveal>
+                            <ActivityCell
+                              activity={activity?.paths.get(secret.path)}
+                              max={activity?.pathMax ?? 0}
+                              level="path"
+                              failed={series.isError}
+                            />
+                          </RowReveal>
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
                           <RowReveal>{secret.versions.length}</RowReveal>

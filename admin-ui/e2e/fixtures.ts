@@ -1,6 +1,8 @@
 // What every spec stands on: the lane, the audit stream read straight from Redis, the
 // browser's traffic, and helpers to sign in and to seed secrets through the real API.
 
+import type { ChildProcess } from "node:child_process"
+import { setTimeout as sleep } from "node:timers/promises"
 import {
   test as base,
   expect,
@@ -27,7 +29,7 @@ import {
   type LaneState,
   type OperatorName,
 } from "./lane.ts"
-import { psql } from "./infra.ts"
+import { psql, psqlSession } from "./infra.ts"
 
 export { expect }
 
@@ -187,6 +189,104 @@ export function pgExec(sql: string): void {
   psql(laneState().pgContainer, sql)
 }
 
+// --- holding the audit table --------------------------------------------------------------
+
+// auditLock: every wait on pg_locks gives up after LOCK_POLL_TIMEOUT_MS, looking every
+// LOCK_POLL_INTERVAL_MS, and fails loudly. PostgreSQL itself ends the holding session once
+// it has sat LOCK_HOLD_MAX_MS idle in its transaction — the lane's 15 s audit statement
+// timeout (config.py DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS) plus a test's own steps — so the
+// table is freed even if the holder outlives the fixture.
+const LOCK_POLL_TIMEOUT_MS = 10_000
+const LOCK_POLL_INTERVAL_MS = 100
+const LOCK_HOLD_MAX_MS = 60_000
+const AUDIT_TABLE = "vault_audit.audit_events"
+
+/** The backends that hold the audit table's ACCESS EXCLUSIVE lock now. */
+function auditTableHolders(): string[] {
+  return pgRows(
+    `select pid from pg_locks where relation = '${AUDIT_TABLE}'::regclass ` +
+      "and mode = 'AccessExclusiveLock' and granted"
+  )
+}
+
+async function untilHolders(what: string, done: (pids: string[]) => boolean) {
+  const deadline = Date.now() + LOCK_POLL_TIMEOUT_MS
+  while (!done(auditTableHolders())) {
+    if (Date.now() > deadline) {
+      throw new Error(`${what} within ${LOCK_POLL_TIMEOUT_MS} ms`)
+    }
+    await sleep(LOCK_POLL_INTERVAL_MS)
+  }
+}
+
+/**
+ * Holds the audit table so every PostgreSQL read of it waits until the backend's statement
+ * timeout cancels it — a real refusal, nothing faked. `release()` may be called any number
+ * of times; the fixture calls it once more when the test ends, whatever happened.
+ */
+export class AuditLock {
+  private readonly container: string
+  private holder: ChildProcess | null = null
+  private pid: string | null = null
+
+  constructor(container: string) {
+    this.container = container
+  }
+
+  async hold(): Promise<void> {
+    if (this.holder !== null) throw new Error("the audit table is already held")
+    const holder = psqlSession(this.container)
+    this.holder = holder
+    let errors = ""
+    holder.stderr?.on("data", (chunk) => (errors += String(chunk)))
+    holder.stdin?.write(
+      `SET idle_in_transaction_session_timeout = '${LOCK_HOLD_MAX_MS}';\n` +
+        `BEGIN;\nLOCK TABLE ${AUDIT_TABLE} IN ACCESS EXCLUSIVE MODE;\n`
+    )
+    try {
+      await untilHolders(
+        "the audit table lock was not granted",
+        (pids) => pids.length === 1
+      )
+    } catch (error) {
+      throw new Error(`${String(error)}; psql said: ${errors || "nothing"}`, {
+        cause: error,
+      })
+    }
+    this.pid = auditTableHolders()[0]
+  }
+
+  async release(): Promise<void> {
+    const holder = this.holder
+    const pid = this.pid
+    this.holder = null
+    this.pid = null
+    if (
+      holder !== null &&
+      holder.exitCode === null &&
+      holder.signalCode === null
+    ) {
+      const exited = new Promise<boolean>((resolve) =>
+        holder.once("exit", () => resolve(true))
+      )
+      holder.stdin?.end("ROLLBACK;\n\\q\n")
+      const ended = await Promise.race([
+        exited,
+        sleep(LOCK_POLL_TIMEOUT_MS).then(() => false),
+      ])
+      if (!ended) {
+        // A holder that lingers: stopped here, and its session ended in PostgreSQL.
+        holder.kill("SIGKILL")
+        if (pid !== null) pgExec(`select pg_terminate_backend(${pid})`)
+      }
+    }
+    await untilHolders(
+      "the audit table lock was not released",
+      (pids) => pids.length === 0
+    )
+  }
+}
+
 // --- the UI ---------------------------------------------------------------------------------
 
 export function appUrl(baseURL: string, hash = ""): string {
@@ -305,6 +405,7 @@ type Fixtures = {
   lane: LaneState
   stream: AuditStream
   traffic: Traffic
+  auditLock: AuditLock
 }
 
 export const test = base.extend<Fixtures>({
@@ -316,6 +417,13 @@ export const test = base.extend<Fixtures>({
     await client.connect()
     await use(new AuditStream(client))
     await client.close()
+  },
+  // Test-scoped: a lock a test still holds is released at its end, so no later spec's
+  // PostgreSQL read waits on it.
+  auditLock: async ({ lane }, use) => {
+    const lock = new AuditLock(lane.pgContainer)
+    await use(lock)
+    await lock.release()
   },
   // Every test records what the browser sent and logged, and ends on two rules that hold
   // everywhere: nothing is ever sent with DELETE, and every state change carries the CSRF

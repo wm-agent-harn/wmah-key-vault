@@ -1,7 +1,7 @@
 // The inventory's groups (#1): every path under its env and service, the first two
 // segments. Pure, so the order rules (#18, #19) are checked without a browser.
 
-import type { SecretView } from "@/lib/api-types"
+import type { AuditPathSeries, SecretView } from "@/lib/api-types"
 
 // 활성 후 경과일's sort: none → descending (oldest activation first) → ascending.
 export type AgeSort = "none" | "descending" | "ascending"
@@ -71,4 +71,58 @@ export function groupInventory(
   return groups.sort(
     (a, b) => byActivation(a.secrets[0], b.secrets[0], sort) || byKey(a, b)
   )
+}
+
+/** One row's 7일 활동: its reads and its changes in each bucket of the series. */
+export type Activity = { reads: number[]; changes: number[] }
+
+export type InventoryActivity = {
+  paths: Map<string, Activity>
+  groups: Map<string, Activity>
+  // Each level's one scale (#13): its largest bucket of reads, at least 1.
+  pathMax: number
+  groupMax: number
+}
+
+/** The largest bucket of reads among `rows`, at least 1 (a level without reads). */
+export function levelMax(rows: Iterable<Activity>): number {
+  let most = 1
+  for (const row of rows) most = Math.max(most, ...row.reads)
+  return most
+}
+
+/**
+ * The path series joined to the inventory's groups (#24): a path the series does not list
+ * had no counted event in the window, so its buckets are zeros; a path the inventory does
+ * not hold is left out; a group sums its own paths, bucket by bucket. Each level shares one
+ * scale over all its rows, closed groups' included (#13).
+ */
+export function inventoryActivity(
+  groups: InventoryGroup[],
+  series: AuditPathSeries
+): InventoryActivity {
+  const listed = new Map(series.paths.map((row) => [row.secret_path, row]))
+  const zeros = () => new Array<number>(series.bucket_count).fill(0)
+  const paths = new Map<string, Activity>()
+  const sums = new Map<string, Activity>()
+  for (const group of groups) {
+    const sum = { reads: zeros(), changes: zeros() }
+    for (const secret of group.secrets) {
+      const row = listed.get(secret.path)
+      const own =
+        row === undefined
+          ? { reads: zeros(), changes: zeros() }
+          : { reads: row.reads, changes: row.changes }
+      paths.set(secret.path, own)
+      own.reads.forEach((count, bucket) => (sum.reads[bucket] += count))
+      own.changes.forEach((count, bucket) => (sum.changes[bucket] += count))
+    }
+    sums.set(group.key, sum)
+  }
+  return {
+    paths,
+    groups: sums,
+    pathMax: levelMax(paths.values()),
+    groupMax: levelMax(sums.values()),
+  }
 }

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest"
 
-import type { SecretView } from "@/lib/api-types"
+import type { AuditPathSeries, SecretView } from "@/lib/api-types"
 import {
   groupInventory,
   groupKeyOf,
+  inventoryActivity,
+  levelMax,
   pathRowId,
   sortByAge,
   type AgeSort,
@@ -112,5 +114,71 @@ describe("inventory groups", () => {
     const ids = paths.map(pathRowId)
     for (const id of ids) expect(id).not.toMatch(/\s/)
     expect(new Set(ids).size).toBe(paths.length)
+  })
+})
+
+describe("inventory activity", () => {
+  // Four buckets: e/g1 holds FIRST (read) and NEVER (only changed); SECOND, THIRD and
+  // NEVER_ONLY have no counted event, so the series does not list them; e/gone/X is in the
+  // series but no longer in the inventory.
+  const series: AuditPathSeries = {
+    since: "2026-12-05T00:00:00.000Z",
+    until: "2026-12-06T00:00:00.000Z",
+    bucket_seconds: 21600,
+    bucket_count: 4,
+    latest_event_at: "2026-12-05T20:00:00.000Z",
+    paths: [
+      { secret_path: "e/g1/FIRST", reads: [4, 0, 1, 0], changes: [0, 1, 0, 0] },
+      { secret_path: "e/g1/NEVER", reads: [0, 0, 0, 0], changes: [2, 0, 0, 1] },
+      { secret_path: "e/gone/X", reads: [9, 9, 9, 9], changes: [9, 9, 9, 9] },
+    ],
+  }
+  const activity = inventoryActivity(groupInventory(INVENTORY, "none"), series)
+
+  it("gives a path the series does not list a zero in every bucket (#24)", () => {
+    expect(activity.paths.get("e/g2/THIRD")).toEqual({
+      reads: [0, 0, 0, 0],
+      changes: [0, 0, 0, 0],
+    })
+    expect(activity.paths.get("e/g1/FIRST")?.reads).toEqual([4, 0, 1, 0])
+  })
+
+  it("leaves out a path the inventory does not hold", () => {
+    expect([...activity.paths.keys()].sort()).toEqual(
+      INVENTORY.map((item) => item.path).sort()
+    )
+    expect(activity.groups.has("e/gone")).toBe(false)
+  })
+
+  it("sums a group's own paths, bucket by bucket (#7)", () => {
+    expect(activity.groups.get("e/g1")).toEqual({
+      reads: [4, 0, 1, 0],
+      changes: [2, 1, 0, 1],
+    })
+    expect(activity.groups.get("e/g3")).toEqual({
+      reads: [0, 0, 0, 0],
+      changes: [0, 0, 0, 0],
+    })
+  })
+
+  it("shares one scale per level: its largest bucket of reads, at least 1 (#13)", () => {
+    // The left-out path's 9 counts nowhere.
+    expect(activity.pathMax).toBe(4)
+    expect(activity.groupMax).toBe(4)
+    const two = inventoryActivity([{ key: "e/g1", secrets: [FIRST, SECOND] }], {
+      ...series,
+      paths: [
+        { secret_path: FIRST.path, reads: [3, 0, 0, 0], changes: [0, 0, 0, 0] },
+        {
+          secret_path: SECOND.path,
+          reads: [2, 1, 0, 0],
+          changes: [0, 0, 0, 0],
+        },
+      ],
+    })
+    expect(two.pathMax).toBe(3)
+    expect(two.groupMax).toBe(5)
+    expect(levelMax([])).toBe(1)
+    expect(levelMax([{ reads: [0, 0], changes: [7, 0] }])).toBe(1)
   })
 })
