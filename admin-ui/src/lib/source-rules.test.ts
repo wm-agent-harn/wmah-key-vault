@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
 
+import { ROUTE_PENDING_ATTR, SENSITIVE_ATTR } from "@/lib/constants"
+
 // Rules about the UI's source text, checked on the text itself. Read through Vite (the app
 // typechecks against `vite/client` only, so no `node:fs`); this file is left out because it
 // holds the forbidden strings as literals.
@@ -7,6 +9,26 @@ const SOURCES = import.meta.glob(
   ["/src/**/*.{ts,tsx}", "!/src/lib/source-rules.test.ts"],
   { query: "?raw", import: "default", eager: true }
 )
+// The one stylesheet, for the rules that tie it to the code.
+const STYLES = import.meta.glob<string>("/src/index.css", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+})
+const INDEX_CSS = STYLES["/src/index.css"]
+
+// Names whose use makes a render a transition: App.tsx alone uses them (#29, #38).
+const TRANSITION_APIS = [
+  "ViewTransition",
+  "useDeferredValue",
+  "startTransition",
+  "useTransition",
+]
+
+/** `text` as a RegExp source that matches it literally. */
+function literal(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
 
 // Red is for real risk only. Every `destructive` in a screen or component (the shadcn
 // primitives in components/ui/ define the variant; they do not choose it), one entry per
@@ -161,5 +183,72 @@ describe("source rules", () => {
     expect(tag, "the key-banner element").not.toBeNull()
     expect(tag?.[0]).toContain("variant={keyBanner.variant}")
     expect(tag?.[0]).not.toMatch(/variant="/)
+  })
+
+  it("reads the stylesheet", () => {
+    expect(INDEX_CSS).toContain('@import "tailwindcss";')
+  })
+
+  it("keys the one route boundary by the route, around the screen alone", () => {
+    const app = SOURCES["/src/App.tsx"]
+    const boundaries = [
+      ...app.matchAll(
+        /<React\.ViewTransition\b([^>]*)>([\s\S]*?)<\/React\.ViewTransition>/g
+      ),
+    ]
+    expect(boundaries).toHaveLength(1)
+    const [, props, children] = boundaries[0]
+    // The key is what remounts a screen on every route change (a revealed value goes).
+    expect(props).toMatch(/\bkey=\{JSON\.stringify\(route\)\}/)
+    expect(props).toContain('default="none"')
+    expect(children.trim()).toBe("<Screen route={route} />")
+    expect(count(app, "<Screen ")).toBe(1)
+    expect(count(app, "ViewTransition")).toBe(2)
+  })
+
+  it("starts transitions and deferred renders in App.tsx alone", () => {
+    const hits = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/App.tsx")
+      .flatMap(([file, text]) =>
+        TRANSITION_APIS.filter((name) => text.includes(name)).map(
+          (name) => `${file}: ${name}`
+        )
+      )
+    expect(hits).toEqual([])
+  })
+
+  it("styles the classes the route boundary names", () => {
+    const props = SOURCES["/src/App.tsx"].match(
+      /<React\.ViewTransition\b([^>]*)>/
+    )?.[1]
+    const enter = props?.match(/\benter="([\w-]+)"/)?.[1]
+    const exit = props?.match(/\bexit="([\w-]+)"/)?.[1]
+    expect(enter, "enter class").toBeDefined()
+    expect(exit, "exit class").toBeDefined()
+    expect(INDEX_CSS).toContain(`::view-transition-new(.${enter})`)
+    expect(INDEX_CSS).toContain(`::view-transition-old(.${exit})`)
+  })
+
+  it("hides sensitive nodes while a route is pending, by constants.ts's names", () => {
+    expect(INDEX_CSS).toMatch(
+      new RegExp(
+        `\\[${literal(ROUTE_PENDING_ATTR)}\\]\\s+\\[${literal(SENSITIVE_ATTR)}\\]\\s*\\{\\s*visibility:\\s*hidden;?\\s*\\}`
+      )
+    )
+    // Set and marked through the constants, never spelled out again.
+    const spelled = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/lib/constants.ts")
+      .filter(
+        ([, text]) =>
+          text.includes(ROUTE_PENDING_ATTR) || text.includes(SENSITIVE_ATTR)
+      )
+      .map(([file]) => file)
+    expect(spelled).toEqual([])
+    expect(SOURCES["/src/App.tsx"]).toContain(
+      "toggleAttribute(ROUTE_PENDING_ATTR, pending)"
+    )
+    expect(SOURCES["/src/components/reveal-panel.tsx"]).toMatch(
+      /<code\s+\{\.\.\.SENSITIVE\}\s+data-testid="revealed-value"/
+    )
   })
 })

@@ -5,7 +5,7 @@ import { AppShell } from "@/components/app-shell"
 import { ErrorAlert } from "@/components/error-alert"
 import { Spinner } from "@/components/ui/spinner"
 import { Toaster } from "@/components/ui/toast"
-import { TOAST_TIMEOUT_MS } from "@/lib/constants"
+import { ROUTE_PENDING_ATTR, TOAST_TIMEOUT_MS } from "@/lib/constants"
 import { createQueryClient } from "@/lib/query"
 import { parseRoute, useHash, type Route } from "@/lib/route"
 import { SessionProvider, useSessionContext } from "@/session"
@@ -31,9 +31,50 @@ function Screen({ route }: { route: Route }) {
   }
 }
 
+/**
+ * The signed-in app for one route. Memoised, so the urgent render of a navigation (the
+ * hash has changed, the shown route not yet) stops here and the screen on show stays as it
+ * is until the deferred render replaces it.
+ */
+const SignedInShell = React.memo(function SignedInShell({
+  route,
+}: {
+  route: Route
+}) {
+  return (
+    <AppShell route={route}>
+      {/* Keyed by the route so leaving a screen drops its local state (a typed value,
+          a revealed one) rather than carrying it to the next secret. The boundary is the
+          keyed element, so a route change is an exit of the old screen and an enter of
+          the new one; nothing else in a screen animates through it (default none). */}
+      <React.ViewTransition
+        key={JSON.stringify(route)}
+        enter="route-enter"
+        exit="route-exit"
+        default="none"
+      >
+        <Screen route={route} />
+      </React.ViewTransition>
+    </AppShell>
+  )
+})
+
 function Root() {
   const { state } = useSessionContext()
-  const route = parseRoute(useHash())
+  // The hash is an external store, read urgently; the route on show trails it through
+  // useDeferredValue, whose update renders in a transition lane, so React runs it as a
+  // view transition (#29) — the store stays tear-free and every navigation, link, palette,
+  // Back or typed hash, takes the same path.
+  const hash = useHash()
+  const shown = React.useDeferredValue(hash)
+  const pending = hash !== shown
+  const route = React.useMemo(() => parseRoute(shown), [shown])
+  // Set in the urgent commit of a navigation, before the old screen can be captured, and
+  // cleared in the commit that replaces it: index.css hides every SENSITIVE_ATTR node
+  // under it, so no snapshot or held frame of the old screen shows a revealed value.
+  React.useLayoutEffect(() => {
+    document.documentElement.toggleAttribute(ROUTE_PENDING_ATTR, pending)
+  }, [pending])
   switch (state.status) {
     case "loading":
       return (
@@ -50,13 +91,7 @@ function Root() {
     case "signed-out":
       return <LoginView reason={state.reason} />
     case "signed-in":
-      return (
-        <AppShell route={route}>
-          {/* Keyed by the route so leaving a screen drops its local state (a typed value,
-              a revealed one) rather than carrying it to the next secret. */}
-          <Screen key={JSON.stringify(route)} route={route} />
-        </AppShell>
-      )
+      return <SignedInShell route={route} />
   }
 }
 

@@ -12,9 +12,13 @@ import {
   REVEAL_AUTO_HIDE_SECONDS,
   REVEAL_COUNTDOWN_TICK_MS,
   REVEAL_REASON_MAX_LENGTH,
+  SENSITIVE_ATTR,
 } from "@/lib/constants"
 import type { SecretRef } from "@/lib/route"
 import { useApi } from "@/session"
+
+// The revealed value is the app's one sensitive node: hidden while a navigation is pending.
+const SENSITIVE = { [SENSITIVE_ATTR]: "" }
 
 /**
  * One version's plaintext, opened inside its row of the versions table: reason first, then
@@ -38,7 +42,10 @@ import { useApi } from "@/session"
  *
  * Across paths the guarantee rests on the route: every route change remounts the screen
  * (App.tsx keys it by the route), so a panel never outlives its path, even when another
- * path has a version of the same name.
+ * path has a version of the same name. The remount lands a frame after the hash changes
+ * (App.tsx defers the route for its cross-fade), so the value is also dropped on every
+ * `hashchange` — including a navigation superseded before it landed (A → B → A), which
+ * replaces no screen at all — and hidden by CSS until then (SENSITIVE_ATTR).
  */
 export function RevealPanel({
   id,
@@ -84,9 +91,12 @@ export function RevealPanel({
       const elapsed = Math.floor((Date.now() - shownAt) / 1000)
       setRemaining(Math.max(0, REVEAL_AUTO_HIDE_SECONDS - elapsed))
     }, REVEAL_COUNTDOWN_TICK_MS)
+    // Any navigation drops it at once, before the screen it is on is replaced.
+    window.addEventListener("hashchange", hide)
     return () => {
       window.clearTimeout(hideTimer)
       window.clearInterval(tick)
+      window.removeEventListener("hashchange", hide)
     }
   }, [value, hide])
 
@@ -171,6 +181,7 @@ export function RevealPanel({
       {value !== null ? (
         <div className="flex flex-col gap-3" data-testid="reveal-shown">
           <code
+            {...SENSITIVE}
             data-testid="revealed-value"
             className="block max-h-48 overflow-auto rounded-lg border bg-muted p-3 font-mono text-sm break-all whitespace-pre-wrap"
           >

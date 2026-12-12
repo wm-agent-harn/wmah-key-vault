@@ -111,6 +111,17 @@
   --sidebar-accent-foreground: #161616;
   --sidebar-border: #e0e0e0;
   --sidebar-ring: #0f62fe;
+  /* Motion: IBM Carbon's productive durations and easings, read from
+     https://carbondesignsystem.com/elements/motion/overview/ on 2026-12-12, then the roles
+     that name them. Screens use a role, never a duration of their own. */
+  --motion-duration-fast-02: 110ms;
+  --motion-duration-moderate-01: 150ms;
+  --motion-ease-productive: cubic-bezier(0.2, 0, 0.38, 0.9);
+  --motion-ease-entrance: cubic-bezier(0, 0, 0.38, 0.9);
+  --motion-ease-exit: cubic-bezier(0.2, 0, 1, 0.9);
+  /* #30: a route change cross-fades in 110–150 ms. */
+  --motion-route-exit: var(--motion-duration-fast-02);
+  --motion-route-enter: var(--motion-duration-moderate-01);
 }
 
 .dark {
@@ -165,4 +176,29 @@
   html {
     @apply font-sans;
   }
+}
+
+/* A route change (App.tsx): the screen being left fades out over --motion-route-exit and
+   the next one fades in over --motion-route-enter, on the browser's own fade keyframes.
+   The first rule caps every other part at the enter duration — the page's own cross-fade,
+   which runs when the menu or the main column changes too, and every part in a browser
+   without view-transition-class. */
+::view-transition-group(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: var(--motion-route-enter);
+  animation-timing-function: var(--motion-ease-productive);
+}
+::view-transition-old(.route-exit) {
+  animation-duration: var(--motion-route-exit);
+  animation-timing-function: var(--motion-ease-exit);
+}
+::view-transition-new(.route-enter) {
+  animation-timing-function: var(--motion-ease-entrance);
+}
+
+/* While a navigation is pending, a revealed value is in no frame of the screen being left:
+   not in the frame the navigation starts, not in a view-transition snapshot (App.tsx). */
+[data-route-pending] [data-sensitive] {
+  visibility: hidden;
 }

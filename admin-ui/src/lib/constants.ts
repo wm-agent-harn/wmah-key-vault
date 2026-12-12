@@ -99,3 +99,10 @@ export const VERSION_HISTORY_MAX_PAGES = 5
 export const ROTATION_AGE_WARN_DAYS = 90
 
 export const TOAST_TIMEOUT_MS = 5000
+
+// A navigation's urgent commit sets ROUTE_PENDING_ATTR on <html> until the new screen
+// replaces the old one (App.tsx); index.css hides every SENSITIVE_ATTR node under it, so a
+// revealed value is in no frame or view-transition snapshot of a screen being left. CSS
+// cannot import these, so a source rule checks index.css names them.
+export const ROUTE_PENDING_ATTR = "data-route-pending"
+export const SENSITIVE_ATTR = "data-sensitive"
