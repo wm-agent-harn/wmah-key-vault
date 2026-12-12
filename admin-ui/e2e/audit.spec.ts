@@ -1,7 +1,9 @@
-import type { Page, Request } from "@playwright/test"
+import type { Locator, Page, Request } from "@playwright/test"
 
 import type { AuditPage } from "../src/lib/api-types.ts"
 import {
+  ACCESS_RETENTION_DAYS,
+  AUDIT_BUCKETS_PATH,
   AUDIT_DEFAULT_PRESET,
   AUDIT_OPEN_UNTIL_STEP_SECONDS,
   AUDIT_PAGE_SIZE,
@@ -9,7 +11,9 @@ import {
   AUDIT_PRESETS,
   DISPLAY_TIME_ZONE,
   DISPLAY_TIME_ZONE_LABEL,
+  STALE_ATTR,
 } from "../src/lib/constants.ts"
+import { expectAccessible } from "./accessibility.ts"
 import {
   browserTimeZone,
   kstInputValue,
@@ -27,9 +31,11 @@ import {
   test,
   uniquePath,
   uniqueValue,
+  type Traffic,
 } from "./fixtures.ts"
 
 const MS_PER_SECOND = 1000
+const MS_PER_DAY = 24 * 60 * 60 * MS_PER_SECOND
 
 async function rowIds(page: Page): Promise<string[]> {
   return await page
@@ -438,4 +444,318 @@ test.describe("직접 지정 outside KST", () => {
     await expect(refusal).toHaveCount(0)
     await expect(since).not.toHaveAttribute("aria-invalid")
   })
+})
+
+// --- a new search while the last results show (#33, #34; plan D10-A) ---------------------
+
+const STALE_TEXT = "새 조건으로 읽는 중"
+// A 직접 지정 since this far back reaches past the access retention, so its histogram draws
+// the retention line.
+const PAST_RETENTION_DAYS = ACCESS_RETENTION_DAYS + 10
+
+/**
+ * Holds the next search and its histogram's counts until released; both then go on to the
+ * real backend, as auth.spec.ts holds a read. Nothing is answered for them.
+ */
+async function holdAuditReads(page: Page) {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const arrived: Request[] = []
+  const continued: Promise<void>[] = []
+  const isRead = (url: URL) =>
+    url.pathname === AUDIT_PATH || url.pathname === AUDIT_BUCKETS_PATH
+  await page.route(isRead, (route) => {
+    arrived.push(route.request())
+    const onward = held.then(() => route.continue())
+    continued.push(onward)
+    return onward
+  })
+  return {
+    /** The search held, once it and its counts have both reached the hold. */
+    async search(): Promise<Request> {
+      await expect
+        .poll(() =>
+          arrived.map((request) => new URL(request.url()).pathname).sort()
+        )
+        .toEqual([AUDIT_PATH, AUDIT_BUCKETS_PATH].sort())
+      const search = arrived.find(isSearch)
+      if (search === undefined) throw new Error("no search was held")
+      return search
+    },
+    async release() {
+      release()
+      // Every held read on its way before the route goes: an unroute would answer them.
+      await Promise.all(continued)
+      await page.unroute(isRead)
+    },
+  }
+}
+
+/** From now on, samples every frame and every DOM change for a skeleton in main. */
+async function watchSkeletons(page: Page) {
+  await page.evaluate(() => {
+    const seen = { samples: 0, skeletons: 0 }
+    Reflect.set(window, "__e2eSkeletons", seen)
+    const sample = () => {
+      seen.samples += 1
+      if (document.querySelector('main [data-slot="skeleton"]') !== null)
+        seen.skeletons += 1
+    }
+    new MutationObserver(sample).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    })
+    const frame = () => {
+      sample()
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  })
+  return async () =>
+    await page.evaluate(
+      () =>
+        Reflect.get(window, "__e2eSkeletons") as {
+          samples: number
+          skeletons: number
+        }
+    )
+}
+
+function resultsTable(page: Page): Locator {
+  return page.getByTestId("audit-results").getByRole("table")
+}
+
+/** The table's role and accessible name, as the first line of its accessibility tree. */
+async function tableName(table: Locator): Promise<string> {
+  return (await table.ariaSnapshot()).split("\n", 1)[0]
+}
+
+type Shown = { ids: string[]; readAt: string | null; tableName: string }
+
+async function shown(page: Page): Promise<Shown> {
+  return {
+    ids: await rowIds(page),
+    readAt: await page
+      .getByTestId("last-read")
+      .locator("time")
+      .getAttribute("datetime"),
+    tableName: await tableName(resultsTable(page)),
+  }
+}
+
+/** The last results stand in while the new search reads, marked stale everywhere. */
+async function expectHeld(page: Page, last: Shown) {
+  await expect(page.getByTestId("audit-stale")).toHaveText(STALE_TEXT)
+  await expect(page.getByTestId("audit-results")).toHaveAttribute(
+    "aria-busy",
+    "true"
+  )
+  const table = resultsTable(page)
+  await expect(table).toHaveAccessibleDescription(STALE_TEXT)
+  expect(await tableName(table)).toBe(last.tableName)
+  expect(await rowIds(page)).toEqual(last.ids)
+  // No count, and no way to page: both would be the last search's.
+  await expect(page.getByTestId("audit-row-count")).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "더 보기" })).toHaveCount(0)
+  await expect(page.getByTestId("histogram-total")).toHaveCount(0)
+  await expect(page.getByTestId("histogram-stale")).toHaveText(STALE_TEXT)
+  const bars = page.locator("[data-bucket-start]")
+  expect(await bars.count()).toBeGreaterThan(0)
+  expect(
+    await bars.evaluateAll(
+      (list) =>
+        list.filter((bar) => bar.getAttribute("aria-disabled") !== "true")
+          .length
+    )
+  ).toBe(0)
+  // 마지막 읽음 is still when the rows on show were read (#34).
+  await expect(page.getByTestId("last-read").locator("time")).toHaveAttribute(
+    "datetime",
+    last.readAt ?? ""
+  )
+}
+
+/** A bar of the last counts, pressed by key and by pointer, keeps focus and reads nothing. */
+async function expectBarsNarrowNothing(page: Page, traffic: Traffic) {
+  const bar = page.locator("[data-bucket-start]").first()
+  const pressedAt = Date.now()
+  await bar.focus()
+  await page.keyboard.press("Enter")
+  // aria-disabled: Playwright's own click would wait for the bar to be enabled.
+  await bar.click({ force: true })
+  await expect(bar).toBeFocused()
+  await settle(page)
+  expect(
+    traffic
+      .apiRequests(pressedAt)
+      .filter((request) => new URL(request.url).pathname.startsWith(AUDIT_PATH))
+  ).toEqual([])
+}
+
+/** The new search's own rows have landed and nothing is marked any more. */
+async function expectLanded(page: Page, expected: string[]) {
+  // Every expected row is on the first page, so the count is PostgreSQL's.
+  expect(expected.length).toBeGreaterThan(0)
+  expect(expected.length).toBeLessThan(AUDIT_PAGE_SIZE)
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(expected.length)
+  )
+  expect(await rowIds(page)).toEqual(expected)
+  await expect(page.getByTestId("audit-stale")).toHaveText("")
+  await expect(page.getByTestId("audit-results")).not.toHaveAttribute(
+    "aria-busy"
+  )
+  await expect(resultsTable(page)).toHaveAccessibleDescription("")
+  await expect(page.getByTestId("histogram-total")).toBeVisible()
+}
+
+/** The demo path's reads in `window`, in the search's order. */
+function demoReadsIn(window: { since: string; until: string }): string[] {
+  return pgRows(
+    `select stream_entry_id from vault_audit.audit_events where event_type = 'read_access' ` +
+      `and secret_path = '${SEED_PATHS.demo}' and occurred_at >= '${window.since}' ` +
+      `and occurred_at < '${window.until}' order by occurred_at desc, stream_entry_id desc`
+  )
+}
+
+test.describe("a new search while the last results show (#33, #34)", () => {
+  test("the last results stay on screen, marked stale, until the new ones land: after a condition and after a preset", async ({
+    page,
+    lane,
+    traffic,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", "#/audit")
+    await expect(page.getByTestId("audit-row-count")).not.toHaveText("0")
+    // A window past the access retention, so the results on show draw its line.
+    await choosePreset(page, "직접 지정")
+    await page
+      .getByLabel("since")
+      .fill(kstInputValue(Date.now() - PAST_RETENTION_DAYS * MS_PER_DAY))
+    await page.getByRole("button", { name: "기간 적용" }).click()
+    await expect(page.getByTestId("audit-row-count")).toHaveText(
+      String(AUDIT_PAGE_SIZE)
+    )
+    await expect(page.getByRole("button", { name: "더 보기" })).toBeVisible()
+    await expect(page.locator("[data-retention-line]")).toHaveCount(1)
+    const skeletons = await watchSkeletons(page)
+
+    // A condition added.
+    let last = await shown(page)
+    let hold = await holdAuditReads(page)
+    await addFilters(page, { action: "read_access", path: SEED_PATHS.demo })
+    let window = bounds(await hold.search())
+    await expectHeld(page, last)
+    // The window on show reaches past the retention: its line is still drawn.
+    await expect(page.locator("[data-retention-line]")).toHaveCount(1)
+    await expectBarsNarrowNothing(page, traffic)
+    await hold.release()
+    await expectLanded(page, demoReadsIn(window))
+
+    // A preset chosen: 7일, inside the retention.
+    last = await shown(page)
+    hold = await holdAuditReads(page)
+    await choosePreset(page, "7일")
+    window = bounds(await hold.search())
+    await expectHeld(page, last)
+    await expect(page.locator("[data-retention-line]")).toHaveCount(1)
+    await expectBarsNarrowNothing(page, traffic)
+    await hold.release()
+    await expectLanded(page, demoReadsIn(window))
+    await expect(page.locator("[data-retention-line]")).toHaveCount(0)
+
+    // The last results stood in each time: no frame showed a skeleton.
+    const seen = await skeletons()
+    expect(seen.samples).toBeGreaterThan(0)
+    expect(seen.skeletons).toBe(0)
+  })
+
+  test("after a failed search the next one shows the last results that landed, not the failure", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", "#/audit")
+    await expect(page.getByTestId("audit-row-count")).not.toHaveText("0")
+    const landed = await shown(page)
+
+    // A condition the backend refuses: PostgreSQL text holds no NUL (400 invalid_filter).
+    const refused = page.waitForResponse(
+      (response) => isSearch(response.request()) && response.status() === 400
+    )
+    await addFilters(page, { actor: "\u0000" })
+    await refused
+    await expect(
+      page.locator('[data-error-code="invalid_filter"]').first()
+    ).toBeVisible()
+    await expect(page.getByTestId("audit-results")).toHaveCount(0)
+
+    // The next search, held: the rows that landed stand in, marked, not the failure.
+    const hold = await holdAuditReads(page)
+    await addFilters(page, { actor: "alice" })
+    const window = bounds(await hold.search())
+    await expectHeld(page, landed)
+    await expect(page.locator("[data-error-code]")).toHaveCount(0)
+    await hold.release()
+    await expectLanded(
+      page,
+      pgRows(
+        `select stream_entry_id from vault_audit.audit_events where actor = 'alice' ` +
+          `and occurred_at >= '${window.since}' and occurred_at < '${window.until}' ` +
+          "order by occurred_at desc, stream_entry_id desc"
+      )
+    )
+  })
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`the last results held on screen pass WCAG 2 A/AA, every text in them muted (${colorScheme})`, async ({
+      page,
+      lane,
+    }) => {
+      // Reduced motion: 새로고침's spinner turns while the search reads, and axe judges a
+      // screen only once no animation runs (accessibility.ts).
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" })
+      await signIn(page, lane.keyedUrl, "alice", "#/audit")
+      await expect(page.getByTestId("audit-row-count")).not.toHaveText("0")
+      const hold = await holdAuditReads(page)
+      await choosePreset(page, "7일")
+      await hold.search()
+      await expect(page.getByTestId("audit-stale")).toHaveText(STALE_TEXT)
+      await expectAccessible(page, `the held results (${colorScheme})`)
+      const colours = await page.evaluate((attr) => {
+        const probe = document.createElement("span")
+        probe.style.color = "var(--muted-foreground)"
+        document.body.append(probe)
+        const muted = getComputedStyle(probe).color
+        probe.remove()
+        const roots = [...document.querySelectorAll(`[${attr}]`)].map(
+          (root) => {
+            const texts: { text: string; colour: string }[] = []
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              const text = node.textContent?.trim() ?? ""
+              if (text !== "" && node.parentElement !== null)
+                texts.push({
+                  text,
+                  colour: getComputedStyle(node.parentElement).color,
+                })
+            }
+            return texts
+          }
+        )
+        return { muted, roots }
+      }, STALE_ATTR)
+      // The table's results and the histogram's chart, each with text to judge.
+      expect(colours.roots.map((texts) => texts.length > 0)).toEqual([
+        true,
+        true,
+      ])
+      expect(
+        colours.roots.flat().filter((item) => item.colour !== colours.muted)
+      ).toEqual([])
+      await hold.release()
+    })
+  }
 })

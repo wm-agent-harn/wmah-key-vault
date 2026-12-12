@@ -139,10 +139,13 @@
   /* The room a clipping reveal wrapper leaves around its content for the primitives'
      focus ring (focus-visible:ring-3, components/ui/). */
   --motion-focus-room: 3px;
-  /* Marks drawn for conditions other than the ones requested (#33): the opacity the
-     primitives give an inactive control (disabled:opacity-50, components/ui/button.tsx),
-     as those marks are aria-disabled while they show. */
-  --motion-stale-mark-opacity: 0.5;
+  /* Marks drawn for other conditions than the ones applied (#33): the lowest tenth at
+     which each one drawn translucent — the histogram's success and failure fills, the
+     muted glyphs — keeps WCAG 1.4.11's 3:1 against the card in both themes (light 3.05,
+     dark 4.32 at its lowest), so they still read while plainly fainter than live marks
+     (5.00 and 7.68 for the success fill). 0.5, the primitives' disabled opacity, falls to
+     2.16 in light. */
+  --motion-stale-mark-opacity: 0.7;
 }
 
 .dark {
@@ -222,6 +225,19 @@
    not in the frame the navigation starts, not in a view-transition snapshot (App.tsx). */
 [data-route-pending] [data-sensitive] {
   visibility: hidden;
+}
+
+/* #33 (plan D10-A): results drawn for other conditions than the ones applied — the audit
+   screen's last table and histogram while a new search reads — stay readable and in
+   reach, never inert, but look stale: every text muted, every non-text mark translucent. */
+[data-stale],
+[data-stale] * {
+  color: var(--muted-foreground);
+}
+[data-stale] svg,
+[data-stale] [data-segment],
+[data-stale] [data-retention-line] {
+  opacity: var(--motion-stale-mark-opacity);
 }
 
 /* #37 (plan D7, D8): one inventory group opens and closes over --motion-group-toggle,

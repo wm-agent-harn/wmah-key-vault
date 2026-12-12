@@ -5,6 +5,7 @@ import {
   MOTION_RANGES_MS,
   ROUTE_PENDING_ATTR,
   SENSITIVE_ATTR,
+  STALE_ATTR,
 } from "@/lib/constants"
 
 // Rules about the UI's source text, checked on the text itself. Read through Vite (the app
@@ -350,6 +351,25 @@ describe("source rules", () => {
     const spelled = Object.entries(SOURCES)
       .filter(([file]) => file !== "/src/lib/constants.ts")
       .filter(([, text]) => text.includes(INSTANT_ATTR))
+      .map(([file]) => file)
+    expect(spelled).toEqual([])
+  })
+
+  it("mutes stale results and fades their marks, by constants.ts's name (#33)", () => {
+    const stale = `\\[${literal(STALE_ATTR)}\\]`
+    expect(INDEX_CSS).toMatch(
+      new RegExp(
+        `${stale},\\s*${stale}\\s+\\*\\s*\\{\\s*color:\\s*var\\(--muted-foreground\\);?\\s*\\}`
+      )
+    )
+    expect(INDEX_CSS).toMatch(
+      new RegExp(
+        `${stale}\\s+svg,[^{]*\\{\\s*opacity:\\s*var\\(--motion-stale-mark-opacity\\);?\\s*\\}`
+      )
+    )
+    const spelled = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/lib/constants.ts")
+      .filter(([, text]) => text.includes(STALE_ATTR))
       .map(([file]) => file)
     expect(spelled).toEqual([])
   })

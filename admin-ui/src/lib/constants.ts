@@ -129,6 +129,13 @@ export const SENSITIVE_ATTR = "data-sensitive"
 // change is instant (#37 animates a single group only). A source rule checks the name.
 export const INSTANT_ATTR = "data-instant"
 
+// #33: results drawn for other conditions than the ones applied — the audit screen's last
+// table and histogram while a new search reads — carry STALE_ATTR; index.css draws their
+// text muted and their marks translucent. A source rule checks the stylesheet names it.
+export const STALE_ATTR = "data-stale"
+// What the audit screen says, in its live status, while it shows those results.
+export const STALE_STATUS_TEXT = "새 조건으로 읽는 중"
+
 // The decided range of each motion role index.css defines, in ms — inclusive bounds a
 // source rule checks the stylesheet against: a route change's exit and enter 110–150 (#30),
 // content replacing its skeleton Carbon's fast-02, 110 (#36), one group's open or close

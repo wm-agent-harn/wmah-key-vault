@@ -64,7 +64,15 @@ function RawEvent({ id, item }: { id: string; item: AuditItem }) {
   )
 }
 
-export function AuditTable({ items }: { items: AuditItem[] }) {
+export function AuditTable({
+  items,
+  describedBy,
+}: {
+  items: AuditItem[]
+  // The id of what describes the table: the audit screen's status while these rows are
+  // the last search's (#33). It is a description, so the table's name never changes.
+  describedBy?: string
+}) {
   const idBase = React.useId()
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
     () => new Set()
@@ -79,7 +87,11 @@ export function AuditTable({ items }: { items: AuditItem[] }) {
   }
 
   return (
-    <Table scrollLabel="감사 이벤트 표" density="compact">
+    <Table
+      scrollLabel="감사 이벤트 표"
+      density="compact"
+      aria-describedby={describedBy}
+    >
       <TableHeader>
         <TableRow>
           <TableHead>

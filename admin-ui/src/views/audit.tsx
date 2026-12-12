@@ -1,6 +1,7 @@
 import * as React from "react"
 import {
   hashKey,
+  keepPreviousData,
   useInfiniteQuery,
   useQueryClient,
 } from "@tanstack/react-query"
@@ -30,7 +31,12 @@ import {
   type AuditWindow,
   type Bounds,
 } from "@/lib/audit-range"
-import { AUDIT_DEFAULT_PRESET, AUDIT_PAGE_SIZE } from "@/lib/constants"
+import {
+  AUDIT_DEFAULT_PRESET,
+  AUDIT_PAGE_SIZE,
+  STALE_ATTR,
+  STALE_STATUS_TEXT,
+} from "@/lib/constants"
 import { queryKeys } from "@/lib/query"
 import type { AuditLink } from "@/lib/route"
 import { useApi, useSession } from "@/session"
@@ -38,6 +44,8 @@ import { useApi, useSession } from "@/session"
 // The first page carries the time it was read: 더 보기 adds older rows to the same
 // search, so it must not move the screen's 마지막 읽음.
 type ReadPage = AuditPage & { readAt?: number }
+
+const STALE = { [STALE_ATTR]: "" }
 
 /** `[since, until)` exactly, as 직접 지정: its inputs hold the bounds' KST wall clocks. */
 function exactWindow(bounds: Bounds): AuditWindow {
@@ -122,7 +130,15 @@ export function AuditView({ link }: { link?: AuditLink }) {
     },
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.next_cursor,
+    // #33: a new search keeps the last results on screen, marked stale, until its own land
+    // — never a skeleton. The placeholder is the last search that had data, not the one
+    // before: after a failed search the next one shows the last results that landed
+    // (TanStack keeps the last query with defined data, plan F7). Its first page keeps its
+    // readAt, so 마지막 읽음 stays the time those results were read.
+    placeholderData: keepPreviousData,
   })
+  const stale = search.isPlaceholderData
+  const staleId = React.useId()
 
   /** Shows a window and searches it. The same search again (a preset still inside its
    * step) is re-read in place, table and histogram — every press is a read. */
@@ -183,21 +199,46 @@ export function AuditView({ link }: { link?: AuditLink }) {
       <AuditHistogram filters={filters} step={step} onNarrow={narrow} />
       {search.isPending && <Skeleton className="h-48 w-full" />}
       {search.isError && <ErrorAlert error={search.error} />}
-      {search.isSuccess && (
-        <>
-          <p className="text-sm text-muted-foreground">
+      {/* The live status is always in the page, so a change to it is announced, and outside
+          the busy results, whose changes a screen reader may hold back. While the last
+          results stand in it says so, and no count is given: that count is not the new
+          search's. */}
+      <p className="text-sm text-muted-foreground">
+        <span id={staleId} role="status" data-testid="audit-stale">
+          {stale ? STALE_STATUS_TEXT : ""}
+        </span>
+        {search.isSuccess && !stale && (
+          <>
             <span data-testid="audit-row-count">{items.length}</span>건 표시
             {search.hasNextPage ? " · 더 있음" : " · 끝"}
-          </p>
-          {items.length === 0 ? (
-            <p className="text-sm">
-              {describeWindow(appliedWindow)} 사이에 조건을 모두 만족하는
-              이벤트가 없습니다.
-            </p>
+          </>
+        )}
+      </p>
+      {search.isSuccess && (
+        // Stale results stay readable and in reach — not inert, which would also hide them
+        // from axe (plan D10) — muted, busy and described by the status; 더 보기 would page
+        // the old search and the empty sentence would name the new window, so neither shows.
+        <div
+          data-testid="audit-results"
+          aria-busy={stale || undefined}
+          {...(stale ? STALE : {})}
+          className="flex flex-col gap-4"
+        >
+          {items.length > 0 ? (
+            <AuditTable
+              key={searchKey}
+              items={items}
+              describedBy={stale ? staleId : undefined}
+            />
           ) : (
-            <AuditTable key={searchKey} items={items} />
+            !stale && (
+              <p className="text-sm">
+                {describeWindow(appliedWindow)} 사이에 조건을 모두 만족하는
+                이벤트가 없습니다.
+              </p>
+            )
           )}
-          {search.hasNextPage && (
+          {!stale && search.hasNextPage && (
             <div className="flex justify-center">
               <Button
                 variant="outline"
@@ -211,7 +252,7 @@ export function AuditView({ link }: { link?: AuditLink }) {
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   )
