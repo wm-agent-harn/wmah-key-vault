@@ -1,11 +1,14 @@
 import type { Page } from "@playwright/test"
 
 import {
+  AUDIT_BUCKETS_PATH,
+  AUDIT_PATH,
   CONTENT_ENTER_ATTR,
   ROUTE_PENDING_ATTR,
   SECRETS_PATH,
   SENSITIVE_ATTR,
   SKELETON_DEFAULT_ROWS,
+  STALE_STATUS_TEXT,
 } from "../src/lib/constants.ts"
 import {
   apiSignIn,
@@ -62,6 +65,11 @@ const READY = {
 const LAYOUT_SHIFT_GOOD_MAX = 0.1
 // A card's height across its skeleton's release, in CSS px: within a pixel.
 const CARD_HEIGHT_TOLERANCE_PX = 1
+// A table header label's x across its skeleton's release, in CSS px: within a pixel.
+const HEADER_LABEL_TOLERANCE_PX = 1
+// Frames sampled while a read is held, before it is let go: enough to catch a spinner or a
+// pulse that would run.
+const HELD_FRAMES = 5
 
 type EntryLog = {
   // The sum of every layout-shift entry.
@@ -69,8 +77,9 @@ type EntryLog = {
   // Frames and DOM changes with the secret's page drawn, and those without its history card.
   drawn: number
   withoutHistory: number
-  // Each fade that started: the card it is in and its duration.
-  fades: { card: string | null; duration: number }[]
+  // Each fade that started: the card it is in, whether a table header fades with it, and
+  // its duration.
+  fades: { card: string | null; header: boolean; duration: number }[]
 }
 
 const ENTRY_KEY = "__e2eEntry"
@@ -128,6 +137,7 @@ async function watchEntry(page: Page, path: string) {
             )
           log.fades.push({
             card: titleOf(target.closest('[data-slot="card"]')),
+            header: target.querySelector("thead") !== null,
             duration: Number(animation?.effect?.getTiming().duration ?? 0),
           })
         },
@@ -184,6 +194,118 @@ function routeChanges(page: Page) {
       ready: READY.overview,
     },
   ]
+}
+
+type StillLog = {
+  // What the test is doing now, as stillPhase last named it.
+  phase: string
+  // Frames and DOM changes sampled in each phase.
+  samples: Record<string, number>
+  // Every animation or transition found running with a duration.
+  running: { phase: string; target: string; name: string; duration: number }[]
+}
+
+const STILL_KEY = "__e2eStill"
+
+/**
+ * From the next document on, samples every frame and every DOM change for an animation or a
+ * transition running with a duration — view-transition parts included — under the phase
+ * stillPhase named last.
+ */
+async function watchStillness(page: Page) {
+  await page.addInitScript((key) => {
+    const log: StillLog = { phase: "load", samples: {}, running: [] }
+    Reflect.set(window, key, log)
+    const sample = () => {
+      log.samples[log.phase] = (log.samples[log.phase] ?? 0) + 1
+      for (const animation of document.documentElement.getAnimations({
+        subtree: true,
+      })) {
+        const effect = animation.effect as KeyframeEffect | null
+        const duration = Number(effect?.getTiming().duration ?? 0)
+        if (animation.playState !== "running" || !(duration > 0)) continue
+        const target = effect?.target ?? null
+        log.running.push({
+          phase: log.phase,
+          target: `${target?.tagName.toLowerCase() ?? ""}${
+            target?.getAttribute("data-slot") ?? ""
+          }${effect?.pseudoElement ?? ""}`,
+          name:
+            animation instanceof CSSAnimation
+              ? animation.animationName
+              : animation instanceof CSSTransition
+                ? animation.transitionProperty
+                : "script",
+          duration,
+        })
+      }
+    }
+    const start = () => {
+      new MutationObserver(sample).observe(document.documentElement, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+      })
+      const frame = () => {
+        sample()
+        requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+    }
+    if (document.documentElement) start()
+    else document.addEventListener("DOMContentLoaded", start)
+  }, STILL_KEY)
+}
+
+async function stillLog(page: Page): Promise<StillLog> {
+  return await page.evaluate(
+    (key) => Reflect.get(window, key) as StillLog,
+    STILL_KEY
+  )
+}
+
+async function stillPhase(page: Page, phase: string) {
+  await page.evaluate(
+    ({ key, phase }) => {
+      ;(Reflect.get(window, key) as StillLog).phase = phase
+    },
+    { key: STILL_KEY, phase }
+  )
+}
+
+/** Waits until HELD_FRAMES more frames or DOM changes have been sampled in `phase`. */
+async function sampleHeld(page: Page, phase: string) {
+  const from = (await stillLog(page)).samples[phase] ?? 0
+  await expect
+    .poll(async () => (await stillLog(page)).samples[phase] ?? 0)
+    .toBeGreaterThanOrEqual(from + HELD_FRAMES)
+}
+
+/**
+ * Holds every request `matches` until released; each then goes on to the real backend, as
+ * auth.spec.ts holds a read. Nothing is answered for them.
+ */
+async function holdReads(page: Page, matches: (url: URL) => boolean) {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const onward: Promise<void>[] = []
+  await page.route(matches, (route) => {
+    const next = held.then(() => route.continue())
+    onward.push(next)
+    return next
+  })
+  return {
+    held: () => onward.length,
+    async release() {
+      release()
+      // Every held read on its way before the route goes: an unroute would answer them.
+      await Promise.all(onward)
+      await page.unroute(matches)
+    },
+  }
 }
 
 /** Opens the active version's reveal and shows its value. */
@@ -587,6 +709,18 @@ test.describe("motion", () => {
     await transitionsSettled(page)
     await expect(page.locator(READY.secret)).toHaveCount(0)
     const heldHeight = await height()
+    // Where the header's labels stand, from the text's own box (#36): the skeleton is sized
+    // from the inventory's read, so the rows land without moving a column, and only they
+    // fade in.
+    const headerLabels = () =>
+      versionsCard.locator("thead th").evaluateAll((heads) =>
+        heads.map((head) => {
+          const text = document.createRange()
+          text.selectNodeContents(head)
+          return text.getBoundingClientRect().left
+        })
+      )
+    const heldLabels = await headerLabels()
     release()
     await onward
     await page.unroute(isDetail)
@@ -595,6 +729,13 @@ test.describe("motion", () => {
     expect(Math.abs((await height()) - heldHeight)).toBeLessThanOrEqual(
       CARD_HEIGHT_TOLERANCE_PX
     )
+    const landedLabels = await headerLabels()
+    expect(landedLabels).toHaveLength(heldLabels.length)
+    for (const [index, x] of landedLabels.entries())
+      expect(
+        Math.abs(x - heldLabels[index]),
+        `header label ${index}`
+      ).toBeLessThanOrEqual(HEADER_LABEL_TOLERANCE_PX)
     const log = await entryLog(page)
     expect(log.drawn).toBeGreaterThan(0)
     expect(log.withoutHistory, "frames without the history card").toBe(0)
@@ -605,6 +746,10 @@ test.describe("motion", () => {
     expect(log.shift).toBeLessThanOrEqual(LAYOUT_SHIFT_GOOD_MAX)
     const contentMs = await roleMs(page, "--motion-content-in")
     expect(log.fades.map((fade) => fade.card)).toContain("버전")
+    expect(
+      log.fades.filter((fade) => fade.card === "버전" && fade.header),
+      "a fade that takes the 버전 header with it"
+    ).toEqual([])
     for (const fade of log.fades) expect(fade.duration).toBe(contentMs)
 
     // Back to the inventory, and in again: both are on show at once, with no fade, while
@@ -659,5 +804,115 @@ test.describe("motion", () => {
             ).length
       )
     ).toBe(0)
+  })
+
+  test("under reduced motion nothing runs in any frame: a route change, a group toggle, a skeleton's release, a held 새로고침, dialogs, a toast after a write and an audit condition change (#32, AC6.1)", async ({
+    page,
+    lane,
+  }) => {
+    const group = uniqueGroup("wmah-motion-still")
+    const target = pathIn(group, "FIRST")
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    // The newer version written inactive: offered as 활성화, not as a rollback.
+    await apiWrite(bob, target, uniqueValue("still"), true)
+    const pending = await apiWrite(bob, target, uniqueValue("still"), false)
+    await apiWrite(bob, pathIn(group, "SECOND"), uniqueValue("still"), true)
+    await bob.context.dispose()
+    const isDetail = (url: URL) => url.pathname === `${SECRETS_PATH}/${target}`
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await watchStillness(page)
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    await expect(page.locator(READY.overview)).toBeVisible()
+
+    await stillPhase(page, "route change")
+    await menuLink(page, "인벤토리").click()
+    await expect(page.locator(READY.inventoryDrawn).first()).toBeVisible()
+    await transitionsSettled(page)
+
+    await stillPhase(page, "group toggle")
+    const toggle = page.locator(`tr[data-group="${group.key}"] button`)
+    const link = page.locator(`tr[data-path="${target}"] a`)
+    await toggle.click()
+    await expect(link).toBeVisible()
+    await toggle.click()
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await toggle.click()
+    await expect(link).toBeVisible()
+
+    await stillPhase(page, "skeleton release")
+    let detail = await holdReads(page, isDetail)
+    await link.click()
+    await expect(page.getByRole("heading", { name: target })).toBeVisible()
+    await expect.poll(() => detail.held()).toBeGreaterThan(0)
+    await expect(
+      page.locator('main [data-slot="skeleton"]').first()
+    ).toBeAttached()
+    await sampleHeld(page, "skeleton release")
+    await detail.release()
+    await expect(page.locator(READY.secret).first()).toBeVisible()
+    await transitionsSettled(page)
+
+    // The page's other reads done, so the one spinner is the held 새로고침's.
+    await expect(page.locator('main [data-slot="spinner"]')).toHaveCount(0)
+    await stillPhase(page, "held 새로고침")
+    detail = await holdReads(page, isDetail)
+    await page.getByRole("button", { name: "새로고침" }).first().click()
+    await expect(page.locator('main [data-slot="spinner"]')).toHaveCount(1)
+    await sampleHeld(page, "held 새로고침")
+    await detail.release()
+    await expect(page.locator('main [data-slot="spinner"]')).toHaveCount(0)
+
+    await stillPhase(page, "dialogs")
+    const palette = page.getByRole("dialog", { name: "경로 검색" })
+    await page.keyboard.press("Control+K")
+    await expect(palette).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(palette).toBeHidden()
+    await page
+      .getByRole("button", { name: `${pending.version} 활성화` })
+      .click()
+    const confirm = page.getByRole("alertdialog", { name: "버전 활성화" })
+    await expect(confirm).toBeVisible()
+
+    await stillPhase(page, "toast after a write")
+    await confirm
+      .getByRole("button", { name: `${pending.version} 활성화` })
+      .click()
+    await expect(confirm).toBeHidden()
+    await expect(page.locator('[data-slot="toast"]').first()).toBeVisible()
+    await expect(
+      page.locator(`tr[data-version="${pending.version}"]`)
+    ).toHaveAttribute("data-active", "true")
+
+    await stillPhase(page, "audit condition change")
+    await setHash(page, "#/audit")
+    await expect(page.locator(READY.audit)).toBeVisible()
+    await transitionsSettled(page)
+    const audit = await holdReads(
+      page,
+      (url) =>
+        url.pathname === AUDIT_PATH || url.pathname === AUDIT_BUCKETS_PATH
+    )
+    await page
+      .getByRole("group", { name: "기간" })
+      .getByRole("button", { name: "7일", exact: true })
+      .click()
+    await expect(page.getByTestId("audit-stale")).toHaveText(STALE_STATUS_TEXT)
+    await sampleHeld(page, "audit condition change")
+    await audit.release()
+    await expect(page.locator(READY.audit)).toBeVisible()
+
+    const log = await stillLog(page)
+    for (const phase of [
+      "route change",
+      "group toggle",
+      "skeleton release",
+      "held 새로고침",
+      "dialogs",
+      "toast after a write",
+      "audit condition change",
+    ])
+      expect(log.samples[phase] ?? 0, phase).toBeGreaterThan(0)
+    expect(log.running).toEqual([])
   })
 })

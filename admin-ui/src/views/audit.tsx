@@ -43,8 +43,9 @@ import type { AuditLink } from "@/lib/route"
 import { useApi, useSession } from "@/session"
 
 // The first page carries the time it was read: 더 보기 adds older rows to the same
-// search, so it must not move the screen's 마지막 읽음.
-type ReadPage = AuditPage & { readAt?: number }
+// search, so it must not move the screen's 마지막 읽음. It carries its search's key too:
+// the table is the rows of that search, kept while a new one reads (#33).
+type ReadPage = AuditPage & { readAt?: number; searchKey?: string }
 
 const STALE = { [STALE_ATTR]: "" }
 
@@ -122,12 +123,14 @@ export function AuditView({ link }: { link?: AuditLink }) {
   const bucketsKey = hashKey(queryKeys.auditBuckets(filters, step ?? 0))
   const search = useInfiniteQuery({
     queryKey: queryKeys.audit(filters),
-    queryFn: async ({ pageParam }): Promise<ReadPage> => {
+    queryFn: async ({ pageParam, queryKey }): Promise<ReadPage> => {
       const page = await api.audit(filters, {
         limit: AUDIT_PAGE_SIZE,
         cursor: pageParam,
       })
-      return pageParam === null ? { ...page, readAt: Date.now() } : page
+      return pageParam === null
+        ? { ...page, readAt: Date.now(), searchKey: hashKey(queryKey) }
+        : page
     },
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.next_cursor,
@@ -228,8 +231,10 @@ export function AuditView({ link }: { link?: AuditLink }) {
           className="flex flex-col gap-4"
         >
           {items.length > 0 ? (
+            // Keyed by the search whose rows it shows: an open raw event stays open while
+            // they stand in for a new search, and closes when that search's rows land.
             <AuditTable
-              key={searchKey}
+              key={search.data.pages[0]?.searchKey}
               items={items}
               describedBy={stale ? staleId : undefined}
             />

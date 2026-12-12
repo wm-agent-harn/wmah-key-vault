@@ -9,6 +9,9 @@ import {
 } from "lucide-react"
 
 import {
+  ACTIVITY_HEIGHT,
+  ACTIVITY_WIDTH,
+  ActivityKey,
   activityLabel,
   ActivitySpark,
   type ActivityLevel,
@@ -119,11 +122,11 @@ function ActivityLegend() {
       className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
     >
       <li className="flex items-center gap-1.5">
-        <span aria-hidden="true" className="h-3 w-0.5 bg-chart-1" />
+        <ActivityKey mark="read" />
         읽기 ({stepLabel(SERIES_PRESET.stepSeconds)})
       </li>
       <li className="flex items-center gap-1.5">
-        <span aria-hidden="true" className="h-1 w-0.5 bg-foreground" />
+        <ActivityKey mark="change" />
         변경
       </li>
     </ul>
@@ -134,7 +137,8 @@ function ActivityLegend() {
  * A row's 7일 활동 (#12–#17): the spark on its level's scale, the totals beside it, and on a
  * path never read in the window 「7일 읽힘 없음」 — only once the series is read, so the
  * toolbar shows the newest replicated event beside it (#17). `—` when the read failed
- * (#23), a still placeholder while it is made.
+ * (#23). While it is made, a still placeholder as wide as the spark and its totals, so the
+ * column keeps its width when they land.
  */
 function ActivityCell({
   activity,
@@ -150,8 +154,16 @@ function ActivityCell({
   if (failed) return <span className="text-muted-foreground">—</span>
   if (activity === undefined) {
     return (
-      <span className="text-muted-foreground">
-        …<span className="sr-only">{SERIES_PRESET.label} 활동 읽는 중</span>
+      <span className="inline-flex items-center gap-2 text-muted-foreground">
+        <span
+          aria-hidden="true"
+          className="shrink-0"
+          style={{ width: ACTIVITY_WIDTH, height: ACTIVITY_HEIGHT }}
+        />
+        <span aria-hidden="true" className="text-xs tabular-nums">
+          읽기 … · 변경 …
+        </span>
+        <span className="sr-only">{SERIES_PRESET.label} 활동 읽는 중</span>
       </span>
     )
   }
@@ -228,14 +240,15 @@ function GroupRow({
       <TableCell>
         <div className="flex items-center gap-2">
           {/* A disclosure in a native table, an ordinary Tab stop (#3); its name is the
-              key. The rows it controls stay in the DOM while closed. */}
+              key. The rows it controls stay in the DOM while closed. Its target fills its
+              row's height, not just the key's line. */}
           <button
             type="button"
             aria-expanded={open}
             aria-controls={group.secrets
               .map((secret) => pathRowId(secret.path))
               .join(" ")}
-            className="inline-flex min-h-6 items-center gap-1 font-mono underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="relative inline-flex min-h-6 items-center gap-1 font-mono underline-offset-4 outline-none before:absolute before:inset-x-0 before:-inset-y-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
             onClick={onToggle}
           >
             <ChevronRightIcon

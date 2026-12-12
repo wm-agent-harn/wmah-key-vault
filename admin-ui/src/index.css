@@ -226,6 +226,24 @@
 [data-route-pending] [data-sensitive] {
   visibility: hidden;
 }
+/* A dialog already closing as a navigation starts — the palette whose choice started it —
+   is in no frame of the route's view transition, whose screens would otherwise paint over
+   it, half faded, for the rest of its exit: hidden from the frame the navigation starts
+   until the transition ends, at once (the primitives' duration-100 would hold visibility
+   for 100 ms). A dialog closed by Escape or a click outside, or one left open across
+   Back, keeps its own motion (#38) unless it closes while a route's transition runs. The
+   second rule is apart: a browser that does not know :active-view-transition drops that
+   rule alone. */
+[data-route-pending] [data-slot="dialog-overlay"][data-closed],
+[data-route-pending] [data-slot="dialog-content"][data-closed] {
+  visibility: hidden;
+  transition: none;
+}
+:active-view-transition [data-slot="dialog-overlay"][data-closed],
+:active-view-transition [data-slot="dialog-content"][data-closed] {
+  visibility: hidden;
+  transition: none;
+}
 
 /* #33 (plan D10-A): results drawn for other conditions than the ones applied — the audit
    screen's last table and histogram while a new search reads — stay readable and in
@@ -252,11 +270,12 @@
   animation: content-in var(--motion-content-in) var(--motion-ease-entrance);
 }
 
-/* #37 (plan D7, D8): one inventory group opens and closes over --motion-group-toggle,
-   entrance easing as it opens and exit as it closes. Its path rows grow and shrink rather
-   than jump: their opacity and bottom border, their cells' padding and height, and each
-   cell's row-reveal wrapper, a one-row grid from 0fr to 1fr whose content is clipped with
-   room for a focus ring. visibility turns visible as an open starts and collapse as a close
+/* #37 (plan D7, D8): one inventory group opens and closes over --motion-group-toggle, on
+   the entrance easing both ways, so a close answers its click in the first frame and
+   everything it moves ends together. Its path rows grow and shrink rather than jump:
+   their opacity and bottom border, their cells' padding and height, and each cell's
+   row-reveal wrapper, a one-row grid from 0fr to 1fr whose content is clipped with room
+   for a focus ring. visibility turns visible as an open starts and collapse as a close
    ends, so a closed row takes no height, no focus and no place in the accessibility tree,
    yet still sizes the columns: opening a group moves no column. The group row's own
    colours and its chevron follow the same role. */
@@ -300,11 +319,10 @@ tr[data-collapsed="true"] > td {
 tr[data-collapsed="true"] [data-slot="row-reveal"] {
   grid-template-rows: 0fr;
 }
-tr[data-collapsed="true"],
-tr[data-collapsed="true"] > td,
-tr[data-collapsed="true"] [data-slot="row-reveal"],
-[aria-expanded="false"] > [data-slot="group-chevron"] {
-  transition-timing-function: var(--motion-ease-exit);
+/* The table's bottom edge is the same whatever its last group's state: closed, that group's
+   row is the last one drawn and, like the last row of every table, has no bottom rule. */
+tr[data-group][data-expanded="false"]:not(:has(~ tr[data-group])) {
+  border-bottom-width: 0;
 }
 /* 모두 펼치기 and 모두 접기 (views/inventory.tsx) are instant: every row at once is more
    work than a frame allows at a real inventory's size (plan §2 V3). */

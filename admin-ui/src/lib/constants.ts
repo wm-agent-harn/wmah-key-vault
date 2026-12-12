@@ -106,6 +106,9 @@ export const ACTIVITY_BAR_MIN = 1
 export const ACTIVITY_BASELINE_HEIGHT = 1
 export const ACTIVITY_TICK_GAP = 2
 export const ACTIVITY_TICK_HEIGHT = 3
+// The legend's key for a mark: the mark in a slot of its own, with an empty slot of
+// baseline on each side.
+export const ACTIVITY_KEY_SLOTS = 3
 
 // The version timeline reads each lifecycle action in pages of AUDIT_PAGE_MAX_LIMIT, up to
 // this many pages, and says so when there is more.

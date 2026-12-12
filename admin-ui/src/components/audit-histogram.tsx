@@ -197,7 +197,7 @@ function Bars({
               if (!disabled) onNarrow(bar.bounds)
             }}
             onFocus={() => setFocused(index)}
-            className="flex h-full min-w-0 flex-1 flex-col justify-end hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring focus-visible:outline-solid"
+            className="flex h-full min-w-0 flex-1 flex-col justify-end hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring focus-visible:outline-solid aria-disabled:hover:bg-transparent"
           >
             {bar.failed > 0 && (
               <span

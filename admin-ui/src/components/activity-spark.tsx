@@ -3,6 +3,7 @@ import {
   ACTIVITY_BAR_MIN,
   ACTIVITY_BAR_WIDTH,
   ACTIVITY_BASELINE_HEIGHT,
+  ACTIVITY_KEY_SLOTS,
   ACTIVITY_PLOT_HEIGHT,
   ACTIVITY_SLOT_PITCH,
   ACTIVITY_TICK_GAP,
@@ -148,6 +149,50 @@ export function ActivitySpark({
           height={ACTIVITY_TICK_HEIGHT}
         />
       ))}
+    </svg>
+  )
+}
+
+/**
+ * The legend's key for one kind of mark (#12), drawn as the spark draws it: a stretch of
+ * baseline with a full read bar over its middle slot, or a change tick under it.
+ */
+export function ActivityKey({ mark }: { mark: "read" | "change" }) {
+  const width = ACTIVITY_KEY_SLOTS * ACTIVITY_SLOT_PITCH
+  const x = Math.floor(ACTIVITY_KEY_SLOTS / 2) * ACTIVITY_SLOT_PITCH
+  return (
+    <svg
+      aria-hidden="true"
+      width={width}
+      height={ACTIVITY_HEIGHT}
+      viewBox={`0 0 ${width} ${ACTIVITY_HEIGHT}`}
+      shapeRendering="crispEdges"
+      className="shrink-0"
+    >
+      <rect
+        className="fill-border"
+        x={0}
+        y={ACTIVITY_PLOT_HEIGHT - ACTIVITY_BASELINE_HEIGHT}
+        width={width}
+        height={ACTIVITY_BASELINE_HEIGHT}
+      />
+      {mark === "read" ? (
+        <rect
+          className="fill-chart-1"
+          x={x}
+          y={0}
+          width={ACTIVITY_BAR_WIDTH}
+          height={ACTIVITY_PLOT_HEIGHT}
+        />
+      ) : (
+        <rect
+          className="fill-foreground"
+          x={x}
+          y={ACTIVITY_PLOT_HEIGHT + ACTIVITY_TICK_GAP}
+          width={ACTIVITY_BAR_WIDTH}
+          height={ACTIVITY_TICK_HEIGHT}
+        />
+      )}
     </svg>
   )
 }
