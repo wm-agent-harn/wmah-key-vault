@@ -386,8 +386,9 @@ _LATEST_EVENT_SQL = "select max(occurred_at) as latest_event_at from vault_audit
 # (the stride built from seconds on both sides, for the same DST reason). Reads are value
 # reads, read_access with operation 'read' (a runner's bootstrap, the CLI's get); inspect,
 # list and reveal — every read this app makes among them — are left out, and so are
-# refusals and decrypt failures. Changes are the lifecycle events. A path with neither in the window is absent; every path present
-# carries one zero-filled count per bucket (grid x distinct paths). One statement, so the
+# refusals and decrypt failures. Changes are the lifecycle events. A path with neither in
+# the window is absent; every path present carries one zero-filled count per bucket (grid
+# x distinct paths). One statement, so the
 # counts and latest_event_at (as in _LATEST_EVENT_SQL) come from one snapshot; with no
 # GROUP BY on the outer aggregate it returns its one row on an empty window too.
 _AUDIT_PATH_SERIES_SQL = """

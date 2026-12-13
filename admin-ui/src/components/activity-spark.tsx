@@ -87,9 +87,10 @@ export function activityLabel(
 
 /**
  * One row's 7일 활동 (#12): reads as bars per bucket over a baseline, changes as ticks
- * under it. Fixed at ACTIVITY_SLOTS slots, so 28 and 29 buckets share one width, and drawn
- * in whole units at 1×. Hidden from assistive tech: the totals beside it and
- * activityLabel carry the numbers (#15).
+ * under it. Fixed at ACTIVITY_SLOTS slots, so 28 and 29 buckets share one width. Slots,
+ * widths and ticks sit on whole units at 1×; a bar's height is in proportion and
+ * crispEdges snaps it to the pixel grid. Hidden from assistive tech: the totals beside it
+ * and activityLabel carry the numbers (#15).
  */
 export function ActivitySpark({
   reads,

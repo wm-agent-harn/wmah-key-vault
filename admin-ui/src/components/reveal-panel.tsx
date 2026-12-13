@@ -43,9 +43,11 @@ const SENSITIVE = { [SENSITIVE_ATTR]: "" }
  * Across paths the guarantee rests on the route: every route change remounts the screen
  * (App.tsx keys it by the route), so a panel never outlives its path, even when another
  * path has a version of the same name. The remount lands a frame after the hash changes
- * (App.tsx defers the route for its cross-fade), so the value is also dropped on every
+ * (App.tsx defers the route for its cross-fade), so a shown value is also dropped on every
  * `hashchange` — including a navigation superseded before it landed (A → B → A), which
- * replaces no screen at all — and hidden by CSS until then (SENSITIVE_ATTR).
+ * replaces no screen at all — and hidden by CSS until then (SENSITIVE_ATTR). A reveal
+ * still waiting for its answer is not dropped by A → B → A: the panel never left A, so the
+ * answer lands on the path and version that asked for it.
  */
 export function RevealPanel({
   id,
