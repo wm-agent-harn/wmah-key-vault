@@ -6,12 +6,7 @@ import { ErrorAlert } from "@/components/error-alert"
 import { InventoryExpansionProvider } from "@/components/inventory-expansion"
 import { Spinner } from "@/components/ui/spinner"
 import { Toaster } from "@/components/ui/toast"
-import {
-  ROUTE_LEAVE_CLIP_BOTTOM,
-  ROUTE_LEAVE_CLIP_TOP,
-  ROUTE_PENDING_ATTR,
-  TOAST_TIMEOUT_MS,
-} from "@/lib/constants"
+import { ROUTE_PENDING_ATTR, TOAST_TIMEOUT_MS } from "@/lib/constants"
 import { createQueryClient } from "@/lib/query"
 import { parseRoute, useHash, type Route } from "@/lib/route"
 import { SessionProvider, useSessionContext } from "@/session"
@@ -83,25 +78,27 @@ function Root() {
   // Set in the urgent commit of a navigation, before the old screen can be captured, and
   // cleared in the commit that replaces it: index.css hides every SENSITIVE_ATTR node
   // under it, so no snapshot or held frame of the old screen shows a revealed value.
-  // The same commit measures how much of the screen being left (main's last child) lies
-  // outside the window; index.css clips it to the rest, so the old screen's snapshot is no
-  // taller than the window.
+  // The same commit clips the screen being left (main's last child) to the part the window
+  // shows: its view-transition snapshot is copied in the transition's first frame, and a
+  // copy of a whole long screen held that frame. The clip is the element's own inline
+  // style — no inherited property or selector, so nothing else's style is recomputed —
+  // and what it hides is outside the window, so no frame looks different. A navigation
+  // superseded before it lands keeps the screen, and takes the clip off.
+  const clipped = React.useRef<HTMLElement | null>(null)
   React.useLayoutEffect(() => {
-    const root = document.documentElement
-    root.toggleAttribute(ROUTE_PENDING_ATTR, pending)
-    const leaving = pending
-      ? document.querySelector("main")?.lastElementChild
-      : null
-    if (leaving) {
-      const box = leaving.getBoundingClientRect()
-      root.style.setProperty(ROUTE_LEAVE_CLIP_TOP, `${Math.max(0, -box.top)}px`)
-      root.style.setProperty(
-        ROUTE_LEAVE_CLIP_BOTTOM,
-        `${Math.max(0, box.bottom - window.innerHeight)}px`
-      )
-    } else {
-      root.style.removeProperty(ROUTE_LEAVE_CLIP_TOP)
-      root.style.removeProperty(ROUTE_LEAVE_CLIP_BOTTOM)
+    document.documentElement.toggleAttribute(ROUTE_PENDING_ATTR, pending)
+    if (pending) {
+      const leaving = document.querySelector("main")?.lastElementChild
+      if (leaving instanceof HTMLElement) {
+        const box = leaving.getBoundingClientRect()
+        const above = Math.max(0, -box.top)
+        const below = Math.max(0, box.bottom - window.innerHeight)
+        leaving.style.clipPath = `inset(${above}px 0 ${below}px 0)`
+        clipped.current = leaving
+      }
+    } else if (clipped.current !== null) {
+      clipped.current.style.removeProperty("clip-path")
+      clipped.current = null
     }
   }, [pending])
   switch (state.status) {

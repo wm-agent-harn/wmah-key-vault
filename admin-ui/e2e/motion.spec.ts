@@ -603,6 +603,13 @@ test.describe("motion", () => {
       `#/secrets/${path}`
     )
     await expect(page.getByRole("heading", { name: path })).toBeVisible()
+    // The screen kept is not left clipped to the window it was leaving.
+    expect(
+      await page.evaluate(() => {
+        const screen = document.querySelector("main")?.lastElementChild
+        return screen ? getComputedStyle(screen).clipPath : null
+      })
+    ).toBe("none")
     await expect(page.getByTestId("revealed-value")).toHaveCount(0)
     for (const record of await transitionsSince(page, before))
       for (const visibility of record.sensitiveAtCall)

@@ -226,15 +226,6 @@
 [data-route-pending] [data-sensitive] {
   visibility: hidden;
 }
-/* While a navigation is pending, the screen being left (main's last child) keeps only what
-   the window shows of it (App.tsx measures the rest): its view-transition snapshot is copied
-   in the transition's first frame, and a copy of a whole long screen held that frame. What
-   is clipped is outside the window, so no frame looks different. */
-[data-route-pending] main > :last-child {
-  clip-path: inset(
-    var(--route-leave-clip-top, 0) 0 var(--route-leave-clip-bottom, 0) 0
-  );
-}
 /* A dialog already closing as a navigation starts — the palette whose choice started it —
    is in no frame of the route's view transition, whose screens would otherwise paint over
    it, half faded, for the rest of its exit: hidden from the frame the navigation starts

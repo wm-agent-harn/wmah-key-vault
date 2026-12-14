@@ -126,16 +126,6 @@ export const TOAST_TIMEOUT_MS = 5000
 // cannot import these, so a source rule checks index.css names them.
 export const ROUTE_PENDING_ATTR = "data-route-pending"
 export const SENSITIVE_ATTR = "data-sensitive"
-
-// The same urgent commit sets these two insets on <html>: how much of the screen being left
-// lies above and below the window (App.tsx). index.css clips that screen to them while the
-// navigation is pending, so its view-transition snapshot holds what the window shows and no
-// more — the snapshot is copied in the transition's first frame, and a copy of a whole long
-// screen (an audit page several windows tall) held that frame. A source rule checks
-// index.css names them.
-export const ROUTE_LEAVE_CLIP_TOP = "--route-leave-clip-top"
-export const ROUTE_LEAVE_CLIP_BOTTOM = "--route-leave-clip-bottom"
-
 // 모두 펼치기 and 모두 접기 mark the inventory table with INSTANT_ATTR for the one commit
 // that opens or closes every group; index.css turns every transition under it off, so the
 // change is instant (one group's open or close animates). A source rule checks the name.
