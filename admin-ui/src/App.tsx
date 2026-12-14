@@ -82,8 +82,12 @@ function Root() {
   // shows: its view-transition snapshot is copied in the transition's first frame, and a
   // copy of a whole long screen held that frame. The clip is the element's own inline
   // style — no inherited property or selector, so nothing else's style is recomputed —
-  // and what it hides is outside the window, so no frame looks different. A navigation
-  // superseded before it lands keeps the screen, and takes the clip off.
+  // and what it hides is outside the window, so no frame looks different. Both edges are
+  // measured from the screen's top, the lower one at the window's foot: a screen that
+  // grows shorter before it is captured (a revealed value dropped by the same hashchange)
+  // keeps everything the window shows. A scroll in the moment before the capture is not
+  // followed. A navigation superseded before it lands keeps the screen, and takes the
+  // clip off.
   const clipped = React.useRef<HTMLElement | null>(null)
   React.useLayoutEffect(() => {
     document.documentElement.toggleAttribute(ROUTE_PENDING_ATTR, pending)
@@ -92,8 +96,8 @@ function Root() {
       if (leaving instanceof HTMLElement) {
         const box = leaving.getBoundingClientRect()
         const above = Math.max(0, -box.top)
-        const below = Math.max(0, box.bottom - window.innerHeight)
-        leaving.style.clipPath = `inset(${above}px 0 ${below}px 0)`
+        const foot = window.innerHeight - box.top
+        leaving.style.clipPath = `inset(${above}px 0 calc(100% - ${foot}px) 0)`
         clipped.current = leaving
       }
     } else if (clipped.current !== null) {

@@ -366,12 +366,17 @@ async function maxChannelDifference(page: Page, a: Buffer, b: Buffer) {
   }
 }
 
-/** A computed `inset(...)` clip-path as its four insets in px: top, right, bottom, left. */
-function insetsOf(clipPath: string): number[] {
+/** A computed `inset(...)` clip-path as its four insets in px: top, right, bottom, left.
+ * An inset written `calc(100% - Npx)` is resolved against `height`, the box's height. */
+function insetsOf(clipPath: string, height: number): number[] {
   const values = (clipPath.match(/^inset\((.*)\)$/)?.[1] ?? "")
-    .trim()
-    .split(/\s+/)
-    .map((value) => Number.parseFloat(value))
+    .match(/calc\([^)]*\)|\S+/g)
+    ?.map((value) => {
+      const fromFoot = value.match(/^calc\(100% - (-?[\d.]+)px\)$/)
+      return fromFoot
+        ? height - Number.parseFloat(fromFoot[1])
+        : Number.parseFloat(value)
+    }) ?? [NaN]
   const [top = NaN, right = top, bottom = top, left = right] = values
   return [top, right, bottom, left]
 }
@@ -680,7 +685,10 @@ test.describe("motion", () => {
       ).not.toBeNull()
       if (leaving === null) return
       // Clipped to the window: the part above it and the part below it, no more.
-      const [top, right, bottom, left] = insetsOf(leaving.clipPath)
+      const [top, right, bottom, left] = insetsOf(
+        leaving.clipPath,
+        leaving.height
+      )
       expect(top).toBeCloseTo(Math.max(0, -leaving.top), 1)
       expect(bottom).toBeCloseTo(
         Math.max(0, leaving.bottom - leaving.windowHeight),
@@ -699,6 +707,56 @@ test.describe("motion", () => {
         `delete from vault_audit.audit_events where stream_entry_id like '${idPrefix}%';`
       )
     }
+  })
+
+  test("a screen that grows shorter before its snapshot (a revealed value dropped) stays clipped to the window, not above its foot", async ({
+    page,
+    lane,
+  }) => {
+    await signIn(page, lane.keyedUrl, "alice", `#/secrets/${path}`)
+    await expect(page.locator(READY.secret).first()).toBeVisible()
+    await reveal(page)
+    // The window's foot halfway down the screen, so the screen runs on below it.
+    const screen = await page.evaluate(() => {
+      const box = document
+        .querySelector("main")
+        ?.lastElementChild?.getBoundingClientRect()
+      return { top: box?.top ?? 0, bottom: box?.bottom ?? 0 }
+    })
+    const width = page.viewportSize()?.width ?? 0
+    await page.setViewportSize({
+      width,
+      height: Math.round((screen.top + screen.bottom) / 2),
+    })
+    await settle(page)
+    const heightBefore = await page.evaluate(
+      () =>
+        document
+          .querySelector("main")
+          ?.lastElementChild?.getBoundingClientRect().height ?? 0
+    )
+    const before = (await motionLog(page)).transitions.length
+
+    // The same hashchange drops the value, after the clip is set and before the capture.
+    await setHash(page, "#/inventory")
+    await expect(page.locator(READY.inventory)).toBeVisible()
+    await transitionsSettled(page)
+
+    const [record] = await transitionsSince(page, before)
+    const leaving = record.leavingAtCall
+    expect(leaving, "the screen left is in the DOM at the call").not.toBeNull()
+    if (leaving === null) return
+    expect(
+      leaving.height,
+      "the screen grew shorter before the call"
+    ).toBeLessThan(heightBefore)
+    expect(leaving.bottom, "it still runs on below the window").toBeGreaterThan(
+      leaving.windowHeight
+    )
+    // Clipped at the window's foot as it is at the call: nothing the window shows is cut.
+    const [top, , bottom] = insetsOf(leaving.clipPath, leaving.height)
+    expect(top).toBeCloseTo(Math.max(0, -leaving.top), 1)
+    expect(bottom).toBeCloseTo(leaving.bottom - leaving.windowHeight, 1)
   })
 
   test("one group opens and closes over the group-toggle role, and 모두 펼치기 and 모두 접기 start no transition", async ({

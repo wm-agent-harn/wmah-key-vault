@@ -40,6 +40,7 @@ export type TransitionRecord = {
   leavingAtCall: {
     top: number
     bottom: number
+    height: number
     windowHeight: number
     clipPath: string
   } | null
@@ -111,6 +112,7 @@ export async function recordMotion(page: Page) {
             return {
               top: box.top,
               bottom: box.bottom,
+              height: box.height,
               windowHeight: window.innerHeight,
               clipPath: getComputedStyle(leaving).clipPath,
             }
