@@ -72,6 +72,10 @@ export const BACKEND_START_TIMEOUT_MS = 60_000
 export const POLL_INTERVAL_MS = 250
 // How long a test waits for a request it is checking did NOT happen to have landed.
 export const SETTLE_MS = 2_000
+// PostgreSQL's statement_timeout for each audit statement, set on both backends
+// (WMAH_VAULT_ADMIN_AUDIT_STATEMENT_TIMEOUT_MS) so a developer's own value cannot change it.
+// The same 15 s as config.py's DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS.
+export const AUDIT_STATEMENT_TIMEOUT_MS = 15_000
 
 // --- the running lane ---------------------------------------------------------------------
 

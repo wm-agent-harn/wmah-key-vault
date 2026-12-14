@@ -193,9 +193,9 @@ export function pgExec(sql: string): void {
 
 // auditLock: every wait on pg_locks gives up after LOCK_POLL_TIMEOUT_MS, looking every
 // LOCK_POLL_INTERVAL_MS, and fails loudly. PostgreSQL itself ends the holding session once
-// it has sat LOCK_HOLD_MAX_MS idle in its transaction — the lane's 15 s audit statement
-// timeout (config.py DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS) plus a test's own steps — so the
-// table is freed even if the holder outlives the fixture.
+// it has sat LOCK_HOLD_MAX_MS idle in its transaction — the lane's audit statement timeout
+// (lane.ts AUDIT_STATEMENT_TIMEOUT_MS, 15 s) plus a test's own steps — so the table is freed
+// even if the holder outlives the fixture.
 const LOCK_POLL_TIMEOUT_MS = 10_000
 const LOCK_POLL_INTERVAL_MS = 100
 const LOCK_HOLD_MAX_MS = 60_000

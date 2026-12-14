@@ -25,18 +25,18 @@ import {
   uniqueValue,
   type Traffic,
 } from "./fixtures.ts"
-import { OPERATORS } from "./lane.ts"
+import { AUDIT_STATEMENT_TIMEOUT_MS, OPERATORS } from "./lane.ts"
 
 const active = uniquePath("wmah-inventory", "ACTIVE")
 const inactive = uniquePath("wmah-inventory", "NO_ACTIVE")
 const own = uniquePath(OWN_SERVICE_SEGMENT, "WMAH_VAULT_ADMIN_DATABASE_URL")
 
-// The 7일 활동 status a path never read in the window carries (#16).
+// The 7일 활동 status a path never read in the window carries.
 const UNREAD = "7일 읽힘 없음"
-// The lane's backends cancel an audit statement after config.py's
-// DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS (15 s); a series read held by the lock is refused once
-// it has run that long, so twice that bounds the wait for the refusal.
-const HELD_SERIES_REFUSED_WITHIN_MS = 2 * 15_000
+// The lane's backends cancel an audit statement after AUDIT_STATEMENT_TIMEOUT_MS; a series
+// read held by the lock is refused once it has run that long, so twice that bounds the wait
+// for the refusal.
+const HELD_SERIES_REFUSED_WITHIN_MS = 2 * AUDIT_STATEMENT_TIMEOUT_MS
 
 function isPathSeries(response: Response): boolean {
   return new URL(response.url()).pathname === AUDIT_PATH_SERIES_PATH
@@ -205,7 +205,7 @@ test.describe("inventory", () => {
     })
   }
 
-  test("groups every path under its env/service, each group collapsed at first (#1, #2, #3)", async ({
+  test("groups every path under its env/service, each group collapsed at first", async ({
     page,
     lane,
     stream,
@@ -284,7 +284,7 @@ test.describe("inventory", () => {
     await expect(row).toContainText("0일")
   })
 
-  test("an opened group stays open through the session, and the next sign-in starts collapsed (#6)", async ({
+  test("an opened group stays open through the session, and the next sign-in starts collapsed", async ({
     page,
     lane,
   }) => {
@@ -338,7 +338,7 @@ test.describe("inventory", () => {
     expect(await storage()).toEqual(before)
   })
 
-  test("draws each path's and group's 7-day reads and changes from PostgreSQL's own rows (#12–#16, #24)", async ({
+  test("draws each path's and group's 7-day reads and changes from PostgreSQL's own rows", async ({
     page,
     lane,
   }) => {
@@ -414,7 +414,7 @@ test.describe("inventory", () => {
       ).map(bucketOf)
       const changed = [fiveDays, threeDays]
 
-      // 28 or 29 buckets, as the response cut the window (#11), on every spark.
+      // 28 or 29 buckets, as the response cut the window, on every spark.
       expect([28, 29]).toContain(series.bucket_count)
       for (const [key, row] of Object.entries(shown))
         expect(row.buckets, key).toBe(String(series.bucket_count))
@@ -439,7 +439,7 @@ test.describe("inventory", () => {
       ])
       expect(shown[group.key].changes).toEqual(changed)
 
-      // One scale per level (#13). No other lane path has a counted read, so busy's four
+      // One scale per level. No other lane path has a counted read, so busy's four
       // are the paths' largest bucket and its group's five the groups'.
       const paths = Object.values(shown).filter((row) => row.level === "path")
       const groups = Object.values(shown).filter((row) => row.level === "group")
@@ -451,7 +451,7 @@ test.describe("inventory", () => {
       expect(tallest(shown[quiet]) / tallest(shown[busy])).toBe(1 / 4)
 
       // 「7일 읽힘 없음」, a neutral status, exactly on the paths never read in the window,
-      // in their 7일 활동 cell — and the newest replicated event is on screen beside it (#17).
+      // in their 7일 활동 cell — and the newest replicated event is on screen beside it.
       await expect(
         page.getByTestId("latest-replicated").locator("time")
       ).toHaveAttribute("datetime", series.latest_event_at)
@@ -471,7 +471,7 @@ test.describe("inventory", () => {
     }
   })
 
-  test("a failed 7일 활동 read keeps the table, shows — and why, and only 새로고침 reads it again (#23)", async ({
+  test("a failed 7일 활동 read keeps the table, shows — and why, and only 새로고침 reads it again", async ({
     page,
     lane,
     auditLock,
