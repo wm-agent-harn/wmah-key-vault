@@ -34,10 +34,9 @@ const SENSITIVE = { [SENSITIVE_ATTR]: "" }
  *   by the version) and unmounts it on collapse, so another version is another instance
  *   that starts empty.
  * - An answer — value or failure — that comes back after the panel collapsed is dropped.
- *   The unmount is what drops it today: the answer lands on a panel that is gone, and
- *   that is what reveal.spec.ts's slow-answer tests pin. `generation` is a second line
- *   that drops it too should the panel ever stay mounted across a collapse; no current
- *   flow reaches it, and those tests pass with or without it.
+ *   The unmount is what drops it on a collapse: the answer lands on a panel that is gone,
+ *   and that is what reveal.spec.ts's slow-answer tests pin. `generation` drops it too:
+ *   should the panel ever stay mounted across a collapse, and on every `hashchange` (below).
  * - Nothing clears the clipboard after 복사: a browser tab cannot do it reliably (#105).
  *
  * Across paths the guarantee rests on the route: every route change remounts the screen
@@ -46,8 +45,8 @@ const SENSITIVE = { [SENSITIVE_ATTR]: "" }
  * (App.tsx defers the route for its cross-fade), so a shown value is also dropped on every
  * `hashchange` — including a navigation superseded before it landed (A → B → A), which
  * replaces no screen at all — and hidden by CSS until then (SENSITIVE_ATTR). A reveal
- * still waiting for its answer is not dropped by A → B → A: the panel never left A, so the
- * answer lands on the path and version that asked for it.
+ * still waiting for its answer is dropped on every `hashchange` as well: its answer is not
+ * shown, and the form takes the request again.
  */
 export function RevealPanel({
   id,
@@ -67,18 +66,25 @@ export function RevealPanel({
   const [value, setValue] = React.useState<string | null>(null)
   const [hidden, setHidden] = React.useState(false)
   const [remaining, setRemaining] = React.useState(REVEAL_AUTO_HIDE_SECONDS)
-  // Bumped on collapse and on unmount. A reveal answer that comes back for an older
-  // generation is dropped: the server has recorded the authorization, but the operator
-  // stopped waiting for this version, so its value is not shown at all.
+  // Bumped on collapse, on every hashchange and on unmount. A reveal answer that comes
+  // back for an older generation is dropped: the server has recorded the authorization,
+  // but the operator stopped waiting for this version, so its value is not shown at all.
   const generation = React.useRef(0)
   const region = React.useRef<HTMLDivElement>(null)
 
-  React.useEffect(
-    () => () => {
+  React.useEffect(() => {
+    // Any navigation drops a reveal still waiting for its answer, even one superseded
+    // before it landed (A → B → A), which keeps this panel mounted.
+    const drop = () => {
       generation.current += 1
-    },
-    []
-  )
+      setPending(false)
+    }
+    window.addEventListener("hashchange", drop)
+    return () => {
+      window.removeEventListener("hashchange", drop)
+      generation.current += 1
+    }
+  }, [])
 
   const hide = React.useCallback(() => {
     setValue(null)
