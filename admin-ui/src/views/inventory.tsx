@@ -136,8 +136,8 @@ function ActivityLegend() {
 /**
  * A row's 7일 활동: the spark on its level's scale, the totals beside it, and on a
  * path never read in the window 「7일 읽힘 없음」 — only once the series is read, so the
- * toolbar shows the newest replicated event beside it. `—` when the read failed
- *. While it is made, a still placeholder as wide as the spark and its totals, so the
+ * toolbar shows the newest replicated event beside it. `—` when the read failed.
+ * While it is made, a still placeholder as wide as the spark and its totals, so the
  * column keeps its width when they land.
  */
 function ActivityCell({

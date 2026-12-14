@@ -244,7 +244,8 @@ test.describe("reveal", () => {
   }) => {
     // The test above with a refusal for the answer (review G3). Like it, this pins that
     // the panel unmounts on collapse, so the late answer lands nowhere; the panel's
-    // `generation` check is a second line that no current flow reaches.
+    // `generation` check is a second line that a collapse does not reach (a navigation
+    // does: the A → B → A test below pins it).
     const region = await openReveal(page, lane)
     await region.getByLabel("사유").fill("E2E slow refusal")
     let release!: () => void
