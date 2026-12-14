@@ -652,7 +652,9 @@ activation or switch-off made in the UI. Until then they can lag a change anothe
 the CLI made, and both screens say so. A secret's page — one `inspect` — is read every time it
 is opened, so a switch or rollback is decided on current versions. There is no focus refetch,
 polling or retry. Charts read PostgreSQL only (`GET /vault-admin/api/audit/buckets` and the
-audit search), together with their screen's own read — no extra vault reads. A revealed value
+audit search), together with their screen's own read — no extra vault reads. The inventory's
+*7일 활동* column does the same through `GET /vault-admin/api/audit/path-series`, which counts
+each path's reads and changes in PostgreSQL. A revealed value
 needs a reason, is held in component state only and is dropped after `REVEAL_AUTO_HIDE_SECONDS`
 (`admin-ui/src/lib/constants.ts`, with every other path, timing and limit). There is no
 delete anywhere.

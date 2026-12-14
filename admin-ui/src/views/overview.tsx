@@ -34,6 +34,7 @@ import {
 } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
 import { LEDGER_ROWS, ledgerVerdict, type LedgerRow } from "@/lib/ledger"
+import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
 import { useApi } from "@/session"
@@ -396,6 +397,7 @@ export function OverviewView() {
     staleTime: Infinity,
     gcTime: Infinity,
   })
+  const enter = useEnterAfterLoad(overview.isPending)
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -424,7 +426,10 @@ export function OverviewView() {
         </Alert>
       )}
       {overview.isSuccess && (
-        <OverviewBody data={overview.data} series={series} />
+        // The body's container fades in, never a graph in it.
+        <div {...enter}>
+          <OverviewBody data={overview.data} series={series} />
+        </div>
       )}
     </div>
   )

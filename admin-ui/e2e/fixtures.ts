@@ -1,6 +1,8 @@
 // What every spec stands on: the lane, the audit stream read straight from Redis, the
 // browser's traffic, and helpers to sign in and to seed secrets through the real API.
 
+import type { ChildProcess } from "node:child_process"
+import { setTimeout as sleep } from "node:timers/promises"
 import {
   test as base,
   expect,
@@ -27,7 +29,7 @@ import {
   type LaneState,
   type OperatorName,
 } from "./lane.ts"
-import { psql } from "./infra.ts"
+import { psql, psqlSession } from "./infra.ts"
 
 export { expect }
 
@@ -143,9 +145,32 @@ export async function apiWrite(
   return await response.json()
 }
 
+/** An env no other spec (or earlier run against the same lane) uses. */
+function uniqueEnv(): string {
+  return `e2e-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
 /** A path no other spec (or earlier run against the same lane) uses. */
 export function uniquePath(service: string, name = "TOKEN"): string {
-  return `e2e-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}/${service}/${name}`
+  return `${uniqueEnv()}/${service}/${name}`
+}
+
+// The inventory lists every path under its group, env/service (views/inventory.tsx).
+export type Group = { env: string; service: string; key: string }
+
+/** An inventory group no other spec uses: paths made with pathIn share it. */
+export function uniqueGroup(service: string): Group {
+  const env = uniqueEnv()
+  return { env, service, key: `${env}/${service}` }
+}
+
+export function pathIn(group: Group, name: string): string {
+  return `${group.key}/${name}`
+}
+
+/** The inventory group a path is listed under: its env and service. */
+export function groupKeyOf(path: string): string {
+  return path.split("/").slice(0, 2).join("/")
 }
 
 /** A value that cannot occur anywhere by accident, so "absent" is a real check. */
@@ -162,6 +187,104 @@ export function pgRows(sql: string): string[] {
  * the stream into PostgreSQL during the lane) and deletes again when it is done. */
 export function pgExec(sql: string): void {
   psql(laneState().pgContainer, sql)
+}
+
+// --- holding the audit table --------------------------------------------------------------
+
+// auditLock: every wait on pg_locks gives up after LOCK_POLL_TIMEOUT_MS, looking every
+// LOCK_POLL_INTERVAL_MS, and fails loudly. PostgreSQL itself ends the holding session once
+// it has sat LOCK_HOLD_MAX_MS idle in its transaction — the lane's audit statement timeout
+// (lane.ts AUDIT_STATEMENT_TIMEOUT_MS, 15 s) plus a test's own steps — so the table is freed
+// even if the holder outlives the fixture.
+const LOCK_POLL_TIMEOUT_MS = 10_000
+const LOCK_POLL_INTERVAL_MS = 100
+const LOCK_HOLD_MAX_MS = 60_000
+const AUDIT_TABLE = "vault_audit.audit_events"
+
+/** The backends that hold the audit table's ACCESS EXCLUSIVE lock now. */
+function auditTableHolders(): string[] {
+  return pgRows(
+    `select pid from pg_locks where relation = '${AUDIT_TABLE}'::regclass ` +
+      "and mode = 'AccessExclusiveLock' and granted"
+  )
+}
+
+async function untilHolders(what: string, done: (pids: string[]) => boolean) {
+  const deadline = Date.now() + LOCK_POLL_TIMEOUT_MS
+  while (!done(auditTableHolders())) {
+    if (Date.now() > deadline) {
+      throw new Error(`${what} within ${LOCK_POLL_TIMEOUT_MS} ms`)
+    }
+    await sleep(LOCK_POLL_INTERVAL_MS)
+  }
+}
+
+/**
+ * Holds the audit table so every PostgreSQL read of it waits until the backend's statement
+ * timeout cancels it — a real refusal, nothing faked. `release()` may be called any number
+ * of times; the fixture calls it once more when the test ends, whatever happened.
+ */
+export class AuditLock {
+  private readonly container: string
+  private holder: ChildProcess | null = null
+  private pid: string | null = null
+
+  constructor(container: string) {
+    this.container = container
+  }
+
+  async hold(): Promise<void> {
+    if (this.holder !== null) throw new Error("the audit table is already held")
+    const holder = psqlSession(this.container)
+    this.holder = holder
+    let errors = ""
+    holder.stderr?.on("data", (chunk) => (errors += String(chunk)))
+    holder.stdin?.write(
+      `SET idle_in_transaction_session_timeout = '${LOCK_HOLD_MAX_MS}';\n` +
+        `BEGIN;\nLOCK TABLE ${AUDIT_TABLE} IN ACCESS EXCLUSIVE MODE;\n`
+    )
+    try {
+      await untilHolders(
+        "the audit table lock was not granted",
+        (pids) => pids.length === 1
+      )
+    } catch (error) {
+      throw new Error(`${String(error)}; psql said: ${errors || "nothing"}`, {
+        cause: error,
+      })
+    }
+    this.pid = auditTableHolders()[0]
+  }
+
+  async release(): Promise<void> {
+    const holder = this.holder
+    const pid = this.pid
+    this.holder = null
+    this.pid = null
+    if (
+      holder !== null &&
+      holder.exitCode === null &&
+      holder.signalCode === null
+    ) {
+      const exited = new Promise<boolean>((resolve) =>
+        holder.once("exit", () => resolve(true))
+      )
+      holder.stdin?.end("ROLLBACK;\n\\q\n")
+      const ended = await Promise.race([
+        exited,
+        sleep(LOCK_POLL_TIMEOUT_MS).then(() => false),
+      ])
+      if (!ended) {
+        // A holder that lingers: stopped here, and its session ended in PostgreSQL.
+        holder.kill("SIGKILL")
+        if (pid !== null) pgExec(`select pg_terminate_backend(${pid})`)
+      }
+    }
+    await untilHolders(
+      "the audit table lock was not released",
+      (pids) => pids.length === 0
+    )
+  }
 }
 
 // --- the UI ---------------------------------------------------------------------------------
@@ -181,6 +304,37 @@ export async function signIn(
   await page.getByLabel("비밀번호").fill(OPERATORS[user])
   await page.getByRole("button", { name: "로그인" }).click()
   await expect(page.getByTestId("signed-in-user")).toHaveText(user)
+}
+
+/** Opens the inventory group holding `path`, unless it is open, and waits until its rows
+ * have finished opening. */
+export async function expandGroupOf(page: Page, path: string) {
+  const key = groupKeyOf(path)
+  const toggle = page.locator(`tr[data-group="${key}"] button[aria-expanded]`)
+  if ((await toggle.getAttribute("aria-expanded")) === "false") {
+    await toggle.click()
+  }
+  await expect(page.locator(`tr[data-path="${path}"]`)).toBeVisible()
+  await expect
+    .poll(() =>
+      page
+        .locator(`tr[data-group-of="${key}"]`)
+        .evaluateAll(
+          (rows) =>
+            rows
+              .flatMap((row) => row.getAnimations({ subtree: true }))
+              .filter((animation) => animation.playState === "running").length
+        )
+    )
+    .toBe(0)
+}
+
+/** Opens every inventory group with 모두 펼치기. */
+export async function expandAllGroups(page: Page) {
+  await page.getByRole("button", { name: "모두 펼치기" }).click()
+  await expect(
+    page.locator('tr[data-group][data-expanded="false"]')
+  ).toHaveCount(0)
 }
 
 // The open alert dialog's text, sampled while it closes (traceDialogWhileClosing).
@@ -251,6 +405,7 @@ type Fixtures = {
   lane: LaneState
   stream: AuditStream
   traffic: Traffic
+  auditLock: AuditLock
 }
 
 export const test = base.extend<Fixtures>({
@@ -262,6 +417,13 @@ export const test = base.extend<Fixtures>({
     await client.connect()
     await use(new AuditStream(client))
     await client.close()
+  },
+  // Test-scoped: a lock a test still holds is released at its end, so no later spec's
+  // PostgreSQL read waits on it.
+  auditLock: async ({ lane }, use) => {
+    const lock = new AuditLock(lane.pgContainer)
+    await use(lock)
+    await lock.release()
   },
   // Every test records what the browser sent and logged, and ends on two rules that hold
   // everywhere: nothing is ever sent with DELETE, and every state change carries the CSRF

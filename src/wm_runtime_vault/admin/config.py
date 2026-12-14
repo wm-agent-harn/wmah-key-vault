@@ -130,8 +130,9 @@ PG_CONNECT_TIMEOUT_SECONDS = 5
 # PostgreSQL's statement_timeout for each audit SQL statement (user decision 2026-12-08;
 # not measured against the dev audit table). It bounds one statement, not one request: the
 # worst case is statements x this + PG_CONNECT_TIMEOUT_SECONDS — /overview 3 x 15 s + 5 s
-# ~ 50 s, /audit/buckets ~ 35 s, /audit ~ 20 s — against the ingress nginx's default 60 s
-# read timeout (wmah-infra sets none). Raise it only with that ingress timeout in mind.
+# ~ 50 s, /audit/buckets ~ 35 s, /audit ~ 20 s, /audit/path-series ~ 20 s — against the
+# ingress nginx's default 60 s read timeout (wmah-infra sets none). Raise it only with that
+# ingress timeout in mind.
 DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS = 15_000
 # The most statement_timeout takes: an integer setting in milliseconds, capped at INT_MAX
 # (pg_settings max_val; runtime-config-client in the PostgreSQL docs). A larger value would

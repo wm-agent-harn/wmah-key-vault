@@ -34,6 +34,8 @@ export const queryKeys = {
   // Under the overview's key, so what invalidates the overview invalidates its series too.
   overviewSeries: ["overview", "series"] as const,
   inventory: ["inventory"] as const,
+  // Under the inventory's key, so a change made here invalidates its 7일 활동 too.
+  inventorySeries: ["inventory", "series"] as const,
   secret: (path: string) => ["secret", path] as const,
   secretAudit: (path: string) => ["secret-audit", path] as const,
   secretHistory: (path: string) => ["secret-history", path] as const,

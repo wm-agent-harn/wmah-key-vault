@@ -21,6 +21,14 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* The inventory's main column (components/app-shell.tsx): Tailwind's
+   --breakpoint-2xl, 96rem (node_modules/tailwindcss/theme.css:331), so a 1600–1920 px
+   window has room for the whole inventory table and the column stops growing past
+   1536 px. Every other screen keeps max-w-6xl. */
+@theme {
+  --container-main-wide: 96rem;
+}
+
 @theme inline {
   --font-heading: var(--font-sans);
   --font-sans: "IBM Plex Sans KR", sans-serif;
@@ -111,6 +119,33 @@
   --sidebar-accent-foreground: #161616;
   --sidebar-border: #e0e0e0;
   --sidebar-ring: #0f62fe;
+  /* Motion: IBM Carbon's productive durations and easings, read from
+     https://carbondesignsystem.com/elements/motion/overview/ on 2026-12-12, then the roles
+     that name them. Screens use a role, never a duration of their own. */
+  --motion-duration-fast-02: 110ms;
+  --motion-duration-moderate-01: 150ms;
+  --motion-duration-moderate-02: 240ms;
+  --motion-ease-productive: cubic-bezier(0.2, 0, 0.38, 0.9);
+  --motion-ease-entrance: cubic-bezier(0, 0, 0.38, 0.9);
+  --motion-ease-exit: cubic-bezier(0.2, 0, 1, 0.9);
+  /* Each duration role stays in its decided range, MOTION_RANGES_MS in lib/constants.ts
+     (a source rule reads this block). A route change cross-fades in 110–150 ms. */
+  --motion-route-exit: var(--motion-duration-fast-02);
+  --motion-route-enter: var(--motion-duration-moderate-01);
+  /* Content replacing its skeleton fades in over Carbon's fast-02. */
+  --motion-content-in: var(--motion-duration-fast-02);
+  /* One group's rows open or close in 150–240 ms. */
+  --motion-group-toggle: var(--motion-duration-moderate-01);
+  /* The room a clipping reveal wrapper leaves around its content for the primitives'
+     focus ring (focus-visible:ring-3, components/ui/). */
+  --motion-focus-room: 3px;
+  /* Marks drawn for other conditions than the ones applied: the lowest tenth at
+     which each one drawn translucent — the histogram's success and failure fills, the
+     muted glyphs — keeps WCAG 1.4.11's 3:1 against the card in both themes (light 3.05,
+     dark 4.32 at its lowest), so they still read while plainly fainter than live marks
+     (5.00 and 7.68 for the success fill). 0.5, the primitives' disabled opacity, falls to
+     2.16 in light. */
+  --motion-stale-mark-opacity: 0.7;
 }
 
 .dark {
@@ -164,5 +199,154 @@
   }
   html {
     @apply font-sans;
+  }
+}
+
+/* A route change (App.tsx): the screen being left fades out over --motion-route-exit and
+   the next one fades in over --motion-route-enter, on the browser's own fade keyframes.
+   The first rule caps every other part at the enter duration — the page's own cross-fade,
+   which runs when the menu or the main column changes too, and every part in a browser
+   without view-transition-class. */
+::view-transition-group(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: var(--motion-route-enter);
+  animation-timing-function: var(--motion-ease-productive);
+}
+::view-transition-old(.route-exit) {
+  animation-duration: var(--motion-route-exit);
+  animation-timing-function: var(--motion-ease-exit);
+}
+::view-transition-new(.route-enter) {
+  animation-timing-function: var(--motion-ease-entrance);
+}
+
+/* While a navigation is pending, a revealed value is in no frame of the screen being left:
+   not in the frame the navigation starts, not in a view-transition snapshot (App.tsx). */
+[data-route-pending] [data-sensitive] {
+  visibility: hidden;
+}
+/* A dialog already closing as a navigation starts — the palette whose choice started it —
+   is in no frame of the route's view transition, whose screens would otherwise paint over
+   it, half faded, for the rest of its exit: hidden from the frame the navigation starts
+   until the transition ends, at once (the primitives' duration-100 would hold visibility
+   for 100 ms). A dialog closed by Escape or a click outside, or one left open across
+   Back, keeps its own motion unless it closes while a route's transition runs. The
+   second rule is apart: a browser that does not know :active-view-transition drops that
+   rule alone. */
+[data-route-pending] [data-slot="dialog-overlay"][data-closed],
+[data-route-pending] [data-slot="dialog-content"][data-closed] {
+  visibility: hidden;
+  transition: none;
+}
+:active-view-transition [data-slot="dialog-overlay"][data-closed],
+:active-view-transition [data-slot="dialog-content"][data-closed] {
+  visibility: hidden;
+  transition: none;
+}
+
+/* Results drawn for other conditions than the ones applied — the audit
+   screen's last table and histogram while a new search reads — stay readable and in
+   reach, never inert, but look stale: every text muted, every non-text mark translucent. */
+[data-stale],
+[data-stale] * {
+  color: var(--muted-foreground);
+}
+[data-stale] svg,
+[data-stale] [data-segment],
+[data-stale] [data-retention-line] {
+  opacity: var(--motion-stale-mark-opacity);
+}
+
+/* Skeleton release: content that replaces its skeleton in the same mount fades in over
+   --motion-content-in (lib/motion.ts); content a remount finds in the cache shows at once.
+   Opacity alone, so the fade itself moves nothing. */
+@keyframes content-in {
+  from {
+    opacity: 0;
+  }
+}
+[data-content-enter] {
+  animation: content-in var(--motion-content-in) var(--motion-ease-entrance);
+}
+
+/* One inventory group opens and closes over --motion-group-toggle, on
+   the entrance easing both ways, so a close answers its click in the first frame and
+   everything it moves ends together. Its path rows grow and shrink rather than jump:
+   their opacity and bottom border, their cells' padding and height, and each cell's
+   row-reveal wrapper, a one-row grid from 0fr to 1fr whose content is clipped with room
+   for a focus ring. visibility turns visible as an open starts and collapse as a close
+   ends, so a closed row takes no height, no focus and no place in the accessibility tree,
+   yet still sizes the columns: opening a group moves no column. The group row's own
+   colours and its chevron follow the same role. */
+tr[data-group],
+tr[data-group-of],
+tr[data-group-of] > td,
+[data-slot="row-reveal"],
+[data-slot="group-chevron"] {
+  transition-duration: var(--motion-group-toggle);
+  transition-timing-function: var(--motion-ease-entrance);
+}
+tr[data-group-of] {
+  transition-property:
+    opacity, visibility, border-bottom-width, background-color;
+}
+tr[data-group-of] > td {
+  transition-property: padding-top, padding-bottom, height;
+}
+[data-slot="row-reveal"] {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition-property: grid-template-rows;
+}
+[data-slot="row-reveal"] > * {
+  min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: var(--motion-focus-room);
+}
+[data-slot="group-chevron"] {
+  transition-property: rotate;
+}
+tr[data-collapsed="true"] {
+  opacity: 0;
+  visibility: collapse;
+  border-bottom-width: 0;
+}
+tr[data-collapsed="true"] > td {
+  padding-block: 0;
+  height: 0;
+}
+tr[data-collapsed="true"] [data-slot="row-reveal"] {
+  grid-template-rows: 0fr;
+}
+/* The table's bottom edge is the same whatever its last group's state: closed, that group's
+   row is the last one drawn and, like the last row of every table, has no bottom rule. */
+tr[data-group][data-expanded="false"]:not(:has(~ tr[data-group])) {
+  border-bottom-width: 0;
+}
+/* 모두 펼치기 and 모두 접기 (views/inventory.tsx) are instant: every row at once is more
+   work than a frame allows at a real inventory's size. */
+[data-instant] * {
+  transition: none !important;
+}
+
+/* Reduced motion (WCAG 2.3.3): under prefers-reduced-motion every animation and transition here is
+   off — the primitives' spinners and pulse, transition-all and transition-colors, the
+   toast and dialog motion — and so is the route cross-fade: the new screen shows at once
+   and the old one is not drawn. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+  ::view-transition-old(*) {
+    animation: none !important;
+    opacity: 0;
   }
 }

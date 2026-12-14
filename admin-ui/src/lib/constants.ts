@@ -33,6 +33,9 @@ export const AUDIT_PAGE_MAX_LIMIT = 200
 // The audit histogram's counts (PostgreSQL only). The narrowest bucket it accepts and the
 // most buckets one window may be cut into come with the session (`audit_limits`).
 export const AUDIT_BUCKETS_PATH = `${AUDIT_PATH}/buckets`
+// The inventory's 7일 활동 (PostgreSQL only): every path's counted reads and changes per
+// bucket of one window, refused by the same bucket rules as the histogram.
+export const AUDIT_PATH_SERIES_PATH = `${AUDIT_PATH}/path-series`
 
 // --- UI choices -------------------------------------------------------------------------
 
@@ -90,6 +93,23 @@ export const CUSTOM_BUCKETS_MAX = 48
 // The window behind the overview ledger's sparklines, read in that preset's steps.
 export const LEDGER_SERIES_PRESET: AuditPresetId = "7d"
 
+// The inventory's 7일 활동 spark (components/activity-spark.tsx; values
+// from its dataviz pass), in SVG user units, which are CSS px at 1×: a 1-unit bar keeps
+// whole device pixels. Each slot is a bar and a gap, so the preset's 29 slots are the 58 px
+// the cell was sized at. Reads grow up from one baseline hairline in a 14-unit
+// band, a bucket with any read at least 1 unit tall; a change is a tick 2 units under the
+// baseline, 3 tall. 19 units in all, under the overview sparkline's 24 px, so no row grows.
+export const ACTIVITY_SLOT_PITCH = 2
+export const ACTIVITY_BAR_WIDTH = 1
+export const ACTIVITY_PLOT_HEIGHT = 14
+export const ACTIVITY_BAR_MIN = 1
+export const ACTIVITY_BASELINE_HEIGHT = 1
+export const ACTIVITY_TICK_GAP = 2
+export const ACTIVITY_TICK_HEIGHT = 3
+// The legend's key for a mark: the mark in a slot of its own, with an empty slot of
+// baseline on each side.
+export const ACTIVITY_KEY_SLOTS = 3
+
 // The version timeline reads each lifecycle action in pages of AUDIT_PAGE_MAX_LIMIT, up to
 // this many pages, and says so when there is more.
 export const VERSION_HISTORY_MAX_PAGES = 5
@@ -99,3 +119,40 @@ export const VERSION_HISTORY_MAX_PAGES = 5
 export const ROTATION_AGE_WARN_DAYS = 90
 
 export const TOAST_TIMEOUT_MS = 5000
+
+// A navigation's urgent commit sets ROUTE_PENDING_ATTR on <html> until the new screen
+// replaces the old one (App.tsx); index.css hides every SENSITIVE_ATTR node under it, so a
+// revealed value is in no frame or view-transition snapshot of a screen being left. CSS
+// cannot import these, so a source rule checks index.css names them.
+export const ROUTE_PENDING_ATTR = "data-route-pending"
+export const SENSITIVE_ATTR = "data-sensitive"
+// 모두 펼치기 and 모두 접기 mark the inventory table with INSTANT_ATTR for the one commit
+// that opens or closes every group; index.css turns every transition under it off, so the
+// change is instant (one group's open or close animates). A source rule checks the name.
+export const INSTANT_ATTR = "data-instant"
+
+// Results drawn for other conditions than the ones applied — the audit screen's last
+// table and histogram while a new search reads — carry STALE_ATTR; index.css draws their
+// text muted and their marks translucent. A source rule checks the stylesheet names it.
+export const STALE_ATTR = "data-stale"
+// What the audit screen says, in its live status, while it shows those results.
+export const STALE_STATUS_TEXT = "새 조건으로 읽는 중"
+
+// Skeleton release: content that replaces its skeleton in the same mount carries CONTENT_ENTER_ATTR
+// (lib/motion.ts), and index.css fades it in over --motion-content-in. A source rule checks
+// the stylesheet names it.
+export const CONTENT_ENTER_ATTR = "data-content-enter"
+// A secret's versions skeleton has one row per version the cached inventory lists for
+// the path; with no inventory read yet, this many — every path holds at least one version.
+export const SKELETON_DEFAULT_ROWS = 1
+
+// The decided range of each motion role index.css defines, in ms — inclusive bounds a
+// source rule checks the stylesheet against: a route change's exit and enter 110–150,
+// content replacing its skeleton Carbon's fast-02, 110, one group's open or close
+// 150–240.
+export const MOTION_RANGES_MS = {
+  "--motion-route-exit": [110, 150],
+  "--motion-route-enter": [110, 150],
+  "--motion-content-in": [110, 110],
+  "--motion-group-toggle": [150, 240],
+} as const satisfies Record<`--motion-${string}`, readonly [number, number]>

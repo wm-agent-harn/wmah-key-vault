@@ -8,7 +8,9 @@ import {
   apiSignIn,
   apiWrite,
   appUrl,
+  expandGroupOf,
   expect,
+  groupKeyOf,
   settle,
   signIn,
   test,
@@ -79,7 +81,7 @@ test("after a lost session, the next operator sees nothing read under the previo
   await signIn(page, lane.keyedUrl, "alice", `#/secrets/${path}`)
   await expect(page.locator("tr[data-active=true]")).toBeVisible()
   await page.getByRole("link", { name: "인벤토리", exact: true }).click()
-  await expect(page.locator(`tr[data-path="${path}"]`)).toBeVisible()
+  await expandGroupOf(page, path)
 
   // Her session is lost: the next request is refused (401) and the sign-in form returns.
   await context.clearCookies()
@@ -93,7 +95,12 @@ test("after a lost session, the next operator sees nothing read under the previo
   await page.getByLabel("비밀번호").fill(OPERATORS.bob)
   await page.getByRole("button", { name: "로그인" }).click()
   await expect(page.getByTestId("signed-in-user")).toHaveText("bob")
-  await expect(page.locator(`tr[data-path="${path}"]`)).toBeVisible()
+  // The groups Alice opened are not his: every group starts collapsed again.
+  await expect(
+    page.locator(`tr[data-group="${groupKeyOf(path)}"] button`)
+  ).toHaveAttribute("aria-expanded", "false")
+  await expect(page.locator(`tr[data-path="${path}"]`)).toBeHidden()
+  await expandGroupOf(page, path)
 
   // He opens the secret Alice read, and his own read of it is held. Until it lands the
   // page has nothing to show: Alice's cached answer must not stand in for it (review U6:

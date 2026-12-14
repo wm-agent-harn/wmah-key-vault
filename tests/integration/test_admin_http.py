@@ -81,6 +81,7 @@ REASON = "INC-2001 verify the rotated token"
 INVENTORY = f"{API_PREFIX}/inventory"
 SECRETS = f"{API_PREFIX}/secrets"
 AUDIT = f"{API_PREFIX}/audit"
+AUDIT_PATH_SERIES = f"{API_PREFIX}/audit/path-series"
 OVERVIEW = f"{API_PREFIX}/overview"
 KEYED = {DEV_KEY_ENV: "1"}
 
@@ -1024,7 +1025,7 @@ def test_no_route_accepts_delete(
         for path in (
             LOGIN_PATH, SESSION_PATH, LOGOUT_PATH, INVENTORY, SECRETS, secret_url(PATH),
             secret_url(PATH, "/activate"), secret_url(PATH, "/deactivate"),
-            secret_url(PATH, "/reveal"), AUDIT, OVERVIEW,
+            secret_url(PATH, "/reveal"), AUDIT, AUDIT_PATH_SERIES, OVERVIEW,
             f"{BASE_PATH}/",
         ):
             response = client.request("DELETE", path)

@@ -4,6 +4,8 @@ import {
   apiSignIn,
   apiWrite,
   appUrl,
+  expandAllGroups,
+  expandGroupOf,
   expect,
   signIn,
   test,
@@ -54,7 +56,14 @@ test.describe("accessibility", () => {
 
       await page.getByRole("link", { name: "인벤토리" }).click()
       await expect(page.getByTestId("inventory-count")).toBeVisible()
-      await expectAccessible(page, "inventory")
+      // Settled: both reads are over, so 새로고침 is enabled again, and the 7일 활동 is drawn.
+      await expect(page.getByRole("button", { name: "새로고침" })).toBeEnabled()
+      await expect(page.getByTestId("activity-totals").first()).toBeVisible()
+      await expectAccessible(page, "inventory, every group collapsed")
+      await expandGroupOf(page, path)
+      await expectAccessible(page, "inventory, one group open")
+      await expandAllGroups(page)
+      await expectAccessible(page, "inventory, every group open")
       // Sorted by rotation age (the sort header's state).
       const age = page.getByRole("columnheader", { name: "활성 후 경과일" })
       await age.getByRole("button").click()

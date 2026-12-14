@@ -758,30 +758,14 @@ def create_app(
         bucket_seconds: int = Query(ge=AUDIT_BUCKET_MIN_SECONDS),
     ) -> dict[str, Any]:
         # PostgreSQL only, like the search: counting the projection never reads the vault.
-        for name, moment in (("since", since), ("until", until)):
-            if moment.tzinfo is None:
-                raise ApiError(400, "invalid_time", f"{name} must carry a UTC offset")
+        _require_offsets(since, until)
         try:
             _refuse_nul(*(v for v in (env, service, path, actor, action, operation, result) if v))
         except ValueError:
             raise ApiError(
                 400, "invalid_filter", "filters must not contain NUL (0x00)"
             ) from None
-        span_seconds = (until - since).total_seconds()
-        # A stride longer than the window is refused too: it can only ever be one bar, and
-        # past PostgreSQL's interval range it would surface as a driver error (a 500).
-        if span_seconds <= 0 or bucket_seconds > span_seconds:
-            raise ApiError(
-                400,
-                "invalid_range",
-                "until must be after since, and bucket_seconds no longer than until - since",
-            )
-        if math.ceil(span_seconds / bucket_seconds) > AUDIT_BUCKETS_MAX:
-            raise ApiError(
-                400,
-                "too_many_buckets",
-                f"a window is cut into at most {AUDIT_BUCKETS_MAX} buckets",
-            )
+        _bucket_window(since, until, bucket_seconds)
         return await audit.buckets(
             AuditBucketsQuery(
                 since=since,
@@ -796,6 +780,19 @@ def create_app(
                 result=result,
             )
         )
+
+    @app.get(f"{API_PREFIX}/audit/path-series")
+    async def audit_path_series(
+        _user: str = Depends(_current_user),
+        since: datetime = Query(),
+        until: datetime = Query(),
+        bucket_seconds: int = Query(ge=AUDIT_BUCKET_MIN_SECONDS),
+    ) -> dict[str, Any]:
+        # PostgreSQL only, like the buckets, and refused by the same rules in the same order;
+        # it takes no filter, so there is no NUL check between them.
+        _require_offsets(since, until)
+        _bucket_window(since, until, bucket_seconds)
+        return await audit.path_series(since=since, until=until, bucket_seconds=bucket_seconds)
 
     @app.get(f"{API_PREFIX}/overview")
     async def overview(user: str = Depends(_current_user)) -> dict[str, Any]:
@@ -965,6 +962,34 @@ def _refuse_nul(*values: str) -> None:
     """
     if any("\x00" in value for value in values):
         raise ValueError("NUL is not accepted")
+
+
+def _require_offsets(since: datetime, until: datetime) -> None:
+    """Refuse a naive bound, first: a naive and an aware datetime do not subtract, so any
+    check that measures the window after this one would fail as a TypeError (a 500)."""
+    for name, moment in (("since", since), ("until", until)):
+        if moment.tzinfo is None:
+            raise ApiError(400, "invalid_time", f"{name} must carry a UTC offset")
+
+
+def _bucket_window(since: datetime, until: datetime, bucket_seconds: int) -> None:
+    """Refuse a window the audit's bucket routes cannot cut: `[since, until)` must be
+    non-empty, no shorter than one bucket, and cut into at most AUDIT_BUCKETS_MAX of them."""
+    span_seconds = (until - since).total_seconds()
+    # A stride longer than the window is refused too: it can only ever be one bar, and
+    # past PostgreSQL's interval range it would surface as a driver error (a 500).
+    if span_seconds <= 0 or bucket_seconds > span_seconds:
+        raise ApiError(
+            400,
+            "invalid_range",
+            "until must be after since, and bucket_seconds no longer than until - since",
+        )
+    if math.ceil(span_seconds / bucket_seconds) > AUDIT_BUCKETS_MAX:
+        raise ApiError(
+            400,
+            "too_many_buckets",
+            f"a window is cut into at most {AUDIT_BUCKETS_MAX} buckets",
+        )
 
 
 @contextmanager

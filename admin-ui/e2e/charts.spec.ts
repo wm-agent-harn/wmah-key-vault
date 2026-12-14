@@ -15,14 +15,19 @@ import { expectAccessible } from "./accessibility.ts"
 import {
   apiSignIn,
   apiWrite,
+  expandAllGroups,
+  expandGroupOf,
   expect,
+  pathIn,
   pgExec,
   pgRows,
   settle,
   signIn,
   test,
+  uniqueGroup,
   uniquePath,
   uniqueValue,
+  type Group,
   type Written,
 } from "./fixtures.ts"
 import { kstClock, kstInputValue, kstTimestamp } from "./kst.ts"
@@ -435,57 +440,132 @@ test.describe("version timeline", () => {
 })
 
 test.describe("rotation age", () => {
-  test("sorts the inventory by the activation instant, paths with none last", async ({
+  test("sorts the groups and their paths by the activation instant, never-activated last", async ({
     page,
     lane,
   }) => {
+    // Three groups under one env, whatever other specs left in the lane: G1 holds the two
+    // oldest activations and a path never activated, G2 the newest, G3 only a path never
+    // activated. Written in this order, so the server stamps them in it.
+    const g1 = uniqueGroup("wmah-charts")
+    const sibling = (service: string): Group => ({
+      env: g1.env,
+      service,
+      key: `${g1.env}/${service}`,
+    })
+    const g2 = sibling("wmah-charts-b")
+    const g3 = sibling("wmah-charts-c")
     const bob = await apiSignIn(lane.keyedUrl, "bob")
-    // Two activated paths and one never activated, whatever other specs left in the lane.
-    for (const name of ["AGED_FIRST", "AGED_SECOND"]) {
-      await apiWrite(
-        bob,
-        uniquePath("wmah-charts", name),
-        uniqueValue("age-on"),
-        true
-      )
+    for (const [path, activate] of [
+      [pathIn(g1, "AGED_FIRST"), true],
+      [pathIn(g1, "AGED_SECOND"), true],
+      [pathIn(g1, "NEVER_ACTIVE"), false],
+      [pathIn(g2, "AGED_THIRD"), true],
+      [pathIn(g3, "NEVER_ONLY"), false],
+    ] as const) {
+      await apiWrite(bob, path, uniqueValue("age"), activate)
     }
-    await apiWrite(
-      bob,
-      uniquePath("wmah-charts", "NEVER_ACTIVE"),
-      uniqueValue("age-none"),
-      false
-    )
     await bob.context.dispose()
     await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    await expandAllGroups(page)
     const head = page.getByRole("columnheader", { name: "활성 후 경과일" })
-    const order = async () =>
-      await page
-        .locator("tr[data-path]")
-        .evaluateAll((rows) =>
-          rows.map((row) => row.getAttribute("data-activated-at") ?? "")
+
+    type Shown = { key: string; paths: { name: string; at: string }[] }[]
+    /** Every group in table order, each with its paths and their activation stamps. */
+    const order = async (): Promise<Shown> =>
+      await page.evaluate(() => {
+        const rows = [
+          ...document.querySelectorAll<HTMLTableRowElement>("tr[data-path]"),
+        ]
+        return [
+          ...document.querySelectorAll<HTMLTableRowElement>("tr[data-group]"),
+        ].map((group) => ({
+          key: group.dataset.group ?? "",
+          paths: rows
+            .filter((row) => row.dataset.groupOf === group.dataset.group)
+            .map((row) => ({
+              name: (row.dataset.path ?? "").split("/")[2],
+              at: row.dataset.activatedAt ?? "",
+            })),
+        }))
+      })
+    /** This test's three groups and their paths' names, in table order. */
+    const ours = (groups: Shown) =>
+      groups
+        .filter((group) => [g1, g2, g3].some((item) => item.key === group.key))
+        .map((group) => [group.key, group.paths.map((path) => path.name)])
+    const everyPath = (groups: Shown) =>
+      groups
+        .flatMap((group) =>
+          group.paths.map((path) => `${group.key}/${path.name}`)
         )
-    /** The same rows, the stamped ones in `direction` of their instant, then the rest. */
-    const expectSorted = (rows: string[], direction: 1 | -1) => {
-      expect([...rows].sort()).toEqual([...unsorted].sort())
-      const stamped = rows.filter((at) => at !== "")
-      expect(rows.slice(stamped.length).every((at) => at === "")).toBe(true)
-      stamped.slice(1).forEach((at, index) => {
-        const step = direction * (Date.parse(at) - Date.parse(stamped[index]))
-        expect(step, `${stamped[index]} then ${at}`).toBeGreaterThanOrEqual(0)
+        .sort()
+    /** The sort's rule over every group in the lane: inside a group the stamped paths in
+     * `direction` of their instant, then the rest; the groups by their first path the same
+     * way, groups with no stamp last, ties by key. */
+    const expectSorted = (groups: Shown, direction: 1 | -1) => {
+      expect(everyPath(groups)).toEqual(everyPath(unsorted))
+      // ≥ 0 when `earlier` may come before `later`.
+      const step = (earlier: string, later: string) =>
+        direction * (Date.parse(later) - Date.parse(earlier))
+      for (const group of groups) {
+        const stamped = group.paths.filter((path) => path.at !== "")
+        expect(
+          group.paths.slice(stamped.length).every((path) => path.at === ""),
+          group.key
+        ).toBe(true)
+        stamped.slice(1).forEach((path, index) => {
+          const before = stamped[index]
+          expect(
+            step(before.at, path.at),
+            `${group.key}: ${before.name} then ${path.name}`
+          ).toBeGreaterThanOrEqual(0)
+        })
+      }
+      const firsts = groups.map((group) => ({
+        key: group.key,
+        at: group.paths[0].at,
+      }))
+      firsts.slice(1).forEach((group, index) => {
+        const before = firsts[index]
+        const name = `${before.key} then ${group.key}`
+        expect(before.at === "" && group.at !== "", name).toBe(false)
+        const tie =
+          (before.at === "" && group.at === "") ||
+          (before.at !== "" &&
+            group.at !== "" &&
+            step(before.at, group.at) === 0)
+        if (tie) expect(before.key < group.key, name).toBe(true)
+        else if (before.at !== "" && group.at !== "")
+          expect(step(before.at, group.at), name).toBeGreaterThan(0)
       })
     }
     await expect(head).toHaveAttribute("aria-sort", "none")
     const unsorted = await order()
-    expect(unsorted.filter((at) => at !== "").length).toBeGreaterThan(1)
-    expect(unsorted).toContain("")
+    // Unsorted, the groups go by key.
+    const keys = unsorted.map((group) => group.key)
+    expect(keys).toEqual([...keys].sort())
+    expect(ours(unsorted).map(([key]) => key)).toEqual([g1.key, g2.key, g3.key])
 
-    // Descending age: the oldest activation first.
+    // Descending age: the oldest activation first, at both levels.
     await head.getByRole("button").click()
     await expect(head).toHaveAttribute("aria-sort", "descending")
-    expectSorted(await order(), 1)
+    const descending = await order()
+    expect(ours(descending)).toEqual([
+      [g1.key, ["AGED_FIRST", "AGED_SECOND", "NEVER_ACTIVE"]],
+      [g2.key, ["AGED_THIRD"]],
+      [g3.key, ["NEVER_ONLY"]],
+    ])
+    expectSorted(descending, 1)
     await head.getByRole("button").click()
     await expect(head).toHaveAttribute("aria-sort", "ascending")
-    expectSorted(await order(), -1)
+    const ascending = await order()
+    expect(ours(ascending)).toEqual([
+      [g2.key, ["AGED_THIRD"]],
+      [g1.key, ["AGED_SECOND", "AGED_FIRST", "NEVER_ACTIVE"]],
+      [g3.key, ["NEVER_ONLY"]],
+    ])
+    expectSorted(ascending, -1)
     await expectAccessible(page, "inventory sorted by rotation age")
     await head.getByRole("button").click()
     await expect(head).toHaveAttribute("aria-sort", "none")
@@ -509,6 +589,7 @@ test.describe("rotation age", () => {
       tAfter + (ROTATION_AGE_WARN_DAYS + 1) * MS_PER_DAY + MS_PER_HOUR
     )
     await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    await expandGroupOf(page, path)
     const row = page.locator(`tr[data-path="${path}"]`)
     await expect(row).toContainText(`${ROTATION_AGE_WARN_DAYS + 1}일`)
     await expect(row.locator('[data-status="warning"]')).toHaveText(
@@ -530,6 +611,7 @@ test.describe("rotation age", () => {
     await apiWrite(bob, path, uniqueValue("fresh"), true)
     await bob.context.dispose()
     await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    await expandGroupOf(page, path)
     const row = page.locator(`tr[data-path="${path}"]`)
     await expect(row).toContainText("0일")
     await expect(row.locator('[data-status="warning"]')).toHaveCount(0)

@@ -244,7 +244,8 @@ test.describe("reveal", () => {
   }) => {
     // The test above with a refusal for the answer (review G3). Like it, this pins that
     // the panel unmounts on collapse, so the late answer lands nowhere; the panel's
-    // `generation` check is a second line that no current flow reaches.
+    // `generation` check is a second line that a collapse does not reach (a navigation
+    // does: the A → B → A test below pins it).
     const region = await openReveal(page, lane)
     await region.getByLabel("사유").fill("E2E slow refusal")
     let release!: () => void
@@ -291,6 +292,61 @@ test.describe("reveal", () => {
       next.locator('[data-error-code="audit_unavailable"]')
     ).toContainText("값을 보여주지 않았습니다")
     await page.unroute(revealRoute)
+  })
+
+  test("an answer still on its way when the operator goes away and back (A → B → A) is dropped, and the form asks again", async ({
+    page,
+    lane,
+    stream,
+  }) => {
+    const region = await openReveal(page, lane)
+    await region
+      .getByLabel("사유")
+      .fill("E2E reveal across a superseded navigation")
+    // The real backend answers (and records the authorization); the browser only gets
+    // the answer once the operator has navigated away and back.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let delivered!: () => void
+    const answered = new Promise<void>((resolve) => {
+      delivered = resolve
+    })
+    const revealRoute = `**/secrets/${path}/reveal`
+    await page.route(revealRoute, async (route) => {
+      const response = await route.fetch()
+      await held
+      await route.fulfill({ response })
+      delivered()
+    })
+    const mark = await stream.mark()
+    const show = region.getByRole("button", { name: "평문 보기" })
+    await show.click()
+    await expect.poll(async () => (await stream.since(mark)).length).toBe(1)
+
+    // Away and back in one task: both hashchange events find the hash back where it was,
+    // so the route never changes and this panel stays mounted.
+    await page.evaluate((away) => {
+      const back = window.location.hash
+      window.location.hash = away
+      window.location.hash = back
+    }, "#/inventory")
+    await expect(show).toBeEnabled()
+    release()
+    await answered
+    await settle(page)
+
+    await expect(page.getByTestId("revealed-value")).toHaveCount(0)
+    await expect(region.getByLabel("사유")).toBeVisible()
+    expect(await traces(page)).not.toContain(value)
+    // The server did authorize and record the reveal — the drop is client-side.
+    expect(await stream.since(mark)).toHaveLength(1)
+    await page.unroute(revealRoute)
+
+    // Control: the same panel asked again, unheld, shows the value.
+    await show.click()
+    await expect(region.getByTestId("revealed-value")).toHaveText(value)
   })
 
   test("a revealed value does not follow the operator to another path with a version of the same name", async ({

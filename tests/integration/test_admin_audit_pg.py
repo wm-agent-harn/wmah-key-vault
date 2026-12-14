@@ -543,6 +543,12 @@ def test_the_overview_counts_are_one_row_with_both_bounds_on_an_empty_table(
 # --- audit buckets (kv#107) ---------------------------------------------------------------
 
 BUCKETS = f"{API_PREFIX}/audit/buckets"
+PATH_SERIES = f"{API_PREFIX}/audit/path-series"
+# How each bucketed route says how many buckets it cut the window into.
+BUCKET_ROUTES = {
+    BUCKETS: lambda body: len(body["buckets"]),
+    PATH_SERIES: lambda body: body["bucket_count"],
+}
 # (how far back since is, how far ahead until is, bucket_seconds), around NOW.
 BUCKET_WINDOWS = [
     (timedelta(hours=3), timedelta(minutes=5), 300),
@@ -555,8 +561,8 @@ NON_TIME_FILTERS = [
 BUCKET_COUNTS = ("events", "denied", "decrypt_failures", "read_access", "keyless")
 
 
-def _buckets(client: AdminClient, **params: Any) -> dict[str, Any]:
-    response = client.get(BUCKETS, params=params)
+def _buckets(client: AdminClient, route: str = BUCKETS, **params: Any) -> dict[str, Any]:
+    response = client.get(route, params=params)
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
     return response.json()
@@ -655,18 +661,23 @@ def test_audit_buckets_do_not_touch_the_vault(
     assert after_inventory > before
 
 
+@pytest.mark.parametrize("route", list(BUCKET_ROUTES))
 def test_audit_buckets_refuse_bad_requests(
-    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    audit_db: dict[str, Any],
+    real_redis_urls: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
 ) -> None:
+    # /audit/path-series shares the window rules with /audit/buckets (kv#115), and their order.
     until = NOW
     hour = {"since": (until - timedelta(hours=1)).isoformat(), "until": until.isoformat()}
     widest = timedelta(seconds=AUDIT_BUCKET_MIN_SECONDS * AUDIT_BUCKETS_MAX)
     with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
-        anonymous = AdminClient(base_url).get(BUCKETS, params={**hour, "bucket_seconds": 300})
+        anonymous = AdminClient(base_url).get(route, params={**hour, "bucket_seconds": 300})
         client = AdminClient(base_url).signed_in()
 
         def get(**params: Any) -> Any:
-            return client.get(BUCKETS, params=params)
+            return client.get(route, params=params)
 
         refusals = {
             "missing since": (get(until=until.isoformat(), bucket_seconds=300), 422, "invalid_request"),
@@ -703,12 +714,27 @@ def test_audit_buckets_refuse_bad_requests(
                 400,
                 "too_many_buckets",
             ),
-            "NUL in a filter": (get(**hour, bucket_seconds=300, actor="alice\x00"), 400, "invalid_filter"),
+            # Precedence: a naive bound is refused before the window is measured at all.
+            "naive since over one bucket too many": (
+                get(
+                    since=(until - widest - timedelta(seconds=1)).replace(tzinfo=None).isoformat(),
+                    until=until.isoformat(),
+                    bucket_seconds=AUDIT_BUCKET_MIN_SECONDS,
+                ),
+                400,
+                "invalid_time",
+            ),
         }
+        if route == BUCKETS:
+            # The path series takes no filter, so there is none to carry a NUL.
+            refusals["NUL in a filter"] = (
+                get(**hour, bucket_seconds=300, actor="alice\x00"), 400, "invalid_filter"
+            )
         # The edges that pass: a step equal to the window, and exactly the most buckets.
-        one_bar = _buckets(client, **hour, bucket_seconds=3600)
+        one_bar = _buckets(client, route, **hour, bucket_seconds=3600)
         most = _buckets(
             client,
+            route,
             since=(until - widest).isoformat(),
             until=until.isoformat(),
             bucket_seconds=AUDIT_BUCKET_MIN_SECONDS,
@@ -718,8 +744,8 @@ def test_audit_buckets_refuse_bad_requests(
     for case, (response, status, code) in refusals.items():
         assert (response.status_code, response.json()["error"]) == (status, code), case
         assert response.headers["cache-control"] == "no-store", case
-    assert len(one_bar["buckets"]) == 1
-    assert len(most["buckets"]) == AUDIT_BUCKETS_MAX
+    assert BUCKET_ROUTES[route](one_bar) == 1
+    assert BUCKET_ROUTES[route](most) == AUDIT_BUCKETS_MAX
 
 
 DST_PATH = "test/dst/STRIDE"
@@ -780,6 +806,230 @@ def test_audit_buckets_daily_stride_across_dst(audit_db: dict[str, Any]) -> None
     assert [later - earlier for earlier, later in zip(starts, starts[1:])] == [day, day, day]
     assert [bucket["events"] for bucket in body["buckets"]] == [0, 1, 2, 1]
     assert sum(bucket["events"] for bucket in body["buckets"]) == len(listed) == len(DST_ROWS)
+
+
+# --- path series (kv#115) -----------------------------------------------------------------
+
+# The lifecycle actions: what a path series counts as changes, one audit search each.
+LIFECYCLE_ACTIONS = ("secret_write", "secret_activate", "secret_deactivate", "secret_delete")
+SERIES_A = "test/series/A_TOKEN"
+SERIES_B = "test/series/B_TOKEN"
+SERIES_C = "test/series/C_TOKEN"
+# A fixed window far before NOW, so the rows below are the only ones in it: 3.5 hours cut
+# hourly, the last bucket half an hour long.
+SERIES_SINCE = datetime(2025, 3, 3, tzinfo=timezone.utc)
+SERIES_UNTIL = SERIES_SINCE + timedelta(hours=3, minutes=30)
+SERIES_STEP = timedelta(hours=1)
+
+
+def _series_at(hours: int, minutes: int = 0) -> datetime:
+    return SERIES_SINCE + timedelta(hours=hours, minutes=minutes)
+
+
+# C first, so the served order is the query's, not the insert's.
+SERIES_ROWS = [
+    # C: value reads at since (bucket 0), since + one step (1), until (outside) and in the
+    # short last bucket (3).
+    ("series-c-0", "read_access", SERIES_SINCE, SERIES_C, "v1", "batch_bootstrap", "read", None, None, "ok", False, True, None),
+    ("series-c-1", "read_access", SERIES_SINCE + SERIES_STEP, SERIES_C, "v1", "batch_bootstrap", "read", None, None, "ok", False, True, None),
+    ("series-c-2", "read_access", SERIES_UNTIL, SERIES_C, "v1", "batch_bootstrap", "read", None, None, "ok", False, True, None),
+    ("series-c-3", "read_access", _series_at(3, 15), SERIES_C, "v1", "batch_bootstrap", "read", None, None, "ok", False, True, None),
+    # A: value reads in buckets 0 and 2.
+    ("series-a-read-0", "read_access", _series_at(0, 10), SERIES_A, "v1", "batch_bootstrap", "read", None, None, "ok", False, True, None),
+    ("series-a-read-2", "read_access", _series_at(2, 10), SERIES_A, "v1", "gateway_bootstrap", "read", None, None, "ok", False, True, None),
+    # A: every access kind that is not a value read — none of them is counted.
+    ("series-a-inspect", "read_access", _series_at(1, 5), SERIES_A, None, "admin_ui", "inspect", None, "alice", "ok", False, False, None),
+    ("series-a-reveal", "read_access", _series_at(1, 10), SERIES_A, "v1", "admin_ui", "reveal", None, "alice", "authorized", False, True, "INC-2 checked the series"),
+    ("series-a-decrypt", "decrypt_failure", _series_at(3, 5), SERIES_A, "v1", "batch_bootstrap", "read", None, None, "decrypt_failed", False, True, None),
+    ("series-a-denied", "permission_denied", _series_at(3, 10), SERIES_A, "", "gateway_bootstrap", "read", "", None, "denied", False, None, None),
+    # A: one event of each lifecycle action, two of them in bucket 0.
+    ("series-a-write", "secret_write", _series_at(0, 20), SERIES_A, "v2", "admin_ui", None, None, "alice", "ok", True, True, None),
+    ("series-a-activate", "secret_activate", _series_at(0, 25), SERIES_A, "v2", "admin_ui", None, None, "alice", "ok", True, True, None),
+    ("series-a-deactivate", "secret_deactivate", _series_at(1, 30), SERIES_A, "v2", "admin_ui", None, None, "alice", "ok", True, True, None),
+    ("series-a-delete", "secret_delete", _series_at(3, 20), SERIES_A, None, None, None, None, "bob", "ok", True, None, None),
+    # B: inspected only, so it has nothing counted and is absent.
+    ("series-b-inspect", "read_access", _series_at(0, 30), SERIES_B, None, "admin_ui", "inspect", None, "alice", "ok", False, False, None),
+    # A whole-inventory list names no path.
+    ("series-list", "read_access", _series_at(0, 40), None, None, "admin_ui", "list", None, "alice", "ok", False, False, None),
+]
+SERIES_WINDOW = {
+    "since": SERIES_SINCE.isoformat(),
+    "until": SERIES_UNTIL.isoformat(),
+    "bucket_seconds": int(SERIES_STEP.total_seconds()),
+}
+
+
+def _delete_rows(connection: Any, rows: list[tuple[Any, ...]]) -> None:
+    connection.execute(
+        "delete from vault_audit.audit_events where stream_entry_id = any(%s)",
+        ([row[0] for row in rows],),
+    )
+
+
+def test_path_series_counts_value_reads_and_lifecycle_changes_per_path(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            _insert(connection, SERIES_ROWS)
+            newest = connection.execute(
+                "select max(occurred_at) from vault_audit.audit_events"
+            ).fetchone()[0]
+            with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+                client = AdminClient(base_url).signed_in()
+                body = _buckets(client, PATH_SERIES, **SERIES_WINDOW)
+        finally:
+            _delete_rows(connection, SERIES_ROWS)
+    assert datetime.fromisoformat(body["since"]) == SERIES_SINCE
+    assert datetime.fromisoformat(body["until"]) == SERIES_UNTIL
+    assert body["bucket_seconds"] == SERIES_STEP.total_seconds()
+    assert body["bucket_count"] == math.ceil((SERIES_UNTIL - SERIES_SINCE) / SERIES_STEP) == 4
+    # Ordered by path; B (inspected only) and the pathless list are absent.
+    assert body["paths"] == [
+        {"secret_path": SERIES_A, "reads": [1, 0, 1, 0], "changes": [2, 1, 0, 1]},
+        {"secret_path": SERIES_C, "reads": [1, 1, 0, 1], "changes": [0, 0, 0, 0]},
+    ]
+    for series in body["paths"]:
+        assert len(series["reads"]) == len(series["changes"]) == body["bucket_count"]
+    # The newest row replicated at all, whatever the window.
+    assert datetime.fromisoformat(body["latest_event_at"]) == newest
+
+
+def test_path_series_sums_to_the_search_counts(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Per path, the reads are what the search lists for action=read_access&operation=read,
+    # and the changes what it lists for the four lifecycle actions together.
+    windows = [SERIES_WINDOW] + [
+        {
+            "since": (NOW - back).isoformat(),
+            "until": (NOW + ahead).isoformat(),
+            "bucket_seconds": step,
+        }
+        for back, ahead, step in BUCKET_WINDOWS
+    ]
+    totals = {"reads": 0, "changes": 0}
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            _insert(connection, SERIES_ROWS)
+            with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+                client = AdminClient(base_url).signed_in()
+                for window in windows:
+                    body = _buckets(client, PATH_SERIES, **window)
+                    bounds = {"since": window["since"], "until": window["until"]}
+                    assert body["paths"], window
+                    for series in body["paths"]:
+                        path = series["secret_path"]
+                        reads = _walk(
+                            client,
+                            limit=AUDIT_PAGE_MAX_LIMIT,
+                            path=path,
+                            action="read_access",
+                            operation="read",
+                            **bounds,
+                        )
+                        changes = [
+                            item
+                            for action in LIFECYCLE_ACTIONS
+                            for item in _walk(
+                                client,
+                                limit=AUDIT_PAGE_MAX_LIMIT,
+                                path=path,
+                                action=action,
+                                **bounds,
+                            )
+                        ]
+                        assert sum(series["reads"]) == len(reads), (window, path)
+                        assert sum(series["changes"]) == len(changes), (window, path)
+                        totals["reads"] += len(reads)
+                        totals["changes"] += len(changes)
+        finally:
+            _delete_rows(connection, SERIES_ROWS)
+    # Not vacuous: both counts were compared on rows that exist.
+    assert totals["reads"] > 0 and totals["changes"] > 0, totals
+
+
+DST_READ_PATH = "test/dst/SERIES"
+DST_READ_ROWS = [
+    (f"dst-read-{index}", "read_access", at, DST_READ_PATH, "v1", "batch_bootstrap", "read", None, None, "ok", False, True, None)
+    for index, (_entry, _action, at, *_rest) in enumerate(DST_ROWS, start=1)
+]
+
+
+def test_path_series_daily_stride_across_dst(audit_db: dict[str, Any]) -> None:
+    # The buckets' DST case (above), for the path series: in America/New_York a calendar-day
+    # stride would start the 4th bucket at 2026-11-02T01:00Z and read [0, 1, 2, 0].
+    reader = AuditReader(audit_db["dsn"] + "?options=-c%20TimeZone%3DAmerica%2FNew_York")
+    since = datetime(2026, 10, 30, tzinfo=timezone.utc)
+    until = datetime(2026, 11, 3, tzinfo=timezone.utc)
+    day = timedelta(seconds=86400)
+
+    async def session_zone() -> str:
+        async with reader.read_only_connection() as connection:
+            row = await (await connection.execute("show timezone")).fetchone()
+            return str(next(iter(row.values())))
+
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            _insert(connection, DST_READ_ROWS)
+            assert asyncio.run(session_zone()) == "America/New_York"
+            body = asyncio.run(
+                reader.path_series(
+                    since=since, until=until, bucket_seconds=int(day.total_seconds())
+                )
+            )
+        finally:
+            _delete_rows(connection, DST_READ_ROWS)
+    assert body["bucket_count"] == 4
+    by_path = {series["secret_path"]: series for series in body["paths"]}
+    assert by_path[DST_READ_PATH] == {
+        "secret_path": DST_READ_PATH,
+        "reads": [0, 1, 2, 1],
+        "changes": [0, 0, 0, 0],
+    }
+
+
+def test_path_series_of_a_window_without_counted_events_is_its_one_row(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A window no row falls in still answers 200 with the statement's one row: the bucket
+    # count and latest_event_at are there, and the path list is empty.
+    since = datetime(2001, 1, 1, tzinfo=timezone.utc)
+    until = since + timedelta(hours=6)
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        newest = connection.execute(
+            "select max(occurred_at) from vault_audit.audit_events"
+        ).fetchone()[0]
+        assert connection.execute(
+            "select count(*) from vault_audit.audit_events "
+            "where occurred_at >= %s and occurred_at < %s",
+            (since, until),
+        ).fetchone()[0] == 0
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        body = _buckets(
+            client, PATH_SERIES, since=since.isoformat(), until=until.isoformat(), bucket_seconds=3600
+        )
+    assert body["paths"] == []
+    assert body["bucket_count"] == 6
+    assert newest is not None and datetime.fromisoformat(body["latest_event_at"]) == newest
+
+
+def test_path_series_does_not_touch_the_vault(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    redis_backend = RealBackend(real_redis_urls)
+    window = {"since": (NOW - timedelta(days=7)).isoformat(), "until": NOW.isoformat()}
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        client = AdminClient(base_url).signed_in()
+        before = len(redis_backend.entries())
+        assert _buckets(client, PATH_SERIES, **window, bucket_seconds=21600)["paths"]
+        after_series = len(redis_backend.entries())
+        # Control: an inventory read is a vault read, and this measurement sees it.
+        assert client.get(f"{API_PREFIX}/inventory").status_code == 200
+        after_inventory = len(redis_backend.entries())
+    assert after_series == before
+    assert after_inventory > before
 
 
 # --- statement timeout (kv#112) -----------------------------------------------------------
@@ -856,9 +1106,13 @@ def test_an_audit_query_past_its_time_limit_is_a_503_of_its_own(
         # releases the lock before the server is asked to stop.
         with psycopg.connect(audit_db["superuser_dsn"]) as locker:
             locker.execute("lock table vault_audit.audit_events in access exclusive mode")
-            for path in (f"{API_PREFIX}/audit", f"{API_PREFIX}/overview"):
+            for path, params in (
+                (f"{API_PREFIX}/audit", {}),
+                (f"{API_PREFIX}/overview", {}),
+                (PATH_SERIES, SERIES_WINDOW),
+            ):
                 started = time.monotonic()
-                response = client.get(path)
+                response = client.get(path, params=params)
                 timed.append((path, response, time.monotonic() - started))
             locker.rollback()
     for path, response, elapsed in timed:
@@ -873,4 +1127,4 @@ def test_an_audit_query_past_its_time_limit_is_a_503_of_its_own(
         for record in caplog.records
         if record.getMessage() == "vault_admin_request_refused"
     ]
-    assert refused == ["audit_query_timeout", "audit_query_timeout"]
+    assert refused == ["audit_query_timeout"] * len(timed) == ["audit_query_timeout"] * 3

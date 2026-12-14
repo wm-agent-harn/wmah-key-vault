@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { ChartColumnIcon, TableIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
@@ -23,8 +23,14 @@ import {
 import type { AuditFilters } from "@/lib/api"
 import type { AuditBucket, AuditBuckets } from "@/lib/api-types"
 import { bucketBounds, retentionBoundary, type Bounds } from "@/lib/audit-range"
-import { ACCESS_RETENTION_DAYS, DISPLAY_TIME_ZONE_TAG } from "@/lib/constants"
+import {
+  ACCESS_RETENTION_DAYS,
+  DISPLAY_TIME_ZONE_TAG,
+  STALE_ATTR,
+  STALE_STATUS_TEXT,
+} from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
+import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
 import { useApi, useSession } from "@/session"
 
@@ -38,6 +44,11 @@ const FAILURE_HATCH: React.CSSProperties = {
 const SUCCESS_FILL = "bg-chart-1"
 // A non-zero count is never drawn thinner than this.
 const SEGMENT_MIN_HEIGHT_PX = 2
+const STALE = { [STALE_ATTR]: "" }
+
+// The counts with the time they were read: a placeholder's dataUpdatedAt is 0, and the
+// retention line of counts on show is measured from their own read.
+type ReadBuckets = AuditBuckets & { readAt: number }
 
 const SECONDS_PER = { 일: 86400, 시간: 3600, 분: 60 } as const
 
@@ -122,11 +133,15 @@ function Bars({
   data,
   bars,
   boundaryMs,
+  disabled,
   onNarrow,
 }: {
   data: AuditBuckets
   bars: Bar[]
   boundaryMs: number | null
+  // Counted for other conditions: a bar keeps its focus and its arrows, but narrows
+  // nothing.
+  disabled: boolean
   onNarrow: (bounds: Bounds) => void
 }) {
   // One tab stop for the whole chart (roving tabindex): the arrows move between bars.
@@ -177,9 +192,12 @@ function Bars({
             data-bucket-start={bar.bounds.since}
             data-bucket-end={bar.bounds.until}
             aria-label={barName(bar)}
-            onClick={() => onNarrow(bar.bounds)}
+            aria-disabled={disabled || undefined}
+            onClick={() => {
+              if (!disabled) onNarrow(bar.bounds)
+            }}
             onFocus={() => setFocused(index)}
-            className="flex h-full min-w-0 flex-1 flex-col justify-end hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring focus-visible:outline-solid"
+            className="flex h-full min-w-0 flex-1 flex-col justify-end hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring focus-visible:outline-solid aria-disabled:hover:bg-transparent"
           >
             {bar.failed > 0 && (
               <span
@@ -242,10 +260,14 @@ function BucketTable({ bars }: { bars: Bar[] }) {
 function Chart({
   data,
   readAt,
+  stale,
   onNarrow,
 }: {
   data: AuditBuckets
   readAt: number
+  // The last counts drawn while the new search's are read: marked as the table's are,
+  // and their total is not given, as it is not the new search's.
+  stale: boolean
   onNarrow: (bounds: Bounds) => void
 }) {
   const [tableOpen, setTableOpen] = React.useState(false)
@@ -257,15 +279,26 @@ function Chart({
   const boundary = retentionBoundary(readAt)
   const boundaryMs = Date.parse(data.since) < boundary ? boundary : null
   return (
-    <div className="flex flex-col gap-3">
-      <p data-testid="histogram-total" className="text-sm tabular-nums">
-        합계 <span className="font-semibold">{events}</span>건 · 성공{" "}
-        {events - failed}건 · 실패 {failed}건
-      </p>
+    <div
+      aria-busy={stale || undefined}
+      {...(stale ? STALE : {})}
+      className="flex flex-col gap-3"
+    >
+      {stale ? (
+        <p data-testid="histogram-stale" className="text-sm">
+          {STALE_STATUS_TEXT}
+        </p>
+      ) : (
+        <p data-testid="histogram-total" className="text-sm tabular-nums">
+          합계 <span className="font-semibold">{events}</span>건 · 성공{" "}
+          {events - failed}건 · 실패 {failed}건
+        </p>
+      )}
       <Bars
         data={data}
         bars={bars}
         boundaryMs={boundaryMs}
+        disabled={stale}
         onNarrow={onNarrow}
       />
       <div className="flex justify-between gap-2 text-xs text-muted-foreground tabular-nums">
@@ -305,7 +338,7 @@ function Chart({
 }
 
 /**
- * V1: the table's own search counted per bucket — same conditions, same window — above
+ * The audit histogram: the table's own search counted per bucket — same conditions, same window — above
  * it. PostgreSQL only, read with the table and re-read on the same 새로고침 (the audit
  * screen refetches this query's key). A bar narrows the search to its `[start, end)`.
  */
@@ -324,9 +357,16 @@ export function AuditHistogram({
   const limits = useSession().audit_limits
   const query = useQuery({
     queryKey: queryKeys.auditBuckets(filters, step ?? 0),
-    queryFn: () => api.auditBuckets(filters, step ?? 0),
+    queryFn: async (): Promise<ReadBuckets> => ({
+      ...(await api.auditBuckets(filters, step ?? 0)),
+      readAt: Date.now(),
+    }),
     enabled: step !== null,
+    // As the table's search does (views/audit.tsx): the last counts drawn stay, marked,
+    // until the new ones land.
+    placeholderData: keepPreviousData,
   })
+  const enter = useEnterAfterLoad(query.isPending)
   return (
     <Card size="sm" data-testid="audit-histogram">
       <CardHeader>
@@ -337,7 +377,8 @@ export function AuditHistogram({
         <CardDescription>
           {step === null
             ? "표와 같은 기간·조건의 건수 분포"
-            : `표와 같은 기간·조건 · 막대 하나 ${stepLabel(step)} · 막대를 누르면 그 구간만 봅니다`}
+            : // The width of the bars on show: a placeholder's are the last search's.
+              `표와 같은 기간·조건 · 막대 하나 ${stepLabel(query.data?.bucket_seconds ?? step)} · 막대를 누르면 그 구간만 봅니다`}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -351,11 +392,14 @@ export function AuditHistogram({
             {query.isPending && <Skeleton className="h-40 w-full" />}
             {query.isError && <ErrorAlert error={query.error} />}
             {query.isSuccess && (
-              <Chart
-                data={query.data}
-                readAt={query.dataUpdatedAt}
-                onNarrow={onNarrow}
-              />
+              <div {...enter}>
+                <Chart
+                  data={query.data}
+                  readAt={query.data.readAt}
+                  stale={query.isPlaceholderData}
+                  onNarrow={onNarrow}
+                />
+              </div>
             )}
           </>
         )}

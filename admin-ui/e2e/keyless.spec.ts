@@ -2,6 +2,7 @@ import { expectAccessible } from "./accessibility.ts"
 import {
   apiSignIn,
   apiWrite,
+  expandGroupOf,
   expect,
   settle,
   signIn,
@@ -59,7 +60,7 @@ test.describe("without the master key", () => {
 
     // Reads still work, and the banner stays up while they do.
     await page.getByRole("link", { name: "인벤토리" }).click()
-    await expect(page.locator(`tr[data-path="${path}"]`)).toBeVisible()
+    await expandGroupOf(page, path)
     await expect(banner).toBeVisible()
   })
 

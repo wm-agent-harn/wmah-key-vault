@@ -220,6 +220,24 @@ class AuditReader:
             "latest_event_at": latest["latest_event_at"] if latest else None,
         }
 
+    async def path_series(
+        self, *, since: datetime, until: datetime, bucket_seconds: int
+    ) -> dict[str, Any]:
+        """Every path's reads and changes per bucket of `[since, until)`, from one statement."""
+        params = {"since": since, "until": until, "bucket_seconds": bucket_seconds}
+        async with self.read_only_connection() as connection:
+            row = await (await connection.execute(_AUDIT_PATH_SERIES_SQL, params)).fetchone()
+        # An aggregate with no GROUP BY: one row, an empty window included.
+        series = dict(row or {})
+        return {
+            "since": since,
+            "until": until,
+            "bucket_seconds": bucket_seconds,
+            "bucket_count": series["bucket_count"],
+            "latest_event_at": series["latest_event_at"],
+            "paths": series["paths"],
+        }
+
     async def overview(self) -> dict[str, Any]:
         params = {
             "window_hours": OVERVIEW_WINDOW_HOURS,
@@ -363,6 +381,52 @@ order by s.start
 # The newest event replicated at all, whatever the filters: a sink that stopped looks
 # exactly like a quiet period, and this is the time to read the bars against.
 _LATEST_EVENT_SQL = "select max(occurred_at) as latest_event_at from vault_audit.audit_events"
+
+# The inventory's activity per path over [since, until), bucketed like _AUDIT_BUCKETS_SQL
+# (the stride built from seconds on both sides, for the same DST reason). Reads are value
+# reads, read_access with operation 'read' (a runner's bootstrap, the CLI's get); inspect,
+# list and reveal — every read this app makes among them — are left out, and so are
+# refusals and decrypt failures. Changes are the lifecycle events. A path with neither in
+# the window is absent; every path present carries one zero-filled count per bucket (grid
+# x distinct paths). One statement, so the
+# counts and latest_event_at (as in _LATEST_EVENT_SQL) come from one snapshot; with no
+# GROUP BY on the outer aggregate it returns its one row on an empty window too.
+_AUDIT_PATH_SERIES_SQL = """
+with grid as (
+    select s.start
+    from generate_series(%(since)s::timestamptz, %(until)s::timestamptz,
+                         make_interval(secs => %(bucket_seconds)s)) as s(start)
+    where s.start < %(until)s
+),
+binned as (
+    select secret_path,
+           date_bin(make_interval(secs => %(bucket_seconds)s), occurred_at,
+                    %(since)s::timestamptz) as start,
+           count(*) filter (where event_type = 'read_access' and operation = 'read')::int
+             as reads,
+           count(*) filter (where is_lifecycle)::int as changes
+    from vault_audit.audit_events
+    where occurred_at >= %(since)s and occurred_at < %(until)s
+      and secret_path is not null
+      and ((event_type = 'read_access' and operation = 'read') or is_lifecycle)
+    group by 1, 2
+),
+series as (
+    select paths.secret_path,
+           array_agg(coalesce(binned.reads, 0) order by grid.start) as reads,
+           array_agg(coalesce(binned.changes, 0) order by grid.start) as changes
+    from (select distinct secret_path from binned) as paths
+    cross join grid
+    left join binned on binned.secret_path = paths.secret_path and binned.start = grid.start
+    group by paths.secret_path
+)
+select (select count(*) from grid)::int as bucket_count,
+       (select max(occurred_at) from vault_audit.audit_events) as latest_event_at,
+       coalesce(json_agg(json_build_object('secret_path', secret_path, 'reads', reads,
+                                           'changes', changes) order by secret_path),
+                '[]'::json) as paths
+from series
+"""
 
 _PROVENANCE_TOP_SQL = """
 select provenance, count(*)::int as events

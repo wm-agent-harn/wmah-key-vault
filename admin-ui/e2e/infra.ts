@@ -17,6 +17,7 @@ import { createClient } from "redis"
 
 import { SESSION_PATH } from "../src/lib/constants.ts"
 import {
+  AUDIT_STATEMENT_TIMEOUT_MS,
   BACKEND_START_TIMEOUT_MS,
   FLYWAY_IMAGE,
   FLYWAY_TIMEOUT_MS,
@@ -169,25 +170,34 @@ export async function startRedis(workDir: string): Promise<RedisLane> {
 
 export type PostgresLane = { container: string; dsn: string }
 
+// psql as the superuser on the lane's database, stopping at the first error.
+function psqlArgs(container: string): string[] {
+  return [
+    "exec",
+    "-i",
+    container,
+    "psql",
+    "-U",
+    "postgres",
+    "-d",
+    PG_DATABASE,
+    "-v",
+    "ON_ERROR_STOP=1",
+  ]
+}
+
 export function psql(container: string, sql: string): string {
-  return docker(
-    [
-      "exec",
-      "-i",
-      container,
-      "psql",
-      "-U",
-      "postgres",
-      "-d",
-      PG_DATABASE,
-      "-v",
-      "ON_ERROR_STOP=1",
-      "-tA",
-    ],
-    {
-      input: sql,
-    }
-  )
+  return docker([...psqlArgs(container), "-tA"], {
+    input: sql,
+  })
+}
+
+/** A psql session that stays open, reading statements from its stdin as they are written —
+ * for a transaction that must outlive one statement (fixtures.ts auditLock). */
+export function psqlSession(container: string): ChildProcess {
+  return spawn("docker", [...psqlArgs(container), "-q"], {
+    stdio: ["pipe", "ignore", "pipe"],
+  })
 }
 
 export async function startPostgres(migrations: string): Promise<PostgresLane> {
@@ -273,6 +283,7 @@ const BACKEND_ENV_NAMES = [
   "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_PER_ACCOUNT",
   "WMAH_VAULT_ADMIN_LOGIN_MAX_FAILURES_GLOBAL",
   "WMAH_VAULT_ADMIN_LOGIN_WINDOW_SECONDS",
+  "WMAH_VAULT_ADMIN_AUDIT_STATEMENT_TIMEOUT_MS",
   "WM_RUNTIME_VAULT_REDIS_URL",
 ]
 
@@ -390,6 +401,9 @@ export async function startBackend(options: {
     WMAH_VAULT_ADMIN_SESSION_KEY: SESSION_KEY,
     WMAH_VAULT_ADMIN_DATABASE_URL: options.dsn,
     WMAH_VAULT_ADMIN_UI_DIST: UI_DIST,
+    WMAH_VAULT_ADMIN_AUDIT_STATEMENT_TIMEOUT_MS: String(
+      AUDIT_STATEMENT_TIMEOUT_MS
+    ),
     WM_RUNTIME_VAULT_REDIS_URL: options.redisUrl,
     ...(options.devKey ? { WMAH_VAULT_ADMIN_DEV_KEY: "1" } : {}),
     ...options.extraEnv,

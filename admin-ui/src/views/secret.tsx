@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   EyeIcon,
   FilePlusIcon,
@@ -42,11 +42,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { SecretView as SecretData } from "@/lib/api-types"
+import type { Inventory, SecretView as SecretData } from "@/lib/api-types"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import {
   DISPLAY_TIME_ZONE_TAG,
   SECRET_RECENT_AUDIT_LIMIT,
+  SKELETON_DEFAULT_ROWS,
 } from "@/lib/constants"
 import {
   formatTimestamp,
@@ -54,8 +55,10 @@ import {
   versionState,
   type VersionState,
 } from "@/lib/format"
+import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
 import { routeHref, type SecretRef } from "@/lib/route"
+import { cn } from "@/lib/utils"
 import { useApi } from "@/session"
 
 function pathOf(secret: SecretRef): string {
@@ -79,14 +82,142 @@ const VERSION_COLUMNS: { head: string; className?: string }[] = [
   { head: "동작", className: "text-right" },
 ]
 
+/** A skeleton bar exactly as large as `children`, which it holds invisible. */
+function SizedBar({
+  className,
+  children,
+}: {
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <Skeleton className={cn("w-fit", className)}>
+      <div className="invisible">{children}</div>
+    </Skeleton>
+  )
+}
+
+/**
+ * The versions table as it will stand while the detail is read: its header, and
+ * a row per version the cached inventory lists for the path, newest first. Each cell is a
+ * bar the size of what that version's cell will hold, the same content kept invisible: the
+ * table shares out its width in proportion to every column's content, so only then do the
+ * card's height and the header's columns stay put when the rows land, and only the rows fade
+ * in. With nothing cached, SKELETON_DEFAULT_ROWS rows of plain bars. Hidden from assistive
+ * tech and inert, with no data-version or data-active: none of it is a version yet.
+ */
+function VersionsSkeleton({ cached }: { cached: SecretData | undefined }) {
+  return (
+    <div aria-hidden="true" inert>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            {VERSION_COLUMNS.map((column) => (
+              <TableHead key={column.head} className={column.className}>
+                {column.head}
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {cached
+            ? [...cached.versions].reverse().map((version) => {
+                const state = versionState(
+                  cached.versions,
+                  cached.active_version,
+                  version.version
+                )
+                const rollback = isRollback(
+                  cached.versions,
+                  cached.active_version,
+                  version.version
+                )
+                return (
+                  <TableRow key={version.version}>
+                    <TableCell>
+                      <SizedBar className="font-mono">
+                        {version.version}
+                      </SizedBar>
+                      <SizedBar className="font-mono text-xs">
+                        {version.key_id}
+                      </SizedBar>
+                    </TableCell>
+                    <TableCell>
+                      <SizedBar>
+                        <Status kind={state}>{STATE_LABELS[state]}</Status>
+                      </SizedBar>
+                    </TableCell>
+                    <TableCell>
+                      <SizedBar>{formatTimestamp(version.created_at)}</SizedBar>
+                    </TableCell>
+                    <TableCell>
+                      <SizedBar>
+                        {formatTimestamp(version.activated_at)}
+                        {version.activated_by !== null && (
+                          <div className="text-xs">{version.activated_by}</div>
+                        )}
+                      </SizedBar>
+                    </TableCell>
+                    <TableCell>
+                      <SizedBar className="ml-auto">
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {!version.is_active && (
+                            <Button variant="outline" size="sm">
+                              {rollback ? (
+                                <Undo2Icon data-icon="inline-start" />
+                              ) : (
+                                <ZapIcon data-icon="inline-start" />
+                              )}
+                              {rollback ? "롤백" : "활성화"}
+                            </Button>
+                          )}
+                          <Button variant="secondary" size="sm">
+                            <EyeIcon data-icon="inline-start" />
+                            평문 보기
+                          </Button>
+                        </div>
+                      </SizedBar>
+                    </TableCell>
+                  </TableRow>
+                )
+              })
+            : Array.from({ length: SKELETON_DEFAULT_ROWS }, (_, index) => (
+                <TableRow key={index}>
+                  <TableCell>
+                    <Skeleton className="h-lh w-16" />
+                    <Skeleton className="h-lh w-28 text-xs" />
+                  </TableCell>
+                  <TableCell>
+                    <Skeleton className="h-lh w-12" />
+                  </TableCell>
+                  <TableCell>
+                    <Skeleton className="h-lh w-36" />
+                  </TableCell>
+                  <TableCell>
+                    <Skeleton className="h-lh w-36" />
+                  </TableCell>
+                  <TableCell>
+                    <Skeleton className="ml-auto h-7 w-40" />
+                  </TableCell>
+                </TableRow>
+              ))}
+        </TableBody>
+      </Table>
+    </div>
+  )
+}
+
 function Versions({
   secret,
   data,
   onActivate,
+  enter,
 }: {
   secret: SecretRef
   data: SecretData
   onActivate: (target: ActivateTarget) => void
+  // useEnterAfterLoad's mark, for the rows alone: the header stands as its skeleton drew it.
+  enter: Record<string, string>
 }) {
   // One row at a time shows its reveal panel; the panel lives only while its row is open.
   const [expandedVersion, setExpandedVersion] = React.useState<string | null>(
@@ -112,7 +243,7 @@ function Versions({
           ))}
         </TableRow>
       </TableHeader>
-      <TableBody>
+      <TableBody {...enter}>
         {versions.map((version, index) => {
           const state = versionState(
             data.versions,
@@ -238,6 +369,7 @@ function RecentAudit({ path }: { path: string }) {
         { limit: SECRET_RECENT_AUDIT_LIMIT, cursor: null }
       ),
   })
+  const enter = useEnterAfterLoad(recent.isPending)
   return (
     <Card>
       <CardHeader>
@@ -260,9 +392,11 @@ function RecentAudit({ path }: { path: string }) {
         {recent.isError && <ErrorAlert error={recent.error} />}
         {recent.isSuccess &&
           (recent.data.items.length === 0 ? (
-            <p className="text-sm text-muted-foreground">기록이 없습니다.</p>
+            <p {...enter} className="text-sm text-muted-foreground">
+              기록이 없습니다.
+            </p>
           ) : (
-            <div data-testid="secret-recent-audit">
+            <div {...enter} data-testid="secret-recent-audit">
               <AuditTable items={recent.data.items} />
             </div>
           ))}
@@ -280,6 +414,13 @@ export function SecretView({ secret }: { secret: SecretRef }) {
     queryKey: queryKeys.secret(path),
     queryFn: () => api.secret(secret.env, secret.service, secret.secretName),
   })
+  const enter = useEnterAfterLoad(detail.isPending)
+  const queryClient = useQueryClient()
+  // The path as the inventory read last listed it: it only sizes the skeleton; what the
+  // page shows is its own read.
+  const cached = queryClient
+    .getQueryData<Inventory>(queryKeys.inventory)
+    ?.secrets.find((item) => item.path === path)
   const [activateTarget, setActivateTarget] =
     React.useState<ActivateTarget | null>(null)
   const [deactivateTarget, setDeactivateTarget] =
@@ -300,6 +441,10 @@ export function SecretView({ secret }: { secret: SecretRef }) {
               <ActiveBadge activeVersion={detail.data.active_version} />
               {detail.data.own_secret && <OwnSecretBadge />}
             </span>
+          ) : detail.isPending ? (
+            // The badges' line, held while the detail is read, so nothing under it moves
+            // when they land.
+            <span aria-hidden="true">{"\u00a0"}</span>
           ) : undefined
         }
       >
@@ -337,19 +482,25 @@ export function SecretView({ secret }: { secret: SecretRef }) {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {detail.isPending && <Skeleton className="h-32 w-full" />}
+          {detail.isPending && <VersionsSkeleton cached={cached} />}
           {detail.isError && <ErrorAlert error={detail.error} />}
           {detail.isSuccess && (
             <Versions
               secret={secret}
               data={detail.data}
               onActivate={setActivateTarget}
+              enter={enter}
             />
           )}
         </CardContent>
       </Card>
-      {detail.isSuccess && (
-        <VersionTimeline path={path} versions={detail.data.versions} />
+      {/* There from the first frame, so its arrival moves nothing under it; it reads
+          the history once the detail has the versions it is drawn against. */}
+      {!detail.isError && (
+        <VersionTimeline
+          path={path}
+          versions={detail.isSuccess ? detail.data.versions : null}
+        />
       )}
       <RecentAudit path={path} />
       <ActivateDialog

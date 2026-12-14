@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  mainWidthFor,
   parseRoute,
   routeHref,
   secretRefFromPath,
@@ -45,6 +46,22 @@ describe("routes", () => {
 
   it.each(routes)("round-trips %j", (route) => {
     expect(parseRoute(routeHref(route))).toEqual(route)
+  })
+
+  it.each(routes)(
+    "widens the main column on the inventory alone: %j",
+    (route) => {
+      expect(mainWidthFor(route)).toBe(
+        route.name === "inventory" ? "wide" : "default"
+      )
+    }
+  )
+
+  it("keeps the default width on a secret and its new version, inside the inventory", () => {
+    const secret = { env: "dev", service: "wmah-demo", secretName: "API_TOKEN" }
+    expect(mainWidthFor({ name: "secret", secret })).toBe("default")
+    expect(mainWidthFor({ name: "write", secret })).toBe("default")
+    expect(mainWidthFor({ name: "inventory" })).toBe("wide")
   })
 
   it("falls back to the overview for an unknown or empty hash", () => {

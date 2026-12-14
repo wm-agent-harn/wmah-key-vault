@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest"
 
+import {
+  CONTENT_ENTER_ATTR,
+  INSTANT_ATTR,
+  MOTION_RANGES_MS,
+  ROUTE_PENDING_ATTR,
+  SENSITIVE_ATTR,
+  STALE_ATTR,
+} from "@/lib/constants"
+
 // Rules about the UI's source text, checked on the text itself. Read through Vite (the app
 // typechecks against `vite/client` only, so no `node:fs`); this file is left out because it
 // holds the forbidden strings as literals.
@@ -7,6 +16,70 @@ const SOURCES = import.meta.glob(
   ["/src/**/*.{ts,tsx}", "!/src/lib/source-rules.test.ts"],
   { query: "?raw", import: "default", eager: true }
 )
+// The one stylesheet, for the rules that tie it to the code.
+const STYLES = import.meta.glob<string>("/src/index.css", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+})
+const INDEX_CSS = STYLES["/src/index.css"]
+
+// Names whose use makes a render a transition: App.tsx alone uses them.
+const TRANSITION_APIS = [
+  "ViewTransition",
+  "useDeferredValue",
+  "startTransition",
+  "useTransition",
+]
+
+/** `text` as a RegExp source that matches it literally. */
+function literal(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+// A duration written into a screen or a component instead of naming a motion role: a
+// Tailwind duration or delay, or a time literal. components/ui/ (the shadcn primitives)
+// keep their own.
+const DURATION_LITERAL =
+  /\b(?:duration|delay)-(?:\d|\[)|(?<![\w.])\d+(?:\.\d+)?m?s\b/g
+
+/** The rule whose prelude is `prelude`: its body, with nested braces kept. */
+function cssBlock(css: string, prelude: string): string | null {
+  const start = css.indexOf(`${prelude} {`)
+  if (start === -1) return null
+  const open = css.indexOf("{", start)
+  let depth = 0
+  for (let at = open; at < css.length; at++) {
+    if (css[at] === "{") depth++
+    else if (css[at] === "}" && --depth === 0) return css.slice(open + 1, at)
+  }
+  return null
+}
+
+/** The custom properties `:root` declares, comments dropped. */
+function rootProperties(css: string): Map<string, string> {
+  const body = (cssBlock(css, ":root") ?? "").replace(/\/\*[\s\S]*?\*\//g, "")
+  return new Map(
+    [...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((match) => [
+      match[1],
+      match[2].trim(),
+    ])
+  )
+}
+
+/** A custom property's value in ms, following var() references; null when not a time. */
+function durationMs(
+  properties: Map<string, string>,
+  name: string
+): number | null {
+  const value = properties.get(name)
+  if (value === undefined) return null
+  const reference = value.match(/^var\((--[\w-]+)\)$/)
+  if (reference) return durationMs(properties, reference[1])
+  const time = value.match(/^(\d+(?:\.\d+)?)(ms|s)$/)
+  if (time === null) return null
+  return Number(time[1]) * (time[2] === "s" ? 1000 : 1)
+}
 
 // Red is for real risk only. Every `destructive` in a screen or component (the shadcn
 // primitives in components/ui/ define the variant; they do not choose it), one entry per
@@ -161,5 +234,199 @@ describe("source rules", () => {
     expect(tag, "the key-banner element").not.toBeNull()
     expect(tag?.[0]).toContain("variant={keyBanner.variant}")
     expect(tag?.[0]).not.toMatch(/variant="/)
+  })
+
+  it("reads the stylesheet", () => {
+    expect(INDEX_CSS).toContain('@import "tailwindcss";')
+  })
+
+  it("keys the one route boundary by the route, around the screen alone", () => {
+    const app = SOURCES["/src/App.tsx"]
+    const boundaries = [
+      ...app.matchAll(
+        /<React\.ViewTransition\b([^>]*)>([\s\S]*?)<\/React\.ViewTransition>/g
+      ),
+    ]
+    expect(boundaries).toHaveLength(1)
+    const [, props, children] = boundaries[0]
+    // The key is what remounts a screen on every route change (a revealed value goes).
+    expect(props).toMatch(/\bkey=\{JSON\.stringify\(route\)\}/)
+    expect(props).toContain('default="none"')
+    expect(children.trim()).toBe("<Screen route={route} />")
+    expect(count(app, "<Screen ")).toBe(1)
+    expect(count(app, "ViewTransition")).toBe(2)
+  })
+
+  it("starts transitions and deferred renders in App.tsx alone", () => {
+    const hits = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/App.tsx")
+      .flatMap(([file, text]) =>
+        TRANSITION_APIS.filter((name) => text.includes(name)).map(
+          (name) => `${file}: ${name}`
+        )
+      )
+    expect(hits).toEqual([])
+  })
+
+  it("styles the classes the route boundary names", () => {
+    const props = SOURCES["/src/App.tsx"].match(
+      /<React\.ViewTransition\b([^>]*)>/
+    )?.[1]
+    const enter = props?.match(/\benter="([\w-]+)"/)?.[1]
+    const exit = props?.match(/\bexit="([\w-]+)"/)?.[1]
+    expect(enter, "enter class").toBeDefined()
+    expect(exit, "exit class").toBeDefined()
+    expect(INDEX_CSS).toContain(`::view-transition-new(.${enter})`)
+    expect(INDEX_CSS).toContain(`::view-transition-old(.${exit})`)
+  })
+
+  it("keeps every motion role within its decided range", () => {
+    const properties = rootProperties(INDEX_CSS)
+    for (const [role, [low, high]] of Object.entries(MOTION_RANGES_MS)) {
+      const ms = durationMs(properties, role)
+      expect(ms, role).not.toBeNull()
+      expect(ms, role).toBeGreaterThanOrEqual(low)
+      expect(ms, role).toBeLessThanOrEqual(high)
+    }
+    // Every other motion duration is one of the base durations the roles name, so no
+    // role escapes the ranges by not being listed.
+    const unlisted = [...properties.keys()].filter(
+      (name) =>
+        name.startsWith("--motion-") &&
+        !name.startsWith("--motion-duration-") &&
+        !(name in MOTION_RANGES_MS) &&
+        durationMs(properties, name) !== null
+    )
+    expect(unlisted).toEqual([])
+    // The roles that are not durations are there for the screens that name them.
+    expect(properties.get("--motion-focus-room")).toMatch(/^\d+px$/)
+    expect(properties.get("--motion-stale-mark-opacity")).toMatch(/^0?\.\d+$/)
+  })
+
+  it("names no duration of its own outside components/ui/", () => {
+    const hits = Object.entries(SOURCES)
+      .filter(
+        ([file]) =>
+          file.endsWith(".tsx") && !file.startsWith("/src/components/ui/")
+      )
+      .flatMap(([file, text]) =>
+        [...text.matchAll(DURATION_LITERAL)].map(
+          (match) => `${file}: ${match[0]}`
+        )
+      )
+    expect(hits).toEqual([])
+  })
+
+  it("turns every animation off under prefers-reduced-motion, view transitions included", () => {
+    const block = cssBlock(INDEX_CSS, "@media (prefers-reduced-motion: reduce)")
+    expect(block, "the reduced-motion block").not.toBeNull()
+    const rules = new Map(
+      [...(block ?? "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => [
+        match[1].replace(/\s+/g, " ").trim(),
+        match[2].replace(/\s+/g, " ").trim(),
+      ])
+    )
+    const off = "animation: none !important;"
+    expect(rules.get("*, *::before, *::after")).toBe(
+      `${off} transition: none !important;`
+    )
+    expect(
+      rules.get("::view-transition-group(*), ::view-transition-new(*)")
+    ).toBe(off)
+    expect(rules.get("::view-transition-old(*)")).toBe(`${off} opacity: 0;`)
+  })
+
+  it("keeps Web Storage to the theme alone; the open inventory groups are memory only", () => {
+    const hits = Object.entries(SOURCES)
+      .filter(([, text]) => /\b(?:localStorage|sessionStorage)\b/.test(text))
+      .map(([file]) => file)
+    expect(hits).toEqual(["/src/components/theme-provider.tsx"])
+  })
+
+  it("turns every transition off under the instant mark, by constants.ts's name", () => {
+    expect(INDEX_CSS).toMatch(
+      new RegExp(
+        `\\[${literal(INSTANT_ATTR)}\\]\\s+\\*\\s*\\{\\s*transition:\\s*none\\s*!important;?\\s*\\}`
+      )
+    )
+    const spelled = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/lib/constants.ts")
+      .filter(([, text]) => text.includes(INSTANT_ATTR))
+      .map(([file]) => file)
+    expect(spelled).toEqual([])
+  })
+
+  it("mutes stale results and fades their marks, by constants.ts's name", () => {
+    const stale = `\\[${literal(STALE_ATTR)}\\]`
+    expect(INDEX_CSS).toMatch(
+      new RegExp(
+        `${stale},\\s*${stale}\\s+\\*\\s*\\{\\s*color:\\s*var\\(--muted-foreground\\);?\\s*\\}`
+      )
+    )
+    expect(INDEX_CSS).toMatch(
+      new RegExp(
+        `${stale}\\s+svg,[^{]*\\{\\s*opacity:\\s*var\\(--motion-stale-mark-opacity\\);?\\s*\\}`
+      )
+    )
+    const spelled = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/lib/constants.ts")
+      .filter(([, text]) => text.includes(STALE_ATTR))
+      .map(([file]) => file)
+    expect(spelled).toEqual([])
+  })
+
+  it("fades content in over its role, by constants.ts's name", () => {
+    const rule = INDEX_CSS.match(
+      new RegExp(
+        `\\[${literal(CONTENT_ENTER_ATTR)}\\]\\s*\\{\\s*animation:\\s*([\\w-]+)\\s+var\\(--motion-content-in\\)\\s+var\\(--motion-ease-entrance\\);?\\s*\\}`
+      )
+    )
+    expect(rule, "the fade rule").not.toBeNull()
+    expect(INDEX_CSS).toContain(`@keyframes ${rule?.[1]} {`)
+    const spelled = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/lib/constants.ts")
+      .filter(([, text]) => text.includes(CONTENT_ENTER_ATTR))
+      .map(([file]) => file)
+    expect(spelled).toEqual([])
+  })
+
+  it("hides sensitive nodes while a route is pending, by constants.ts's names", () => {
+    expect(INDEX_CSS).toMatch(
+      new RegExp(
+        `\\[${literal(ROUTE_PENDING_ATTR)}\\]\\s+\\[${literal(SENSITIVE_ATTR)}\\]\\s*\\{\\s*visibility:\\s*hidden;?\\s*\\}`
+      )
+    )
+    // Set and marked through the constants, never spelled out again.
+    const spelled = Object.entries(SOURCES)
+      .filter(([file]) => file !== "/src/lib/constants.ts")
+      .filter(
+        ([, text]) =>
+          text.includes(ROUTE_PENDING_ATTR) || text.includes(SENSITIVE_ATTR)
+      )
+      .map(([file]) => file)
+    expect(spelled).toEqual([])
+    expect(SOURCES["/src/App.tsx"]).toContain(
+      "toggleAttribute(ROUTE_PENDING_ATTR, pending)"
+    )
+    expect(SOURCES["/src/components/reveal-panel.tsx"]).toMatch(
+      /<code\s+\{\.\.\.SENSITIVE\}\s+data-testid="revealed-value"/
+    )
+  })
+
+  it("clips the screen being left to the window while a navigation is pending", () => {
+    // The clip is the leaving screen's own inline style, set and taken off with the
+    // pending attribute: no inherited property or selector makes the rest of the page
+    // recompute its style.
+    const app = SOURCES["/src/App.tsx"]
+    expect(app).toContain('document.querySelector("main")?.lastElementChild')
+    expect(app).toContain(
+      "leaving.style.clipPath = `inset(${above}px 0 calc(100% - ${foot}px) 0)`"
+    )
+    expect(app).toContain('clipped.current.style.removeProperty("clip-path")')
+    expect(INDEX_CSS).not.toContain("clip-path")
+    // The screen is main's last child: nothing follows the children in main.
+    expect(SOURCES["/src/components/app-shell.tsx"]).toMatch(
+      /\{children\}\s*<\/main>/
+    )
   })
 })

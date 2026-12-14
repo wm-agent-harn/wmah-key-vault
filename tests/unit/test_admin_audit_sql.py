@@ -74,6 +74,7 @@ def test_every_statement_is_a_select() -> None:
     constants = _sql_constants(_tree())
     assert {
         "_AUDIT_BUCKETS_SQL",
+        "_AUDIT_PATH_SERIES_SQL",
         "_LATEST_EVENT_SQL",
         "_OVERVIEW_COUNTS_SQL",
         "_PROVENANCE_TOP_SQL",
@@ -150,14 +151,28 @@ def _executes(node: ast.AST, connections: frozenset[str]) -> list[tuple[int, boo
     return found
 
 
-def test_every_execute_runs_inside_the_read_only_connection() -> None:
-    reader = next(
+def _reader() -> ast.ClassDef:
+    return next(
         node
         for node in _tree().body
         if isinstance(node, ast.ClassDef) and node.name == "AuditReader"
     )
-    executes = _executes(reader, frozenset())
-    # search, buckets (two), overview (three) and read_only_connection's statement timeout
-    # (one): a refactor that drops one is noticed.
-    assert len(executes) >= 7, executes
+
+
+def test_every_execute_runs_inside_the_read_only_connection() -> None:
+    executes = _executes(_reader(), frozenset())
+    # search, buckets (two), path_series (one), overview (three) and read_only_connection's
+    # statement timeout (one): a refactor that drops one is noticed.
+    assert len(executes) >= 8, executes
     assert [line for line, inside in executes if not inside] == []
+
+
+def test_the_path_series_is_one_statement() -> None:
+    # kv#115: every path's counts and latest_event_at come from one snapshot, so the activity
+    # column and its "latest replicated" time can never disagree.
+    method = next(
+        node
+        for node in _reader().body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "path_series"
+    )
+    assert len(_executes(method, frozenset())) == 1
