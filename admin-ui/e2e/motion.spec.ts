@@ -16,6 +16,7 @@ import {
   expandGroupOf,
   expect,
   pathIn,
+  pgExec,
   settle,
   signIn,
   test,
@@ -328,6 +329,53 @@ async function transitionsSince(
   return (await motionLog(page)).transitions.slice(count)
 }
 
+// Read rows that make the 24-hour audit page several windows tall.
+const CLIP_SEEDED_ROWS = 60
+// A snapshot redrawn by the compositor may round a blended pixel one level (of 255) off
+// the frame it copied; a misplaced or missing snapshot differs by far more.
+const SNAPSHOT_CHANNEL_TOLERANCE = 1
+
+/** The largest difference of one colour channel between two same-sized PNG screenshots,
+ * decoded on a blank page (the app's CSP admits no data: image). */
+async function maxChannelDifference(page: Page, a: Buffer, b: Buffer) {
+  const blank = await page.context().newPage()
+  try {
+    return await blank.evaluate(
+      async ([first, second]) => {
+        const pixels = async (base64: string) => {
+          const bitmap = await createImageBitmap(
+            await (await fetch(`data:image/png;base64,${base64}`)).blob()
+          )
+          const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+          const context = canvas.getContext("2d")
+          if (context === null) throw new Error("no 2d context")
+          context.drawImage(bitmap, 0, 0)
+          return context.getImageData(0, 0, bitmap.width, bitmap.height).data
+        }
+        const [x, y] = await Promise.all([pixels(first), pixels(second)])
+        if (x.length !== y.length) return Infinity
+        let max = 0
+        for (let i = 0; i < x.length; i++)
+          max = Math.max(max, Math.abs(x[i] - y[i]))
+        return max
+      },
+      [a.toString("base64"), b.toString("base64")]
+    )
+  } finally {
+    await blank.close()
+  }
+}
+
+/** A computed `inset(...)` clip-path as its four insets in px: top, right, bottom, left. */
+function insetsOf(clipPath: string): number[] {
+  const values = (clipPath.match(/^inset\((.*)\)$/)?.[1] ?? "")
+    .trim()
+    .split(/\s+/)
+    .map((value) => Number.parseFloat(value))
+  const [top = NaN, right = top, bottom = top, left = right] = values
+  return [top, right, bottom, left]
+}
+
 test.describe("motion", () => {
   test.beforeAll(async ({ lane }) => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
@@ -559,6 +607,91 @@ test.describe("motion", () => {
     for (const record of await transitionsSince(page, before))
       for (const visibility of record.sensitiveAtCall)
         expect(visibility).toBe("hidden")
+  })
+
+  test("a screen left from a scroll is clipped to the window for its snapshot, and the transition starts from what the window showed", async ({
+    page,
+    lane,
+  }) => {
+    // An audit page several windows tall: read rows on this test's path, removed after.
+    const idPrefix = `e2e-motion-clip-${Date.now()}-`
+    pgExec(`insert into vault_audit.audit_events (stream_entry_id, event_type, occurred_at,
+        secret_path, version, provenance, operation, prefix, actor, outcome, is_lifecycle,
+        can_decrypt, reason, prior_active_version, active_version)
+      select '${idPrefix}' || i, 'read_access', now() - (i * interval '10 minutes'), '${path}',
+             '${written.version}', 'batch_bootstrap', 'read', null, null, 'ok', false, true,
+             null, null, null
+      from generate_series(1, ${CLIP_SEEDED_ROWS}) as i;`)
+    try {
+      await signIn(page, lane.keyedUrl, "alice", "#/audit")
+      await expect(page.locator(READY.audit)).toBeVisible()
+      await settle(page)
+      // One window down: part of the screen lies above the window and part below it.
+      const scroll = await page.evaluate(() => {
+        window.scrollTo(0, window.innerHeight)
+        return {
+          y: window.scrollY,
+          below:
+            document.documentElement.scrollHeight -
+            window.scrollY -
+            window.innerHeight,
+        }
+      })
+      expect(scroll.y).toBeGreaterThan(0)
+      expect(scroll.below).toBeGreaterThan(0)
+      // The main column as the window shows it (the menu marks the destination at once).
+      const column = await page.evaluate(() => {
+        const box = document.querySelector("main")?.getBoundingClientRect()
+        return {
+          x: box?.left ?? 0,
+          y: 0,
+          width: box?.width ?? 0,
+          height: window.innerHeight,
+        }
+      })
+      const shown = await page.screenshot({ clip: column })
+      const before = (await motionLog(page)).transitions.length
+
+      // Held at its first frame: every old image at full opacity, every new one at none.
+      const thaw = await freezeAnimations(page)
+      await setHash(page, "#/overview")
+      await expect
+        .poll(
+          async () => (await transitionsSince(page, before))[0]?.readyAt ?? null
+        )
+        .not.toBeNull()
+      const first = await page.screenshot({ clip: column })
+      await thaw()
+      await expect(page.locator(READY.overview)).toBeVisible()
+      await transitionsSettled(page)
+
+      const [record] = await transitionsSince(page, before)
+      const leaving = record.leavingAtCall
+      expect(
+        leaving,
+        "the screen left is in the DOM at the call"
+      ).not.toBeNull()
+      if (leaving === null) return
+      // Clipped to the window: the part above it and the part below it, no more.
+      const [top, right, bottom, left] = insetsOf(leaving.clipPath)
+      expect(top).toBeCloseTo(Math.max(0, -leaving.top), 1)
+      expect(bottom).toBeCloseTo(
+        Math.max(0, leaving.bottom - leaving.windowHeight),
+        1
+      )
+      expect(top).toBeGreaterThan(0)
+      expect(bottom).toBeGreaterThan(0)
+      expect([right, left]).toEqual([0, 0])
+      // The snapshot keeps what the window showed, where it showed it.
+      expect(
+        await maxChannelDifference(page, first, shown),
+        "the first frame shows the main column as it was"
+      ).toBeLessThanOrEqual(SNAPSHOT_CHANNEL_TOLERANCE)
+    } finally {
+      pgExec(
+        `delete from vault_audit.audit_events where stream_entry_id like '${idPrefix}%';`
+      )
+    }
   })
 
   test("one group opens and closes over the group-toggle role, and 모두 펼치기 and 모두 접기 start no transition", async ({

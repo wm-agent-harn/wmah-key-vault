@@ -35,6 +35,14 @@ export type TransitionRecord = {
   // At the call, while the old screen is still in the DOM.
   pendingAtCall: boolean
   sensitiveAtCall: string[]
+  // The screen being left (main's last child) at the call: its box against the window and
+  // its computed clip-path.
+  leavingAtCall: {
+    top: number
+    bottom: number
+    windowHeight: number
+    clipPath: string
+  } | null
   // Every animation on a view-transition part when the transition is ready.
   parts: RunningAnimation[]
   // Every running animation or transition with a duration, at the call, at ready and when
@@ -96,6 +104,17 @@ export async function recordMotion(page: Page) {
           sensitiveAtCall: [
             ...document.querySelectorAll(`[${sensitiveAttr}]`),
           ].map((node) => getComputedStyle(node).visibility),
+          leavingAtCall: (() => {
+            const leaving = document.querySelector("main")?.lastElementChild
+            if (!leaving) return null
+            const box = leaving.getBoundingClientRect()
+            return {
+              top: box.top,
+              bottom: box.bottom,
+              windowHeight: window.innerHeight,
+              clipPath: getComputedStyle(leaving).clipPath,
+            }
+          })(),
           parts: [],
           running: running(),
         }

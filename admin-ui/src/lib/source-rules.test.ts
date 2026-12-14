@@ -4,6 +4,8 @@ import {
   CONTENT_ENTER_ATTR,
   INSTANT_ATTR,
   MOTION_RANGES_MS,
+  ROUTE_LEAVE_CLIP_BOTTOM,
+  ROUTE_LEAVE_CLIP_TOP,
   ROUTE_PENDING_ATTR,
   SENSITIVE_ATTR,
   STALE_ATTR,
@@ -410,6 +412,25 @@ describe("source rules", () => {
     )
     expect(SOURCES["/src/components/reveal-panel.tsx"]).toMatch(
       /<code\s+\{\.\.\.SENSITIVE\}\s+data-testid="revealed-value"/
+    )
+  })
+
+  it("clips the screen being left to the window while a navigation is pending", () => {
+    // index.css applies the two insets App.tsx measures, to main's last child, only under
+    // the pending attribute.
+    expect(INDEX_CSS).toMatch(
+      new RegExp(
+        `\\[${literal(ROUTE_PENDING_ATTR)}\\]\\s+main\\s*>\\s*:last-child\\s*\\{\\s*clip-path:\\s*inset\\(\\s*var\\(${literal(ROUTE_LEAVE_CLIP_TOP)},\\s*0\\)\\s+0\\s+var\\(${literal(ROUTE_LEAVE_CLIP_BOTTOM)},\\s*0\\)\\s+0\\s*\\);?\\s*\\}`
+      )
+    )
+    const app = SOURCES["/src/App.tsx"]
+    expect(app).toContain("setProperty(ROUTE_LEAVE_CLIP_TOP,")
+    expect(app).toContain("ROUTE_LEAVE_CLIP_BOTTOM,")
+    expect(app).toContain("removeProperty(ROUTE_LEAVE_CLIP_TOP)")
+    expect(app).toContain("removeProperty(ROUTE_LEAVE_CLIP_BOTTOM)")
+    // The screen is main's last child: nothing follows the children in main.
+    expect(SOURCES["/src/components/app-shell.tsx"]).toMatch(
+      /\{children\}\s*<\/main>/
     )
   })
 })

@@ -6,7 +6,12 @@ import { ErrorAlert } from "@/components/error-alert"
 import { InventoryExpansionProvider } from "@/components/inventory-expansion"
 import { Spinner } from "@/components/ui/spinner"
 import { Toaster } from "@/components/ui/toast"
-import { ROUTE_PENDING_ATTR, TOAST_TIMEOUT_MS } from "@/lib/constants"
+import {
+  ROUTE_LEAVE_CLIP_BOTTOM,
+  ROUTE_LEAVE_CLIP_TOP,
+  ROUTE_PENDING_ATTR,
+  TOAST_TIMEOUT_MS,
+} from "@/lib/constants"
 import { createQueryClient } from "@/lib/query"
 import { parseRoute, useHash, type Route } from "@/lib/route"
 import { SessionProvider, useSessionContext } from "@/session"
@@ -78,8 +83,26 @@ function Root() {
   // Set in the urgent commit of a navigation, before the old screen can be captured, and
   // cleared in the commit that replaces it: index.css hides every SENSITIVE_ATTR node
   // under it, so no snapshot or held frame of the old screen shows a revealed value.
+  // The same commit measures how much of the screen being left (main's last child) lies
+  // outside the window; index.css clips it to the rest, so the old screen's snapshot is no
+  // taller than the window.
   React.useLayoutEffect(() => {
-    document.documentElement.toggleAttribute(ROUTE_PENDING_ATTR, pending)
+    const root = document.documentElement
+    root.toggleAttribute(ROUTE_PENDING_ATTR, pending)
+    const leaving = pending
+      ? document.querySelector("main")?.lastElementChild
+      : null
+    if (leaving) {
+      const box = leaving.getBoundingClientRect()
+      root.style.setProperty(ROUTE_LEAVE_CLIP_TOP, `${Math.max(0, -box.top)}px`)
+      root.style.setProperty(
+        ROUTE_LEAVE_CLIP_BOTTOM,
+        `${Math.max(0, box.bottom - window.innerHeight)}px`
+      )
+    } else {
+      root.style.removeProperty(ROUTE_LEAVE_CLIP_TOP)
+      root.style.removeProperty(ROUTE_LEAVE_CLIP_BOTTOM)
+    }
   }, [pending])
   switch (state.status) {
     case "loading":

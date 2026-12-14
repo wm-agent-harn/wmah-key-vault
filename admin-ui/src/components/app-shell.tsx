@@ -163,6 +163,7 @@ export function AppShell({
           </Alert>
         )}
         {signOutError !== null && <ErrorAlert error={signOutError} />}
+        {/* The screen stays main's last child: a navigation clips it there (App.tsx). */}
         {children}
       </main>
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
