@@ -6,7 +6,7 @@ const ENTER = { [CONTENT_ENTER_ATTR]: "" }
 const STILL = {}
 
 /**
- * #36: content that replaces its skeleton fades in over --motion-content-in (index.css).
+ * Skeleton release: content that replaces its skeleton fades in over --motion-content-in (index.css).
  * Whether the screen opened on a skeleton is taken when it mounts, so content that a
  * remount finds in the cache shows at once, without a fade. Spread what it returns on the
  * element that takes the skeleton's place.

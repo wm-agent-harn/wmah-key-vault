@@ -15,7 +15,7 @@ const SECONDS_PER_HOUR = 3600
 const PRESET = presetOf(LEDGER_SERIES_PRESET)
 
 // A slot for every bucket the preset's window can hold: resolvePreset makes the window the
-// span or one step longer, so 7일 reads 28 or 29 buckets (#11) and both draw at one width.
+// span or one step longer, so 7일 reads 28 or 29 buckets and both draw at one width.
 export const ACTIVITY_SLOTS = Math.ceil(
   (PRESET.seconds + PRESET.stepSeconds) / PRESET.stepSeconds
 )
@@ -33,7 +33,7 @@ export type ActivityBar = {
 }
 
 /**
- * A bar for each bucket with reads, on its level's shared scale `max` (#13): its height in
+ * A bar for each bucket with reads, on its level's shared scale `max`: its height in
  * proportion, never under ACTIVITY_BAR_MIN, so one read stays visible under a large max. A
  * bucket without reads draws nothing.
  */
@@ -86,11 +86,11 @@ export function activityLabel(
 }
 
 /**
- * One row's 7일 활동 (#12): reads as bars per bucket over a baseline, changes as ticks
+ * One row's 7일 활동: reads as bars per bucket over a baseline, changes as ticks
  * under it. Fixed at ACTIVITY_SLOTS slots, so 28 and 29 buckets share one width. Slots,
  * widths and ticks sit on whole units at 1×; a bar's height is in proportion and
  * crispEdges snaps it to the pixel grid. Hidden from assistive tech: the totals beside it
- * and activityLabel carry the numbers (#15).
+ * and activityLabel carry the numbers.
  */
 export function ActivitySpark({
   reads,
@@ -155,7 +155,7 @@ export function ActivitySpark({
 }
 
 /**
- * The legend's key for one kind of mark (#12), drawn as the spark draws it: a stretch of
+ * The legend's key for one kind of mark, drawn as the spark draws it: a stretch of
  * baseline with a full read bar over its middle slot, or a change tick under it.
  */
 export function ActivityKey({ mark }: { mark: "read" | "change" }) {

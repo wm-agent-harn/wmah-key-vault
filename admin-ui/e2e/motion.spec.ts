@@ -40,10 +40,10 @@ import {
   type TransitionRecord,
 } from "./motion.ts"
 
-// Route changes cross-fade through one view transition (#29, #30, AC6), a revealed value is
-// in no frame of the screen being left (D12), one inventory group opens and closes over its
-// role while opening or closing every group is instant (#37), and reduced motion turns it
-// all off (#32).
+// Route changes cross-fade through one view transition, a revealed value is
+// in no frame of the screen being left, one inventory group opens and closes over its
+// role while opening or closing every group is instant, and reduced motion turns it
+// all off.
 
 const path = uniquePath("wmah-motion")
 const value = uniqueValue("motion")
@@ -53,7 +53,7 @@ let written: Written
 const READY = {
   overview: '[data-kpi="secrets"]',
   inventory: '[data-testid="inventory-count"]',
-  // The inventory with its 7일 활동 drawn (AC4.8: the entry is measured with the cell).
+  // The inventory with its 7일 활동 drawn: the entry is measured with the cell.
   inventoryDrawn: '[data-testid="activity-totals"]',
   audit: '[data-testid="audit-row-count"]',
   secret: "tr[data-version]",
@@ -61,7 +61,7 @@ const READY = {
 
 // web.dev's "good" Cumulative Layout Shift, https://web.dev/articles/cls: a secret's page
 // going from its skeletons to its content moves no more than this, every entry counted,
-// those after an input included (#35, #36).
+// those after an input included.
 const LAYOUT_SHIFT_GOOD_MAX = 0.1
 // A card's height across its skeleton's release, in CSS px: within a pixel.
 const CARD_HEIGHT_TOLERANCE_PX = 1
@@ -181,7 +181,7 @@ function routeChanges(page: Page) {
     },
     {
       how: "path link 인벤토리 → 시크릿",
-      // The link is in the path's group; a group already open stays so (#6).
+      // The link is in the path's group; a group already open stays so.
       act: async () => {
         await expandGroupOf(page, path)
         await page.locator(`tr[data-path="${path}"] a`).click()
@@ -561,7 +561,7 @@ test.describe("motion", () => {
         expect(visibility).toBe("hidden")
   })
 
-  test("one group opens and closes over the group-toggle role, and 모두 펼치기 and 모두 접기 start no transition (#37)", async ({
+  test("one group opens and closes over the group-toggle role, and 모두 펼치기 and 모두 접기 start no transition", async ({
     page,
     lane,
   }) => {
@@ -648,7 +648,7 @@ test.describe("motion", () => {
     await thaw()
   })
 
-  test("a secret's page read while held keeps its 버전 card's height, has its history card from the first frame, barely moves, and fades its content in once (#35, #36)", async ({
+  test("a secret's page read while held keeps its 버전 card's height, has its history card from the first frame, barely moves, and fades its content in once", async ({
     page,
     lane,
   }) => {
@@ -709,7 +709,7 @@ test.describe("motion", () => {
     await transitionsSettled(page)
     await expect(page.locator(READY.secret)).toHaveCount(0)
     const heldHeight = await height()
-    // Where the header's labels stand, from the text's own box (#36): the skeleton is sized
+    // Where the header's labels stand, from the text's own box: the skeleton is sized
     // from the inventory's read, so the rows land without moving a column, and only they
     // fade in.
     const headerLabels = () =>
@@ -806,7 +806,7 @@ test.describe("motion", () => {
     ).toBe(0)
   })
 
-  test("under reduced motion nothing runs in any frame: a route change, a group toggle, a skeleton's release, a held 새로고침, dialogs, a toast after a write and an audit condition change (#32, AC6.1)", async ({
+  test("under reduced motion nothing runs in any frame: a route change, a group toggle, a skeleton's release, a held 새로고침, dialogs, a toast after a write and an audit condition change", async ({
     page,
     lane,
   }) => {

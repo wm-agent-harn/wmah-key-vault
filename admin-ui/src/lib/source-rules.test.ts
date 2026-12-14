@@ -24,7 +24,7 @@ const STYLES = import.meta.glob<string>("/src/index.css", {
 })
 const INDEX_CSS = STYLES["/src/index.css"]
 
-// Names whose use makes a render a transition: App.tsx alone uses them (#29, #38).
+// Names whose use makes a render a transition: App.tsx alone uses them.
 const TRANSITION_APIS = [
   "ViewTransition",
   "useDeferredValue",
@@ -280,7 +280,7 @@ describe("source rules", () => {
     expect(INDEX_CSS).toContain(`::view-transition-old(.${exit})`)
   })
 
-  it("keeps every motion role within its decided range (#30, #36, #37)", () => {
+  it("keeps every motion role within its decided range", () => {
     const properties = rootProperties(INDEX_CSS)
     for (const [role, [low, high]] of Object.entries(MOTION_RANGES_MS)) {
       const ms = durationMs(properties, role)
@@ -317,7 +317,7 @@ describe("source rules", () => {
     expect(hits).toEqual([])
   })
 
-  it("turns every animation off under prefers-reduced-motion, view transitions included (#32)", () => {
+  it("turns every animation off under prefers-reduced-motion, view transitions included", () => {
     const block = cssBlock(INDEX_CSS, "@media (prefers-reduced-motion: reduce)")
     expect(block, "the reduced-motion block").not.toBeNull()
     const rules = new Map(
@@ -336,14 +336,14 @@ describe("source rules", () => {
     expect(rules.get("::view-transition-old(*)")).toBe(`${off} opacity: 0;`)
   })
 
-  it("keeps Web Storage to the theme alone; the open inventory groups are memory only (#6)", () => {
+  it("keeps Web Storage to the theme alone; the open inventory groups are memory only", () => {
     const hits = Object.entries(SOURCES)
       .filter(([, text]) => /\b(?:localStorage|sessionStorage)\b/.test(text))
       .map(([file]) => file)
     expect(hits).toEqual(["/src/components/theme-provider.tsx"])
   })
 
-  it("turns every transition off under the instant mark, by constants.ts's name (#37)", () => {
+  it("turns every transition off under the instant mark, by constants.ts's name", () => {
     expect(INDEX_CSS).toMatch(
       new RegExp(
         `\\[${literal(INSTANT_ATTR)}\\]\\s+\\*\\s*\\{\\s*transition:\\s*none\\s*!important;?\\s*\\}`
@@ -356,7 +356,7 @@ describe("source rules", () => {
     expect(spelled).toEqual([])
   })
 
-  it("mutes stale results and fades their marks, by constants.ts's name (#33)", () => {
+  it("mutes stale results and fades their marks, by constants.ts's name", () => {
     const stale = `\\[${literal(STALE_ATTR)}\\]`
     expect(INDEX_CSS).toMatch(
       new RegExp(
@@ -375,7 +375,7 @@ describe("source rules", () => {
     expect(spelled).toEqual([])
   })
 
-  it("fades content in over its role, by constants.ts's name (#36)", () => {
+  it("fades content in over its role, by constants.ts's name", () => {
     const rule = INDEX_CSS.match(
       new RegExp(
         `\\[${literal(CONTENT_ENTER_ATTR)}\\]\\s*\\{\\s*animation:\\s*([\\w-]+)\\s+var\\(--motion-content-in\\)\\s+var\\(--motion-ease-entrance\\);?\\s*\\}`

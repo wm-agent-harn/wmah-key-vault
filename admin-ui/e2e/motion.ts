@@ -12,7 +12,7 @@ import {
   SENSITIVE_ATTR,
 } from "../src/lib/constants.ts"
 
-// AC6 (#30): a route change animates for at most the top of its decided range.
+// A route change animates for at most the top of its decided range.
 export const ROUTE_TRANSITION_MAX_MS = Math.max(
   MOTION_RANGES_MS["--motion-route-exit"][1],
   MOTION_RANGES_MS["--motion-route-enter"][1]

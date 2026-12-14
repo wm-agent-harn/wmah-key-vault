@@ -25,7 +25,7 @@ import {
 // path, so each is read once per session and then only on 새로고침 or after a change made
 // in this UI. A secret's detail, one inspect, is read on every entry. Judged by the audit
 // stream; the state checks after a change are made without pressing 새로고침. The
-// inventory's 7일 활동 (PostgreSQL only, so not in the stream) keeps the same cadence (#22),
+// inventory's 7일 활동 (PostgreSQL only, so not in the stream) keeps the same cadence,
 // judged by the requests the browser sent.
 
 const toActivate = uniquePath("wmah-cache", "ACTIVATE")
@@ -295,7 +295,7 @@ test.describe("list reads are kept for the session", () => {
       inactive.version
     )
 
-    // Its group is still open: the open groups outlive the screen (#6).
+    // Its group is still open: the open groups outlive the screen.
     const since = Date.now()
     await go(page, "인벤토리")
     await expect(row).toBeVisible()
@@ -361,7 +361,7 @@ test.describe("list reads are kept for the session", () => {
         ]),
         `${entry} entry`
       ).toEqual([["inspect", detailPath]])
-      // Opened once: its group is still open on every return (#6).
+      // Opened once: its group is still open on every return.
       await go(page, "인벤토리")
       await expect(row).toBeVisible()
     }

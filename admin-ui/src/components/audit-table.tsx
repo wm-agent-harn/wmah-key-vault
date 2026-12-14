@@ -70,7 +70,7 @@ export function AuditTable({
 }: {
   items: AuditItem[]
   // The id of what describes the table: the audit screen's status while these rows are
-  // the last search's (#33). It is a description, so the table's name never changes.
+  // the last search's. It is a description, so the table's name never changes.
   describedBy?: string
 }) {
   const idBase = React.useId()

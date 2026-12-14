@@ -63,7 +63,7 @@ import { routeHref, secretRefFromPath } from "@/lib/route"
 import { cn } from "@/lib/utils"
 import { useApi } from "@/session"
 
-// The window of the 7일 활동 column: the overview ledger's preset, the same 7 days (#11).
+// The window of the 7일 활동 column: the overview ledger's preset, the same 7 days.
 const SERIES_PRESET = presetOf(LEDGER_SERIES_PRESET)
 
 const NEXT_SORT: Record<AgeSort, AgeSort> = {
@@ -114,7 +114,7 @@ function RotationAge({ days }: { days: number | null }) {
   )
 }
 
-/** What the 7일 활동 marks mean (#12), once above the table rather than in every cell. */
+/** What the 7일 활동 marks mean, once above the table rather than in every cell. */
 function ActivityLegend() {
   return (
     <ul
@@ -134,10 +134,10 @@ function ActivityLegend() {
 }
 
 /**
- * A row's 7일 활동 (#12–#17): the spark on its level's scale, the totals beside it, and on a
+ * A row's 7일 활동: the spark on its level's scale, the totals beside it, and on a
  * path never read in the window 「7일 읽힘 없음」 — only once the series is read, so the
- * toolbar shows the newest replicated event beside it (#17). `—` when the read failed
- * (#23). While it is made, a still placeholder as wide as the spark and its totals, so the
+ * toolbar shows the newest replicated event beside it. `—` when the read failed
+ *. While it is made, a still placeholder as wide as the spark and its totals, so the
  * column keeps its width when they land.
  */
 function ActivityCell({
@@ -196,7 +196,7 @@ function ActivityCell({
 }
 
 /** A path row cell's content, in the wrapper that closes to no height with its group
- * (index.css, #37). */
+ * (index.css). */
 function RowReveal({ children }: { children?: React.ReactNode }) {
   return (
     <div data-slot="row-reveal">
@@ -207,7 +207,7 @@ function RowReveal({ children }: { children?: React.ReactNode }) {
 
 /**
  * A group's row: the key that opens and closes it, how many paths it holds and how many
- * of them have no active version or an old one. One line by design (#26b): nothing in it
+ * of them have no active version or an old one. One line by design: nothing in it
  * wraps, so it is never taller than a path row.
  */
 function GroupRow({
@@ -239,7 +239,7 @@ function GroupRow({
     <TableRow data-group={group.key} data-expanded={open}>
       <TableCell>
         <div className="flex items-center gap-2">
-          {/* A disclosure in a native table, an ordinary Tab stop (#3); its name is the
+          {/* A disclosure in a native table, an ordinary Tab stop; its name is the
               key. The rows it controls stay in the DOM while closed. Its target fills its
               row's height, not just the key's line. */}
           <button
@@ -273,7 +273,7 @@ function GroupRow({
           )}
         </div>
       </TableCell>
-      {/* Its paths' reads and changes, summed (#7). */}
+      {/* Its paths' reads and changes, summed. */}
       <TableCell>
         <ActivityCell
           activity={activity?.groups.get(group.key)}
@@ -298,7 +298,7 @@ export function InventoryView() {
     staleTime: Infinity,
     gcTime: Infinity,
   })
-  // 7일 활동: PostgreSQL only, read with the inventory and on its 새로고침 (#22). The window
+  // 7일 활동: PostgreSQL only, read with the inventory and on its 새로고침. The window
   // is resolved when the read is made, never while rendering. A first read that failed is
   // not made again when the screen opens again — not even after a change made here
   // invalidates it (retryOnMount); 새로고침 reads it again.
@@ -320,13 +320,13 @@ export function InventoryView() {
   const groups = inventory.isSuccess
     ? groupInventory(inventory.data.secrets, ageSort)
     : []
-  // Whatever data a failed re-read left, a failed series shows none (#23).
+  // Whatever data a failed re-read left, a failed series shows none.
   const activity = series.isSuccess
     ? inventoryActivity(groups, series.data)
     : null
 
   // 모두 펼치기 and 모두 접기 move every row at once, more than any frame budget allows at
-  // a real inventory's size (plan §2 V3), so they are instant: the click marks the table,
+  // a real inventory's size, so they are instant: the click marks the table,
   // which turns its transitions off; once the new rows are committed, a style read takes
   // the change with them off, and only then is the mark removed (as theme-provider.tsx
   // does for a theme change). A single group's toggle leaves no mark and animates.
@@ -374,7 +374,7 @@ export function InventoryView() {
       )}
       {inventory.isSuccess && inventory.data.secrets.length > 0 && (
         <div {...enter} className="flex flex-col gap-2">
-          {/* Above the table, not in its header (plan §2 V1): the header rows keep their
+          {/* Above the table, not in its header: the header rows keep their
               40 px and their column names. */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             {/* A line of its own, before the legend. */}
@@ -442,7 +442,7 @@ export function InventoryView() {
                       onToggle={() => toggle(group.key)}
                     />
                     {/* Rendered closed too, so they size the columns and opening a group
-                      moves none (#3); closed, they take no height and no focus. */}
+                      moves none; closed, they take no height and no focus. */}
                     {group.secrets.map((secret) => (
                       <TableRow
                         key={secret.path}

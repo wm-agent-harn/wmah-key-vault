@@ -426,7 +426,7 @@ export function OverviewView() {
         </Alert>
       )}
       {overview.isSuccess && (
-        // The body's container fades in, never a graph in it (plan V5).
+        // The body's container fades in, never a graph in it.
         <div {...enter}>
           <OverviewBody data={overview.data} series={series} />
         </div>

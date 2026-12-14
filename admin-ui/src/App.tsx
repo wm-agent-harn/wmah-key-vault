@@ -45,7 +45,7 @@ const SignedInShell = React.memo(function SignedInShell({
   user: string
 }) {
   return (
-    // The open inventory groups outlive a screen's remount but not its operator (#6).
+    // The open inventory groups outlive a screen's remount but not its operator.
     <InventoryExpansionProvider key={user}>
       <AppShell route={route}>
         {/* Keyed by the route so leaving a screen drops its local state (a typed value,
@@ -69,7 +69,7 @@ function Root() {
   const { state } = useSessionContext()
   // The hash is an external store, read urgently; the route on show trails it through
   // useDeferredValue, whose update renders in a transition lane, so React runs it as a
-  // view transition (#29) — the store stays tear-free and every navigation, link, palette,
+  // view transition — the store stays tear-free and every navigation, link, palette,
   // Back or typed hash, takes the same path.
   const hash = useHash()
   const shown = React.useDeferredValue(hash)

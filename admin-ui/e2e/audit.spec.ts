@@ -188,7 +188,7 @@ test("filters narrow the search inside the window, and keyless access is highlig
   await signIn(page, lane.keyedUrl, "alice", "#/audit")
   await expect(page.getByTestId("audit-row-count")).not.toHaveText("0")
 
-  // The default 24 hours leaves out the CLI read from 30 hours ago (F10)…
+  // The default 24 hours leaves out the CLI read from 30 hours ago…
   const old = page.locator('tr[data-entry-id="s-old-cli"]')
   const inDay = page.waitForRequest(isSearch)
   await addFilters(page, { action: "read_access", path: SEED_PATHS.demo })
@@ -446,7 +446,7 @@ test.describe("직접 지정 outside KST", () => {
   })
 })
 
-// --- a new search while the last results show (#33, #34; plan D10-A) ---------------------
+// --- a new search while the last results show ----------------------------------------------
 
 const STALE_TEXT = "새 조건으로 읽는 중"
 // A 직접 지정 since this far back reaches past the access retention, so its histogram draws
@@ -572,7 +572,7 @@ async function expectHeld(page: Page, last: Shown) {
           .length
     )
   ).toBe(0)
-  // 마지막 읽음 is still when the rows on show were read (#34).
+  // 마지막 읽음 is still when the rows on show were read.
   await expect(page.getByTestId("last-read").locator("time")).toHaveAttribute(
     "datetime",
     last.readAt ?? ""
@@ -622,7 +622,7 @@ function demoReadsIn(window: { since: string; until: string }): string[] {
   )
 }
 
-test.describe("a new search while the last results show (#33, #34)", () => {
+test.describe("a new search while the last results show", () => {
   test("the last results stay on screen, marked stale, until the new ones land: after a condition and after a preset", async ({
     page,
     lane,

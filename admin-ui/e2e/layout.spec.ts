@@ -41,19 +41,19 @@ const RADIUS_EXCEPTIONS = ["[data-slot=switch]"] as const
 // the active inventory row 48.5 px. Every version row is bounded, the inactive ones too:
 // their switch reads 롤백 or 활성화 without the version (user decision, 2026-12-08), since
 // 「<버전>로 롤백」 and 평문 보기 did not fit one line and wrapped the row to 76.5 px.
-// It bounds the inventory's layout path row as well (e9fc5fc maximum 49.0 px, plan §15) and,
-// a priori, every group row: one line by design (#26b), measured 42 px.
+// It bounds the inventory's layout path row as well (e9fc5fc maximum 49.0 px) and,
+// a priori, every group row: one line by design, measured 42 px.
 const STACKED_ROW_MAX_PX = 49
-// Rule 9 for the inventory's other rows, against their e9fc5fc baselines (plan §15), never
+// Rule 9 for the inventory's other rows, against their e9fc5fc baselines, never
 // growing. Heights are read at 0.1 px (Math.round(h × 10) / 10) and a bound is the e9fc5fc
 // maximum rounded up to the next 0.5 px, as STACKED_ROW_MAX_PX is; the rows' reveal wrappers
-// measured no taller (plan F31), so no tolerance is added.
+// measured no taller on e9fc5fc, so no tolerance is added.
 // An own-secret row, whose 상태 cell stacks 활성 and 자기 시크릿 (e9fc5fc maximum 57.0 px).
 const OWN_SECRET_ROW_MAX_PX = 57
 // The long path's row, whose path breaks after its slashes (e9fc5fc maximum 73.0 px).
 const LONG_PATH_ROW_MAX_PX = 73
-// #26b: a 1600 px window shows the whole inventory table with production-length keys —
-// the inventory's main column at its wide cap less the menu (plan E7). It is checked on the
+// A 1600 px window shows the whole inventory table with production-length keys —
+// the inventory's main column at its wide cap less the menu. It is checked on the
 // lane's own keys, before this file writes its long path.
 const FIT_WIDTH = 1600
 // The longest group key production has: prod/wmah-llm-auth-gateway, 26 characters (the dev
@@ -70,7 +70,7 @@ const STACKED_COLUMNS = [
   `활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
 ]
 
-// #26a: the inventory alone lifts the main column's cap, to Tailwind's --breakpoint-2xl
+// The inventory alone lifts the main column's cap, to Tailwind's --breakpoint-2xl
 // (96rem); every other screen keeps max-w-6xl (--container-6xl, 72rem) —
 // node_modules/tailwindcss/theme.css:331 and :344, at the 16 px root font size.
 const MAIN_MAX_WIDTH_PX = { wide: 1536, default: 1152 } as const
@@ -218,10 +218,7 @@ test.describe("layout", () => {
     }
   })
 
-  test("only the inventory widens the main column (#26a)", async ({
-    page,
-    lane,
-  }) => {
+  test("only the inventory widens the main column", async ({ page, lane }) => {
     await page.setViewportSize(WIDE_WINDOW)
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     const main = page.getByRole("main")
@@ -277,7 +274,7 @@ test.describe("layout", () => {
     await expect.poll(overflow).toBeGreaterThan(0)
   })
 
-  test("the inventory table scrolls inside its own region, never the page, and no row grows (#26)", async ({
+  test("the inventory table scrolls inside its own region, never the page, and no row grows", async ({
     page,
     lane,
   }) => {

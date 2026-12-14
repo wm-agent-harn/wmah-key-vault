@@ -98,7 +98,7 @@ function SizedBar({
 }
 
 /**
- * The versions table as it will stand while the detail is read (#35, #36): its header, and
+ * The versions table as it will stand while the detail is read: its header, and
  * a row per version the cached inventory lists for the path, newest first. Each cell is a
  * bar the size of what that version's cell will hold, the same content kept invisible: the
  * table shares out its width in proportion to every column's content, so only then do the
@@ -443,7 +443,7 @@ export function SecretView({ secret }: { secret: SecretRef }) {
             </span>
           ) : detail.isPending ? (
             // The badges' line, held while the detail is read, so nothing under it moves
-            // when they land (#36).
+            // when they land.
             <span aria-hidden="true">{"\u00a0"}</span>
           ) : undefined
         }
@@ -494,7 +494,7 @@ export function SecretView({ secret }: { secret: SecretRef }) {
           )}
         </CardContent>
       </Card>
-      {/* There from the first frame, so its arrival moves nothing under it (#35); it reads
+      {/* There from the first frame, so its arrival moves nothing under it; it reads
           the history once the detail has the versions it is drawn against. */}
       {!detail.isError && (
         <VersionTimeline

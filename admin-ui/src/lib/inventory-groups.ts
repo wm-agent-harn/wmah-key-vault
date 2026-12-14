@@ -1,5 +1,5 @@
-// The inventory's groups (#1): every path under its env and service, the first two
-// segments. Pure, so the order rules (#18, #19) are checked without a browser.
+// The inventory's groups: every path under its env and service, the first two
+// segments. Pure, so the order rules are checked without a browser.
 
 import type { AuditPathSeries, SecretView } from "@/lib/api-types"
 
@@ -48,9 +48,9 @@ function byKey(a: InventoryGroup, b: InventoryGroup): number {
 
 /**
  * The groups in `sort` order. Unsorted: by key, each group's paths in the inventory's
- * order (#19). Sorted by age: each group's paths by sortByAge, and the groups by their
+ * order. Sorted by age: each group's paths by sortByAge, and the groups by their
  * first path — the most extreme under that sort — so a group whose paths have no active
- * version comes last; ties by key (#18).
+ * version comes last; ties by key.
  */
 export function groupInventory(
   secrets: SecretView[],
@@ -79,7 +79,7 @@ export type Activity = { reads: number[]; changes: number[] }
 export type InventoryActivity = {
   paths: Map<string, Activity>
   groups: Map<string, Activity>
-  // Each level's one scale (#13): its largest bucket of reads, at least 1.
+  // Each level's one scale: its largest bucket of reads, at least 1.
   pathMax: number
   groupMax: number
 }
@@ -92,10 +92,10 @@ export function levelMax(rows: Iterable<Activity>): number {
 }
 
 /**
- * The path series joined to the inventory's groups (#24): a path the series does not list
+ * The path series joined to the inventory's groups: a path the series does not list
  * had no counted event in the window, so its buckets are zeros; a path the inventory does
  * not hold is left out; a group sums its own paths, bucket by bucket. Each level shares one
- * scale over all its rows, closed groups' included (#13).
+ * scale over all its rows, closed groups' included.
  */
 export function inventoryActivity(
   groups: InventoryGroup[],

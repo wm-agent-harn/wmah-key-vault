@@ -135,7 +135,7 @@ describe("inventory activity", () => {
   }
   const activity = inventoryActivity(groupInventory(INVENTORY, "none"), series)
 
-  it("gives a path the series does not list a zero in every bucket (#24)", () => {
+  it("gives a path the series does not list a zero in every bucket", () => {
     expect(activity.paths.get("e/g2/THIRD")).toEqual({
       reads: [0, 0, 0, 0],
       changes: [0, 0, 0, 0],
@@ -150,7 +150,7 @@ describe("inventory activity", () => {
     expect(activity.groups.has("e/gone")).toBe(false)
   })
 
-  it("sums a group's own paths, bucket by bucket (#7)", () => {
+  it("sums a group's own paths, bucket by bucket", () => {
     expect(activity.groups.get("e/g1")).toEqual({
       reads: [4, 0, 1, 0],
       changes: [2, 1, 0, 1],
@@ -161,7 +161,7 @@ describe("inventory activity", () => {
     })
   })
 
-  it("shares one scale per level: its largest bucket of reads, at least 1 (#13)", () => {
+  it("shares one scale per level: its largest bucket of reads, at least 1", () => {
     // The left-out path's 9 counts nowhere.
     expect(activity.pathMax).toBe(4)
     expect(activity.groupMax).toBe(4)

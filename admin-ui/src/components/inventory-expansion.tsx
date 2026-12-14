@@ -13,7 +13,7 @@ const InventoryExpansionContext = React.createContext<
 >(undefined)
 
 /**
- * The inventory groups an operator has opened (#2, #6), in memory only — never in Web
+ * The inventory groups an operator has opened, in memory only — never in Web
  * Storage or the URL. App.tsx mounts it outside the keyed route boundary, so opening a
  * path and coming Back finds its group still open, and keys it by the operator, so every
  * sign-in starts with every group collapsed; signing out or reloading drops it.

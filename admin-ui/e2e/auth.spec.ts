@@ -95,7 +95,7 @@ test("after a lost session, the next operator sees nothing read under the previo
   await page.getByLabel("비밀번호").fill(OPERATORS.bob)
   await page.getByRole("button", { name: "로그인" }).click()
   await expect(page.getByTestId("signed-in-user")).toHaveText("bob")
-  // The groups Alice opened are not his: every group starts collapsed again (#6).
+  // The groups Alice opened are not his: every group starts collapsed again.
   await expect(
     page.locator(`tr[data-group="${groupKeyOf(path)}"] button`)
   ).toHaveAttribute("aria-expanded", "false")

@@ -21,7 +21,7 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* The inventory's main column (components/app-shell.tsx, #26a): Tailwind's
+/* The inventory's main column (components/app-shell.tsx): Tailwind's
    --breakpoint-2xl, 96rem (node_modules/tailwindcss/theme.css:331), so a 1600–1920 px
    window has room for the whole inventory table and the column stops growing past
    1536 px. Every other screen keeps max-w-6xl. */
@@ -129,17 +129,17 @@
   --motion-ease-entrance: cubic-bezier(0, 0, 0.38, 0.9);
   --motion-ease-exit: cubic-bezier(0.2, 0, 1, 0.9);
   /* Each duration role stays in its decided range, MOTION_RANGES_MS in lib/constants.ts
-     (a source rule reads this block). #30: a route change cross-fades in 110–150 ms. */
+     (a source rule reads this block). A route change cross-fades in 110–150 ms. */
   --motion-route-exit: var(--motion-duration-fast-02);
   --motion-route-enter: var(--motion-duration-moderate-01);
-  /* #36: content replacing its skeleton fades in over Carbon's fast-02. */
+  /* Content replacing its skeleton fades in over Carbon's fast-02. */
   --motion-content-in: var(--motion-duration-fast-02);
-  /* #37: one group's rows open or close in 150–240 ms. */
+  /* One group's rows open or close in 150–240 ms. */
   --motion-group-toggle: var(--motion-duration-moderate-01);
   /* The room a clipping reveal wrapper leaves around its content for the primitives'
      focus ring (focus-visible:ring-3, components/ui/). */
   --motion-focus-room: 3px;
-  /* Marks drawn for other conditions than the ones applied (#33): the lowest tenth at
+  /* Marks drawn for other conditions than the ones applied: the lowest tenth at
      which each one drawn translucent — the histogram's success and failure fills, the
      muted glyphs — keeps WCAG 1.4.11's 3:1 against the card in both themes (light 3.05,
      dark 4.32 at its lowest), so they still read while plainly fainter than live marks
@@ -231,7 +231,7 @@
    it, half faded, for the rest of its exit: hidden from the frame the navigation starts
    until the transition ends, at once (the primitives' duration-100 would hold visibility
    for 100 ms). A dialog closed by Escape or a click outside, or one left open across
-   Back, keeps its own motion (#38) unless it closes while a route's transition runs. The
+   Back, keeps its own motion unless it closes while a route's transition runs. The
    second rule is apart: a browser that does not know :active-view-transition drops that
    rule alone. */
 [data-route-pending] [data-slot="dialog-overlay"][data-closed],
@@ -245,7 +245,7 @@
   transition: none;
 }
 
-/* #33 (plan D10-A): results drawn for other conditions than the ones applied — the audit
+/* Results drawn for other conditions than the ones applied — the audit
    screen's last table and histogram while a new search reads — stay readable and in
    reach, never inert, but look stale: every text muted, every non-text mark translucent. */
 [data-stale],
@@ -258,7 +258,7 @@
   opacity: var(--motion-stale-mark-opacity);
 }
 
-/* #36: content that replaces its skeleton in the same mount fades in over
+/* Skeleton release: content that replaces its skeleton in the same mount fades in over
    --motion-content-in (lib/motion.ts); content a remount finds in the cache shows at once.
    Opacity alone, so the fade itself moves nothing. */
 @keyframes content-in {
@@ -270,7 +270,7 @@
   animation: content-in var(--motion-content-in) var(--motion-ease-entrance);
 }
 
-/* #37 (plan D7, D8): one inventory group opens and closes over --motion-group-toggle, on
+/* One inventory group opens and closes over --motion-group-toggle, on
    the entrance easing both ways, so a close answers its click in the first frame and
    everything it moves ends together. Its path rows grow and shrink rather than jump:
    their opacity and bottom border, their cells' padding and height, and each cell's
@@ -325,12 +325,12 @@ tr[data-group][data-expanded="false"]:not(:has(~ tr[data-group])) {
   border-bottom-width: 0;
 }
 /* 모두 펼치기 and 모두 접기 (views/inventory.tsx) are instant: every row at once is more
-   work than a frame allows at a real inventory's size (plan §2 V3). */
+   work than a frame allows at a real inventory's size. */
 [data-instant] * {
   transition: none !important;
 }
 
-/* #32 (WCAG 2.3.3): under prefers-reduced-motion every animation and transition here is
+/* Reduced motion (WCAG 2.3.3): under prefers-reduced-motion every animation and transition here is
    off — the primitives' spinners and pulse, transition-all and transition-colors, the
    toast and dialog motion — and so is the route cross-fade: the new screen shows at once
    and the old one is not drawn. */

@@ -176,9 +176,9 @@ function HistoryList({ entries }: { entries: HistoryEntry[] }) {
 }
 
 /**
- * V3: which version was active when, from the path's lifecycle audit rows — read when the
+ * Version history: which version was active when, from the path's lifecycle audit rows — read when the
  * page opens and on its own 새로고침, never from the vault. The card is drawn from the
- * page's first frame (#35); the history is read and drawn once the detail has the versions
+ * page's first frame; the history is read and drawn once the detail has the versions
  * it is drawn against.
  */
 export function VersionTimeline({

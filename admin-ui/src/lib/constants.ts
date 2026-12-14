@@ -93,10 +93,10 @@ export const CUSTOM_BUCKETS_MAX = 48
 // The window behind the overview ledger's sparklines, read in that preset's steps.
 export const LEDGER_SERIES_PRESET: AuditPresetId = "7d"
 
-// The inventory's 7일 활동 spark (components/activity-spark.tsx; plan §4 Encoding, values
+// The inventory's 7일 활동 spark (components/activity-spark.tsx; values
 // from its dataviz pass), in SVG user units, which are CSS px at 1×: a 1-unit bar keeps
 // whole device pixels. Each slot is a bar and a gap, so the preset's 29 slots are the 58 px
-// the cell was sized at (plan §15). Reads grow up from one baseline hairline in a 14-unit
+// the cell was sized at. Reads grow up from one baseline hairline in a 14-unit
 // band, a bucket with any read at least 1 unit tall; a change is a tick 2 units under the
 // baseline, 3 tall. 19 units in all, under the overview sparkline's 24 px, so no row grows.
 export const ACTIVITY_SLOT_PITCH = 2
@@ -129,28 +129,28 @@ export const SENSITIVE_ATTR = "data-sensitive"
 
 // 모두 펼치기 and 모두 접기 mark the inventory table with INSTANT_ATTR for the one commit
 // that opens or closes every group; index.css turns every transition under it off, so the
-// change is instant (#37 animates a single group only). A source rule checks the name.
+// change is instant (one group's open or close animates). A source rule checks the name.
 export const INSTANT_ATTR = "data-instant"
 
-// #33: results drawn for other conditions than the ones applied — the audit screen's last
+// Results drawn for other conditions than the ones applied — the audit screen's last
 // table and histogram while a new search reads — carry STALE_ATTR; index.css draws their
 // text muted and their marks translucent. A source rule checks the stylesheet names it.
 export const STALE_ATTR = "data-stale"
 // What the audit screen says, in its live status, while it shows those results.
 export const STALE_STATUS_TEXT = "새 조건으로 읽는 중"
 
-// #36: content that replaces its skeleton in the same mount carries CONTENT_ENTER_ATTR
+// Skeleton release: content that replaces its skeleton in the same mount carries CONTENT_ENTER_ATTR
 // (lib/motion.ts), and index.css fades it in over --motion-content-in. A source rule checks
 // the stylesheet names it.
 export const CONTENT_ENTER_ATTR = "data-content-enter"
-// #35: a secret's versions skeleton has one row per version the cached inventory lists for
+// A secret's versions skeleton has one row per version the cached inventory lists for
 // the path; with no inventory read yet, this many — every path holds at least one version.
 export const SKELETON_DEFAULT_ROWS = 1
 
 // The decided range of each motion role index.css defines, in ms — inclusive bounds a
-// source rule checks the stylesheet against: a route change's exit and enter 110–150 (#30),
-// content replacing its skeleton Carbon's fast-02, 110 (#36), one group's open or close
-// 150–240 (#37).
+// source rule checks the stylesheet against: a route change's exit and enter 110–150,
+// content replacing its skeleton Carbon's fast-02, 110, one group's open or close
+// 150–240.
 export const MOTION_RANGES_MS = {
   "--motion-route-exit": [110, 150],
   "--motion-route-enter": [110, 150],

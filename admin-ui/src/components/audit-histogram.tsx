@@ -47,7 +47,7 @@ const SEGMENT_MIN_HEIGHT_PX = 2
 const STALE = { [STALE_ATTR]: "" }
 
 // The counts with the time they were read: a placeholder's dataUpdatedAt is 0, and the
-// retention line of counts on show is measured from their own read (plan F8).
+// retention line of counts on show is measured from their own read.
 type ReadBuckets = AuditBuckets & { readAt: number }
 
 const SECONDS_PER = { 일: 86400, 시간: 3600, 분: 60 } as const
@@ -139,7 +139,7 @@ function Bars({
   data: AuditBuckets
   bars: Bar[]
   boundaryMs: number | null
-  // Counted for other conditions (#33): a bar keeps its focus and its arrows, but narrows
+  // Counted for other conditions: a bar keeps its focus and its arrows, but narrows
   // nothing.
   disabled: boolean
   onNarrow: (bounds: Bounds) => void
@@ -265,7 +265,7 @@ function Chart({
 }: {
   data: AuditBuckets
   readAt: number
-  // The last counts drawn while the new search's are read (#33): marked as the table's are,
+  // The last counts drawn while the new search's are read: marked as the table's are,
   // and their total is not given, as it is not the new search's.
   stale: boolean
   onNarrow: (bounds: Bounds) => void
@@ -338,7 +338,7 @@ function Chart({
 }
 
 /**
- * V1: the table's own search counted per bucket — same conditions, same window — above
+ * The audit histogram: the table's own search counted per bucket — same conditions, same window — above
  * it. PostgreSQL only, read with the table and re-read on the same 새로고침 (the audit
  * screen refetches this query's key). A bar narrows the search to its `[start, end)`.
  */

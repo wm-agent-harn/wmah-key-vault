@@ -440,7 +440,7 @@ test.describe("version timeline", () => {
 })
 
 test.describe("rotation age", () => {
-  test("sorts the groups and their paths by the activation instant, never-activated last (#18, #19)", async ({
+  test("sorts the groups and their paths by the activation instant, never-activated last", async ({
     page,
     lane,
   }) => {
@@ -542,7 +542,7 @@ test.describe("rotation age", () => {
     }
     await expect(head).toHaveAttribute("aria-sort", "none")
     const unsorted = await order()
-    // Unsorted, the groups go by key (#19).
+    // Unsorted, the groups go by key.
     const keys = unsorted.map((group) => group.key)
     expect(keys).toEqual([...keys].sort())
     expect(ours(unsorted).map(([key]) => key)).toEqual([g1.key, g2.key, g3.key])

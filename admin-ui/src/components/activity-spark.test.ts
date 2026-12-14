@@ -21,7 +21,7 @@ const PRESET = presetOf(LEDGER_SERIES_PRESET)
 const MINUTE_MS = 60_000
 
 describe("activity spark slots", () => {
-  it("holds every bucket count the 7일 window resolves to, 28 or 29 (#11)", () => {
+  it("holds every bucket count the 7일 window resolves to, 28 or 29", () => {
     // Every 7 minutes over two days, KST step boundaries included.
     const start = Date.parse("2026-12-10T00:00:00+09:00")
     const counts = new Set<number>()
@@ -57,7 +57,7 @@ describe("activityBars", () => {
     expect(activityBars([0, 0, 0], 1)).toEqual([])
   })
 
-  it("scales every bar on the one max it is given (#13)", () => {
+  it("scales every bar on the one max it is given", () => {
     // One read beside four, on the same scale: a quarter of the height.
     const [one] = activityBars([1], 4)
     const [four] = activityBars([4], 4)

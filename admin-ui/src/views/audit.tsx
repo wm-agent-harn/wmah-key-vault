@@ -44,7 +44,7 @@ import { useApi, useSession } from "@/session"
 
 // The first page carries the time it was read: 더 보기 adds older rows to the same
 // search, so it must not move the screen's 마지막 읽음. It carries its search's key too:
-// the table is the rows of that search, kept while a new one reads (#33).
+// the table is the rows of that search, kept while a new one reads.
 type ReadPage = AuditPage & { readAt?: number; searchKey?: string }
 
 const STALE = { [STALE_ATTR]: "" }
@@ -134,10 +134,10 @@ export function AuditView({ link }: { link?: AuditLink }) {
     },
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.next_cursor,
-    // #33: a new search keeps the last results on screen, marked stale, until its own land
+    // A new search keeps the last results on screen, marked stale, until its own land
     // — never a skeleton. The placeholder is the last search that had data, not the one
     // before: after a failed search the next one shows the last results that landed
-    // (TanStack keeps the last query with defined data, plan F7). Its first page keeps its
+    // (TanStack keeps the last query with defined data). Its first page keeps its
     // readAt, so 마지막 읽음 stays the time those results were read.
     placeholderData: keepPreviousData,
   })
@@ -221,7 +221,7 @@ export function AuditView({ link }: { link?: AuditLink }) {
       </p>
       {search.isSuccess && (
         // Stale results stay readable and in reach — not inert, which would also hide them
-        // from axe (plan D10) — muted, busy and described by the status; 더 보기 would page
+        // from axe — muted, busy and described by the status; 더 보기 would page
         // the old search and the empty sentence would name the new window, so neither shows.
         <div
           data-testid="audit-results"
