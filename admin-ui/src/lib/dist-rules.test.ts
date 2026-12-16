@@ -40,6 +40,16 @@ describe("stripWoffSources", () => {
     expect(stripWoffSources(css)).toBe(`src: url("a.woff2") format("woff2");`)
   })
 
+  it("matches a source whose url is still the build's placeholder", () => {
+    const css =
+      `src: url(__VITE_ASSET__A1__) format('woff2'), ` +
+      `url(__VITE_ASSET__B2__) format('woff');`
+
+    expect(stripWoffSources(css)).toBe(
+      `src: url(__VITE_ASSET__A1__) format('woff2');`
+    )
+  })
+
   it("leaves CSS without woff sources unchanged", () => {
     const css = `src:url(/vault-admin/assets/x.woff2)format("woff2");`
 
@@ -215,8 +225,61 @@ describe("distViolations", () => {
     ["no page", CLEAN.filter((f) => f.path !== "index.html")],
     ["a page that names no JS", [file("index.html"), ...CLEAN.slice(1)]],
   ])("flags %s, whose first load cannot be measured", (_what, dist) => {
+    expect(distViolations(dist, BASE)).toEqual(["index.html: names no JS file"])
+  })
+
+  it.each([
+    ["an inline script", `<script>start()</script>`, ""],
+    [
+      "a query after the name",
+      `<script type="module" src="/vault-admin/assets/big-G7.js?v=1"></script>`,
+      "/vault-admin/assets/big-G7.js?v=1",
+    ],
+    [
+      "a path relative to the page",
+      `<script type='module' src='./assets/big-G7.js'></script>`,
+      "./assets/big-G7.js",
+    ],
+    [
+      "a file that is not there",
+      `<link rel="modulepreload" crossorigin href="/vault-admin/assets/gone-Z9.js">`,
+      "/vault-admin/assets/gone-Z9.js",
+    ],
+    [
+      "another extension",
+      `<link href="/vault-admin/assets/big-G7.mjs" rel="modulepreload">`,
+      "/vault-admin/assets/big-G7.mjs",
+    ],
+  ])("flags page JS it cannot count: %s", (_what, tag, url) => {
+    const [page, ...rest] = CLEAN
+    const dist = [
+      file("index.html", page.text + tag),
+      ...rest,
+      file("assets/big-G7.js"),
+      file("assets/big-G7.mjs"),
+    ]
+
     expect(distViolations(dist, BASE)).toEqual([
-      "index.html: names no JS file of the dist",
+      `index.html: its JS "${url}" is no .js file of the dist`,
+    ])
+  })
+
+  it("counts a file the page names in single quotes", () => {
+    const [page, ...rest] = CLEAN
+    const dist = [
+      file(
+        "index.html",
+        page.text +
+          `<script type='module' src='/vault-admin/assets/big-G7.js'></script>`
+      ),
+      ...rest,
+      file("assets/big-G7.js", "", {
+        gzipBytes: DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES,
+      }),
+    ]
+
+    expect(distViolations(dist, BASE)).toEqual([
+      `first-load JS gzip ${CLEAN_FIRST_LOAD_JS_GZIP + DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES} B, over the ${DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES} B budget`,
     ])
   })
 

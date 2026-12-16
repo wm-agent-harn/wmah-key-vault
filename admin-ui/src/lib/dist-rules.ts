@@ -8,10 +8,10 @@ export const FONT_FILE = /\.woff2?$/
 /** A woff file. The build ships woff2 only. */
 export const WOFF_FILE = /\.woff$/
 
-// `,url(<file>.woff)format("woff")`: the fallback Fontsource lists after each woff2
-// source, as Vite prints it in the built CSS.
+// `, url(<file>) format("woff")`: the fallback Fontsource lists after each woff2 source.
+// Read by its format: while the CSS is being built, the url is a placeholder for the file.
 const WOFF_SOURCE =
-  /,\s*url\(\s*(["']?)[^"')]+\.woff\1\s*\)\s*format\(\s*(["'])woff\2\s*\)/g
+  /,\s*url\(\s*(["']?)[^"')]+\1\s*\)\s*format\(\s*(["'])woff\2\s*\)/g
 
 /** The CSS with every woff source removed; the woff2 sources stay. */
 export function stripWoffSources(css: string): string {
@@ -27,10 +27,12 @@ const CSS_URL = /url\(\s*(["']?)([^"')]+)\1\s*\)/g
 /** The page every visit starts from. */
 const PAGE = "index.html"
 
-// A JS file PAGE names. Vite writes the entry there as a script and every chunk the entry
-// imports statically, however deep, as a modulepreload: together, what a browser fetches
-// before the first screen. A chunk behind an import() is not among them.
-const PAGE_JS = /\b(?:src|href)="([^"]+\.js)"/g
+// The tags of PAGE that bring JS, and what one refers to. Vite writes the entry there as a
+// script and every chunk the entry imports statically, however deep, as a modulepreload. An
+// import() is not among them, not even one the first screen runs at once: that the browser
+// fetches nothing else before it is asked to is checked in the browser (e2e/delivery.spec.ts).
+const PAGE_JS_TAG = /<script\b[^>]*>|<link\b[^>]*\bmodulepreload\b[^>]*>/g
+const TAG_REFERENCE = /\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/
 
 // Size budgets (#112), set on the bundle after the follow-ups: the build of bd28882 on
 // 2026-12-08, measured + ≈ 3 % and rounded up to the kB. A release that needs more raises
@@ -40,12 +42,12 @@ const PAGE_JS = /\b(?:src|href)="([^"]+\.js)"/g
  * bd28882 (2026-12-08): the vendor chunk, 269602 B. */
 export const DIST_JS_CHUNK_MAX_BYTES = 500_000
 
-/** The JS fetched before the first screen, gzipped, summed: 177616 B on 2026-12-16, once
- * the command palette loads on first open. The number is the one set at bd28882, when all
- * the JS (190665 B) was fetched first: what the palette left is room for the screens. */
+/** The JS index.html names, gzipped, summed — fetched before the first screen: 178387 B on
+ * 2026-12-16, once the path search loads on first open. The limit is the one set at
+ * bd28882, when all the JS (190665 B) was fetched first; the rest is room for the screens. */
 export const DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES = 197_000
 
-/** Every JS chunk gzipped, summed, the ones fetched on demand included: 196395 B on
+/** Every JS chunk gzipped, summed, the ones fetched on demand included: 196441 B on
  * 2026-12-16. Splitting a chunk off lowers the first load and raises this a little. */
 export const DIST_JS_GZIP_MAX_BYTES = 203_000
 
@@ -67,12 +69,19 @@ export interface DistFile {
   text: string
 }
 
+/** What each JS tag of PAGE refers to, as written there; "" for a script written inline. */
+export function pageJs(files: readonly DistFile[]): string[] {
+  const page = files.find((file) => file.path === PAGE)?.text ?? ""
+  return [...page.matchAll(PAGE_JS_TAG)].map(
+    ([tag]) => tag.match(TAG_REFERENCE)?.[1] ?? ""
+  )
+}
+
 // What the budgets read.
 function sizesOf(files: readonly DistFile[], base: string) {
   const js = files.filter((file) => file.path.endsWith(".js"))
-  const page = files.find((file) => file.path === PAGE)?.text ?? ""
-  const named = new Set([...page.matchAll(PAGE_JS)].map(([, url]) => url))
-  const firstLoadJs = js.filter((file) => named.has(base + file.path))
+  const named = pageJs(files)
+  const firstLoadJs = js.filter((file) => named.includes(base + file.path))
   const sum = (some: readonly DistFile[], size: (file: DistFile) => number) =>
     some.reduce((total, file) => total + size(file), 0)
   return {
@@ -113,9 +122,12 @@ export function distViolations(
     }
   }
   const sizes = sizesOf(files, base)
-  // Without this, a page the rule cannot read would pass the first-load budget at 0 B.
-  if (sizes.firstLoadJs.length === 0)
-    found.push(`${PAGE}: names no JS file of the dist`)
+  // JS the budget cannot count: without these two, it would pass at less than is fetched.
+  if (sizes.firstLoadJs.length === 0) found.push(`${PAGE}: names no JS file`)
+  for (const url of pageJs(files)) {
+    if (!sizes.js.some((file) => base + file.path === url))
+      found.push(`${PAGE}: its JS "${url}" is no .js file of the dist`)
+  }
   for (const file of sizes.js) {
     if (file.bytes > DIST_JS_CHUNK_MAX_BYTES)
       found.push(

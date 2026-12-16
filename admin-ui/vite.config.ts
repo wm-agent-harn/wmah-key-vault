@@ -23,22 +23,21 @@ const devBackend = process.env[DEV_BACKEND_ENV]
 
 // Fontsource lists a woff fallback after every woff2 source. Every browser Vite's build
 // target covers reads woff2, so the woff files only added 3.2 MB to the dist and 24 kB of
-// sources to the render-blocking CSS (#112). Runs on the output because Tailwind inlines
-// the @fontsource imports itself, out of reach of a transform hook.
+// sources to the render-blocking CSS (#112). The sources go in a transform that runs after
+// Vite's own CSS one, when Tailwind has inlined the @fontsource imports, and before the file
+// is named by its content's hash: browsers keep it by that name (config.py UI_HASHED_*), so
+// what it holds must not change after. The woff files themselves are in the output by then.
 function woff2Only(): Plugin {
   return {
     name: "woff2-only",
-    enforce: "post",
+    apply: "build",
+    transform: {
+      filter: { id: /\.css$/ },
+      handler: (css) => ({ code: stripWoffSources(css), map: null }),
+    },
     generateBundle(_options, bundle) {
-      for (const [name, file] of Object.entries(bundle)) {
+      for (const name of Object.keys(bundle))
         if (WOFF_FILE.test(name)) delete bundle[name]
-        else if (file.type === "asset" && name.endsWith(".css"))
-          file.source = stripWoffSources(
-            typeof file.source === "string"
-              ? file.source
-              : new TextDecoder().decode(file.source)
-          )
-      }
     },
   }
 }
@@ -108,7 +107,7 @@ export default defineConfig({
     // dependencies get their own chunks — cached across app-only releases — instead of
     // raising chunkSizeWarningLimit. Groups match in order: react first. Vendor takes only
     // what the first screen imports statically (`$initial`): a dependency reached through an
-    // import() alone — the palette's (components/app-shell.tsx) — stays with that import.
+    // import() alone — the palette's (components/palette-dialog.tsx) — stays with that import.
     rolldownOptions: {
       output: {
         codeSplitting: {
