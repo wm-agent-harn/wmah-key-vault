@@ -5,7 +5,6 @@ import { ErrorAlert } from "@/components/error-alert"
 import { Status } from "@/components/status"
 import {
   Command,
-  CommandDialog,
   CommandEmpty,
   CommandGroup,
   CommandInput,
@@ -17,32 +16,15 @@ import { queryKeys } from "@/lib/query"
 import { navigate, secretRefFromPath } from "@/lib/route"
 import { useApi } from "@/session"
 
-export function CommandPalette({
-  open,
-  onOpenChange,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  function go(run: () => void) {
-    onOpenChange(false)
-    run()
-  }
-
-  return (
-    <CommandDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title="경로 검색"
-      description="시크릿 경로를 입력해 이동합니다"
-    >
-      <PaletteContent go={go} />
-    </CommandDialog>
-  )
-}
-
 /** Mounted only while the palette is open: the dialog unmounts its content when closed. */
-function PaletteContent({ go }: { go: (run: () => void) => void }) {
+export function PaletteContent({
+  go,
+  autoFocus,
+}: {
+  /** Closes the dialog, then runs the choice. */
+  go: (run: () => void) => void
+  autoFocus: boolean
+}) {
   const api = useApi()
   // Shares the inventory screen's cache and its session-long options (lib/query.ts):
   // opening the palette reads the inventory only when nothing is cached yet or a change made
@@ -58,6 +40,7 @@ function PaletteContent({ go }: { go: (run: () => void) => void }) {
   return (
     <Command>
       <CommandInput
+        autoFocus={autoFocus}
         placeholder="env/service/NAME 검색…"
         aria-label="시크릿 경로 검색"
       />

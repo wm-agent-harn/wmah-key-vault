@@ -8,6 +8,7 @@ import {
 } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
+import { PaletteDialog } from "@/components/palette-dialog"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
@@ -15,15 +16,6 @@ import { usePaletteShortcut } from "@/lib/palette-shortcut"
 import { mainWidthFor, routeHref, type Route } from "@/lib/route"
 import { cn } from "@/lib/utils"
 import { useSession, useSessionContext } from "@/session"
-
-type PaletteComponent =
-  typeof import("@/components/command-palette").CommandPalette
-
-// The connection dropped, or a deploy since this page was opened replaced the hashed files.
-// Only a reload helps either way: a browser remembers a failed import() for as long as the
-// page lives and does not ask again (measured on Chromium 153).
-const PALETTE_LOAD_FAILED =
-  "경로 검색을 불러오지 못했습니다. 화면을 새로고침한 뒤 다시 여세요."
 
 // Places only. Writing a secret is an action, so it is the primary button above these.
 const NAV: { label: string; route: Route }[] = [
@@ -52,22 +44,9 @@ export function AppShell({
 }) {
   const session = useSession()
   const { keyBanner, signOut } = useSessionContext()
-  const [Palette, setPalette] = React.useState<PaletteComponent | null>(null)
   const [paletteOpen, setPaletteOpen] = React.useState(false)
-  const [paletteError, setPaletteError] = React.useState<unknown>(null)
   const [signOutError, setSignOutError] = React.useState<unknown>(null)
-  // The palette and its libraries are a tenth of the JS and no screen shows them, so they
-  // are fetched the first time it is opened (vite.config.ts); the browser keeps them.
-  const openPalette = React.useCallback(async () => {
-    setPaletteError(null)
-    try {
-      const { CommandPalette } = await import("@/components/command-palette")
-      setPalette(() => CommandPalette)
-      setPaletteOpen(true)
-    } catch (cause) {
-      setPaletteError(new Error(PALETTE_LOAD_FAILED, { cause }))
-    }
-  }, [])
+  const openPalette = React.useCallback(() => setPaletteOpen(true), [])
   usePaletteShortcut(openPalette)
 
   async function handleSignOut() {
@@ -182,13 +161,10 @@ export function AppShell({
           </Alert>
         )}
         {signOutError !== null && <ErrorAlert error={signOutError} />}
-        {paletteError !== null && <ErrorAlert error={paletteError} />}
         {/* The screen stays main's last child: a navigation clips it there (App.tsx). */}
         {children}
       </main>
-      {Palette !== null && (
-        <Palette open={paletteOpen} onOpenChange={setPaletteOpen} />
-      )}
+      <PaletteDialog open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
   )
 }
