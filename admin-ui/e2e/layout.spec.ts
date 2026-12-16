@@ -36,18 +36,20 @@ const ROW_PX = { default: 40, compact: 32 } as const
 // <span role="switch">, so the rule's selector names that role to measure it at all.
 const RADIUS_EXCEPTIONS = ["[data-slot=switch]"] as const
 // Rule 9's one row exception (user decision, 2026-12-08): one text-xs line under one text-sm
-// line; a third line or more padding exceeds it. Measured at 1280 on 2026-12-08: each
-// two-line cell's own height (padding + content) 48 px, every version row 48.5–49 px and
-// the active inventory row 48.5 px. Every version row is bounded, the inactive ones too:
+// line; a third line or more padding exceeds it. The bound is that row added up — the cell's
+// py-1.5, the two line heights and the row's border — so it has no slack, on purpose (#114):
+// measured at 1280 on 2026-12-16, a row is 49 px (the last, with no border of its own, 48.5),
+// in another typeface too, and over the bound with 0.5 px more padding (49.5) or text 1 px
+// larger (51.8). Every version row is bounded, the inactive ones too:
 // their switch reads 롤백 or 활성화 without the version (user decision, 2026-12-08), since
 // 「<버전>로 롤백」 and 평문 보기 did not fit one line and wrapped the row to 76.5 px.
 // It bounds the inventory's layout path row as well (e9fc5fc maximum 49.0 px) and,
 // a priori, every group row: one line by design, measured 42 px.
-const STACKED_ROW_MAX_PX = 49
+const STACKED_ROW_MAX_PX = 6 + 20 + 16 + 6 + 1
 // Rule 9 for the inventory's other rows, against their e9fc5fc baselines, never
 // growing. Heights are read at 0.1 px (Math.round(h × 10) / 10) and a bound is the e9fc5fc
-// maximum rounded up to the next 0.5 px, as STACKED_ROW_MAX_PX is; the rows' reveal wrappers
-// measured no taller on e9fc5fc, so no tolerance is added.
+// maximum rounded up to the next 0.5 px; the rows' reveal wrappers measured no taller on
+// e9fc5fc, so no tolerance is added.
 // An own-secret row, whose 상태 cell stacks 활성 and 자기 시크릿 (e9fc5fc maximum 57.0 px).
 const OWN_SECRET_ROW_MAX_PX = 57
 // The long path's row, whose path breaks after its slashes (e9fc5fc maximum 73.0 px).
