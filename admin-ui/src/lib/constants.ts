@@ -156,3 +156,8 @@ export const MOTION_RANGES_MS = {
   "--motion-content-in": [110, 110],
   "--motion-group-toggle": [150, 240],
 } as const satisfies Record<`--motion-${string}`, readonly [number, number]>
+
+// The path search's box, drawn twice: plain while the search is fetched
+// (components/palette-dialog.tsx), then by the search itself.
+export const PALETTE_PLACEHOLDER = "env/service/NAME 검색…"
+export const PALETTE_SEARCH_LABEL = "시크릿 경로 검색"

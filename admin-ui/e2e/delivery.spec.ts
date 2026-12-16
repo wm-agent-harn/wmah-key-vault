@@ -2,14 +2,23 @@ import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import type { Page, Response } from "@playwright/test"
 
-import { BASE_PATH, SECRETS_PATH } from "../src/lib/constants.ts"
+import {
+  BASE_PATH,
+  PALETTE_SEARCH_LABEL,
+  SECRETS_PATH,
+} from "../src/lib/constants.ts"
 import { pageJs } from "../src/lib/dist-rules.ts"
 import {
+  apiSignIn,
+  apiWrite,
   expect,
+  pathIn,
   settle,
   signIn,
   test,
+  uniqueGroup,
   uniquePath,
+  uniqueValue,
   type Traffic,
 } from "./fixtures.ts"
 import { UI_DIST } from "./lane.ts"
@@ -30,7 +39,9 @@ function pathSearch(page: Page) {
   const dialog = page.getByRole("dialog", { name: "경로 검색" })
   return {
     dialog,
-    search: dialog.getByRole("combobox", { name: "시크릿 경로 검색" }),
+    search: dialog.getByRole("combobox", { name: PALETTE_SEARCH_LABEL }),
+    // Stands in until the search has come.
+    box: dialog.getByRole("textbox", { name: PALETTE_SEARCH_LABEL }),
   }
 }
 
@@ -155,15 +166,14 @@ test("while the path search is fetched, no key reaches the secret being written"
   await page.getByLabel("secret name").fill(name)
   await value.fill("right-value")
   await value.focus()
-  const { dialog, search } = pathSearch(page)
+  const { dialog, search, box } = pathSearch(page)
 
   const fetched = await holdPathSearch(page)
   await page.keyboard.press("Control+K")
-  await expect(dialog).toBeVisible()
-  await expect(dialog.getByText("경로 검색 여는 중")).toBeVisible()
-  await expect(value).not.toBeFocused()
+  await expect(box).toBeFocused()
   await page.keyboard.type("API_TOKEN")
   await page.keyboard.press("Enter")
+  await expect(box).toHaveValue("API_TOKEN")
   await expect(value).toHaveValue("right-value")
 
   // Escape gives the field back, and the search does not come up over it later.
@@ -182,6 +192,7 @@ test("while the path search is fetched, no key reaches the secret being written"
     await field.focus()
     await page.keyboard.press("Control+K")
     await expect(search).toBeFocused()
+    await expect(search).toHaveValue("")
     await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
     await expect(field).toBeFocused()
@@ -195,22 +206,89 @@ test("while the path search is fetched, no key reaches the secret being written"
   ).toEqual([])
 })
 
-test("a search box that comes late takes the focus, and closing returns it", async ({
+test("what is typed while the path search is fetched is what it searches for", async ({
   page,
   lane,
+  stream,
 }) => {
+  const api = await apiSignIn(lane.keyedUrl, "alice")
+  const group = uniqueGroup("wmah-delivery")
+  const [first, wanted] = ["AAA_FIRST", "ZZZ_WANTED"].map((name) =>
+    pathIn(group, name)
+  )
+  for (const path of [first, wanted])
+    await apiWrite(api, path, uniqueValue("delivery"), true)
+  await api.context.dispose()
   await signIn(page, lane.keyedUrl, "alice", "#/inventory")
-  const opener = page.getByRole("button", { name: /경로 검색/ })
-  const { dialog, search } = pathSearch(page)
-  const fetched = await holdPathSearch(page)
-  await opener.click()
-  await expect(dialog.getByText("경로 검색 여는 중")).toBeVisible()
   await settle(page)
+  const mark = await stream.mark()
+  const { dialog, search, box } = pathSearch(page)
+
+  const fetched = await holdPathSearch(page)
+  await page.keyboard.press("Control+K")
+  await expect(box).toBeFocused()
+  const half = Math.floor(wanted.length / 2)
+  await page.keyboard.type(wanted.slice(0, half))
+  await expect(box).toHaveValue(wanted.slice(0, half))
   fetched.release()
   await expect(search).toBeFocused()
-  await page.keyboard.press("Escape")
-  await expect(dialog).toBeHidden()
-  await expect(opener).toBeFocused()
+  await page.keyboard.type(wanted.slice(half))
+  await expect(search).toHaveValue(wanted)
+  await expect(dialog.getByRole("option", { name: wanted })).toBeVisible()
+  await page.keyboard.press("Enter")
+
+  await expect(page.getByRole("heading", { name: wanted })).toBeVisible()
+  await settle(page)
+  const opened = await stream.since(mark)
+  expect(
+    opened.map((event) => [event.fields.operation, event.fields.secret_path])
+  ).toEqual([["inspect", wanted]])
+})
+
+// A slow link, not a held request: released together, the two opens' answers come at one
+// moment and hide a search mounted by the open that was closed. New contexts, because the
+// browser keeps the chunk; more than one, because which answer is drawn first varies.
+const SLOW_LINK = {
+  offline: false,
+  latency: 600,
+  downloadThroughput: 50_000,
+  uploadThroughput: 50_000,
+}
+const SLOW_LINK_TRIES = 3
+
+test("closed and opened again while it is fetched, the path search still takes the focus and gives it back", async ({
+  browser,
+  lane,
+}) => {
+  for (let attempt = 0; attempt < SLOW_LINK_TRIES; attempt++) {
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    await settle(page)
+    const opener = page.getByRole("button", { name: /경로 검색/ })
+    const { dialog, search, box } = pathSearch(page)
+    const link = await context.newCDPSession(page)
+    await link.send("Network.enable")
+    await link.send("Network.emulateNetworkConditions", SLOW_LINK)
+
+    await opener.click()
+    await expect(box).toBeFocused()
+    await page.keyboard.type("left-over")
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    await expect(opener).toBeFocused()
+    await opener.click()
+    await expect(box).toBeFocused()
+    await expect(box).toHaveValue("")
+
+    await expect(search).toBeFocused()
+    await page.keyboard.type("typed")
+    await expect(search).toHaveValue("typed")
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    await expect(opener).toBeFocused()
+    await context.close()
+  }
 })
 
 test("a path search that cannot be fetched says so in its dialog, and opens after a reload", async ({

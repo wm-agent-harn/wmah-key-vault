@@ -392,7 +392,7 @@ class _UiFiles(StaticFiles):
         hashed = Path(path).parts[:1] == (UI_HASHED_DIR,)
         response.headers["cache-control"] = UI_HASHED_CACHE_CONTROL if hashed else UI_CACHE_CONTROL
         # One tag names a file's plain bytes and its gzipped ones, so it may not be a strong
-        # one: a browser resumes a cut download only by a strong tag, and would join the two
+        # one: a client may resume a cut download by a strong tag, and would join the two
         # (RFC 9110 §8.8.3.3, §13.1.5). A redirect has none.
         etag = response.headers.get("etag")
         if etag is not None:

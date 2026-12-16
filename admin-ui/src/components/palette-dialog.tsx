@@ -1,4 +1,5 @@
 import * as React from "react"
+import { SearchIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
 import {
@@ -8,7 +9,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { InputGroup, InputGroupAddon } from "@/components/ui/input-group"
 import { Spinner } from "@/components/ui/spinner"
+import { PALETTE_PLACEHOLDER, PALETTE_SEARCH_LABEL } from "@/lib/constants"
 
 type Content = typeof import("@/components/command-palette").PaletteContent
 
@@ -22,7 +25,9 @@ const PALETTE_LOAD_FAILED =
  * The path search. The dialog opens at once, its content — the search and the libraries
  * under it, a tenth of the JS, which no screen shows — is fetched the first time it does.
  * Opened only with its content, it would leave the focus, and so every key typed for the
- * search, in the field behind it: on the write screen, the secret's value.
+ * search, in the field behind it: on the write screen, the secret's value. Until then a
+ * plain box takes what is typed and hands it over: a search missing its first letters would
+ * offer, and on Enter open, another secret.
  */
 export function PaletteDialog({
   open,
@@ -37,16 +42,21 @@ export function PaletteDialog({
   // to take it. Content there from the start is focused by the dialog, which by then has
   // noted where the focus came from; taking it earlier would lose that on closing.
   const [cameLate, setCameLate] = React.useState(false)
+  const [typed, setTyped] = React.useState("")
 
   React.useEffect(() => {
     if (!open || Content !== null) return
     let waiting = true
     import("@/components/command-palette").then(
       ({ PaletteContent }) => {
+        // Closed meanwhile: the next open asks again and gets it from the browser.
+        if (!waiting) return
         setContent(() => PaletteContent)
-        setCameLate(waiting)
+        setCameLate(true)
       },
-      (cause) => setError(new Error(PALETTE_LOAD_FAILED, { cause }))
+      (cause) => {
+        if (waiting) setError(new Error(PALETTE_LOAD_FAILED, { cause }))
+      }
     )
     return () => {
       waiting = false
@@ -55,6 +65,7 @@ export function PaletteDialog({
 
   function change(next: boolean) {
     setCameLate(false)
+    setTyped("")
     onOpenChange(next)
   }
 
@@ -71,6 +82,7 @@ export function PaletteDialog({
         {Content !== null ? (
           <Content
             autoFocus={cameLate}
+            initialSearch={typed}
             go={(run) => {
               change(false)
               run()
@@ -81,8 +93,25 @@ export function PaletteDialog({
             <ErrorAlert error={error} />
           </div>
         ) : (
-          <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
-            <Spinner /> 경로 검색 여는 중
+          // The search box as CommandInput draws it, so that nothing moves when it comes.
+          <div className="p-1">
+            <div className="p-1 pb-0">
+              <InputGroup className="h-8! rounded-lg! border-input/30 bg-input/30 shadow-none! *:data-[slot=input-group-addon]:pl-2!">
+                <input
+                  value={typed}
+                  onChange={(event) => setTyped(event.target.value)}
+                  placeholder={PALETTE_PLACEHOLDER}
+                  aria-label={PALETTE_SEARCH_LABEL}
+                  className="w-full text-sm outline-hidden"
+                />
+                <InputGroupAddon>
+                  <SearchIcon className="size-4 shrink-0 opacity-50" />
+                </InputGroupAddon>
+              </InputGroup>
+            </div>
+            <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
+              <Spinner /> 경로 검색 여는 중
+            </div>
           </div>
         )}
       </DialogContent>
