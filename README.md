@@ -8,8 +8,8 @@ It is not owned by `wmah-llm-auth-gateway` and it is not a LAG-adjacent runtime 
 Shortest path from a fresh clone to reading a secret back. It uses the dev-only
 master key and a throwaway local Redis — none of it is a production procedure.
 
-**1. Install.** Python 3.10+ and [uv](https://docs.astral.sh/uv/) are the only
-prerequisites.
+**1. Install.** Python 3.10+ and [uv](https://docs.astral.sh/uv/) are the
+prerequisites; step 3 also uses Docker for its throwaway Redis.
 
 ```bash
 uv sync
@@ -17,8 +17,8 @@ uv sync
 
 **2. Generate the dev master key.** `wmah-vault init` writes 32 random bytes to
 `~/.wmah-key-vault/master.key` (mode `0600`). `wmah-secret` and `wmah-secret-run`
-load that path only when you opt in with `--dev-key`; it is never a production
-key source.
+load that path only when you opt in, with `--dev-key` or with `--allow-dev-key`
+plus `--master-key-file`; it is never a production key source.
 
 ```bash
 uv run wmah-vault init      # already exists? add --force to replace it
@@ -140,6 +140,9 @@ DEMO_INHERITED_TOKEN:
   remove: true
 ```
 
+A mapping binding can give `vault_path_template` instead of `path`: `{env}` is filled
+from `--env` and `{service}` from the manifest's top-level `service`.
+
 ### What the child inherits
 
 The child environment starts as a **copy of the runner's own environment**, minus
@@ -154,7 +157,8 @@ runner was started with is passed through. Manifest bindings then apply on top:
 | `secret: false` + `default:` | injects a fixed non-secret value |
 | `remove: true` | deletes the inherited variable — the key is absent |
 
-`remove: true` takes no other field: `path`, `runtime_vault_path`,
+`remove: true` takes no other field except the documentation fields `description` and
+`owner`: `path`, `runtime_vault_path`,
 `vault_path_template`, `version`, `selector`, `default`, `secret`, `required`,
 and `optional` are all rejected alongside it, because a removal supplies no value
 and is idempotent — declaring a variable the runner never had is not an error.
@@ -165,8 +169,9 @@ event carries them in `runtime_vault_removed_env_vars`, never in
 variable the runner never held is absent from it however loudly the manifest asked —
 otherwise a misspelled target would read as a credential successfully withheld. For the
 same reason an optional binding whose secret does not resolve appears there too: it also
-takes an inherited value away. `env check` reports `declared_removed`, which counts
-manifest lines and probes nothing.
+takes an inherited value away. `--allow-env-fallback` changes that one case: a non-empty
+inherited value stays and is listed in `runtime_vault_env_vars`. `env check` reports
+`declared_removed`, which counts manifest lines and probes nothing.
 
 Two limits are worth knowing before you rely on removal:
 
@@ -305,7 +310,7 @@ third time. What follows is therefore an exception list, not a defense list:
 | A holder of leaked Redis credentials | Outcome |
 |---|---|
 | reads a secret's value | ❌ ciphertext only — the master key is not in Redis |
-| reads a version record's metadata | ✅ not encrypted — only `envelope` is. `RuntimeVaultSecretVersion` (`models.py:154-164`) stores `path`, `version`, `key_id`, `env`, `service`, `secret_name`, `created_at`, `activated_at`, and `activated_by` in the clear. Read together these map **who administers which secret in which environment** — enough to pick the next target even without decrypting anything |
+| reads a version record's metadata | ✅ not encrypted — only `envelope` is. `RuntimeVaultSecretVersion` (`models.py`) stores `path`, `version`, `key_id`, `env`, `service`, `secret_name`, `created_at`, `activated_at`, and `activated_by` in the clear. Read together these map **who administers which secret in which environment** — enough to pick the next target even without decrypting anything |
 | deletes or overwrites entries | ✅ **nothing stops this** — encryption is confidentiality, not integrity or availability |
 | runs arbitrary Lua | ✅ `+@all` includes `EVAL` and `SCRIPT LOAD` — a holder does not need the approved scripts at all, let alone their SHAs |
 
@@ -314,7 +319,7 @@ third time. What follows is therefore an exception list, not a defense list:
 true scope is stated above, in the list of what the admin path enforces.
 
 That the last three rows all come out `✅` is not three separate gaps. `_permission_guard`
-(`store.py:336-344`) exists to turn a Redis ACL denial into a typed error — this project
+(`store.py`) exists to turn a Redis ACL denial into a typed error — this project
 deliberately places the authorization boundary **in Redis** rather than checking in-process.
 With the ACLs at `~* &* +@all`, that boundary is not weak; it is absent. Reading the rows as
 items to close one by one gets the shape wrong.
@@ -322,11 +327,13 @@ items to close one by one gets the shape wrong.
 ## Metadata reads without a master key
 
 `list` and `inspect` never decrypt — they return paths, versions, and activation
-state only. Both therefore run when no master-key source is supplied, which lets an
-operator be given visibility into *what* the vault holds without the ability to
-reveal any value. Every other command that reaches the vault (`get`, `write`,
-`activate`, `deactivate`, `delete`, and `env check`) still requires a key and fails naming
-the command when one is absent.
+state only. Both therefore run when no master-key source (`--dev-key`,
+`--master-key-file` or `--master-key-fd`) is supplied, which lets an operator be given
+visibility into *what* the vault holds without the ability to reveal any value. Outside
+dev, the key file or descriptor must come from a platform credential directory
+(`/run/credentials/` or `/run/secrets/`). Every other command that reaches the vault
+(`get`, `write`, `activate`, `deactivate`, `delete`, and `env check`) still requires a key
+and fails naming the command when one is absent.
 
 `env validate` is keyless for a different reason: it only parses a manifest file and
 never opens a Redis connection at all.
@@ -477,7 +484,7 @@ python -m wm_runtime_vault.admin.credential alice      # prints one entry
 | `WMAH_VAULT_ADMIN_OPERATORS` | yes | — | Operator entries, `;`- or newline-separated |
 | `WMAH_VAULT_ADMIN_SESSION_KEY` | yes | — | HMAC key for sessions and CSRF tokens, at least 32 characters. Changing it signs everyone out. |
 | `WMAH_VAULT_ADMIN_DATABASE_URL` | yes | — | PostgreSQL DSN for audit search (wmah-data `vault_audit`, V042 or later) |
-| `WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS` | no | `3600` | Session lifetime — a quarter of ops-console's 12 h, since this session can reveal plaintext |
+| `WMAH_VAULT_ADMIN_SESSION_TTL_SECONDS` | no | `3600` | Session lifetime — a twelfth of ops-console's 12 h, since this session can reveal plaintext |
 | `WMAH_VAULT_ADMIN_AUDIT_STATEMENT_TIMEOUT_MS` | no | `15000` | PostgreSQL `statement_timeout` for each audit SQL statement, set inside each read-only transaction; a statement past it answers `503 audit_query_timeout`. It bounds one statement, not a request: at the default `/overview` can take about 50 s (3 statements plus the 5 s connect), so raise it only with the ingress's read timeout (nginx default 60 s) in mind |
 | `WMAH_VAULT_ADMIN_MASTER_KEY_FILE` | no | unset | Opt-in: the master key file, from a platform credential path (`/run/credentials/…`) |
 | `WMAH_VAULT_ADMIN_DEV_KEY` | no | unset | Opt-in with `1`: the dev key at `~/.wmah-key-vault/master.key` (dev only) |
@@ -647,7 +654,8 @@ proxies `/vault-admin/api` and `/vault-admin/auth` to a running app; open
 
 Every inventory or detail read is an audit event, so the UI reads sparingly (kv#73). The
 overview and the inventory — one `list` plus one `inspect` per path each — are read the first
-time each is opened in a session, then only when *새로고침* is pressed or after a write,
+time each is opened in a session (opening the ⌘K / Ctrl+K path search reads the inventory
+too, if it is not read yet), then only when *새로고침* is pressed or after a write,
 activation or switch-off made in the UI. Until then they can lag a change another operator or
 the CLI made, and both screens say so. A secret's page — one `inspect` — is read every time it
 is opened, so a switch or rollback is decided on current versions. There is no focus refetch,
@@ -656,8 +664,9 @@ audit search), together with their screen's own read — no extra vault reads. T
 *7일 활동* column does the same through `GET /vault-admin/api/audit/path-series`, which counts
 each path's reads and changes in PostgreSQL. A revealed value
 needs a reason, is held in component state only and is dropped after `REVEAL_AUTO_HIDE_SECONDS`
-(`admin-ui/src/lib/constants.ts`, with every other path, timing and limit). There is no
-delete anywhere.
+(`admin-ui/src/lib/constants.ts`, with every other path, timing and limit; animation
+durations are in the CSS instead, such as `--motion-*` in `admin-ui/src/index.css`).
+There is no delete anywhere.
 
 ```bash
 cd admin-ui
