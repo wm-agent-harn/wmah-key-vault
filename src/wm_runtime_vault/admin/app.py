@@ -31,7 +31,7 @@ from urllib.parse import urlsplit, urlunsplit
 import psycopg
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -391,6 +391,12 @@ class _UiFiles(StaticFiles):
         response = await super().get_response(path, scope)
         hashed = Path(path).parts[:1] == (UI_HASHED_DIR,)
         response.headers["cache-control"] = UI_HASHED_CACHE_CONTROL if hashed else UI_CACHE_CONTROL
+        # One tag names a file's plain bytes and its gzipped ones, so it may not be a strong
+        # one: a browser resumes a cut download only by a strong tag, and would join the two
+        # (RFC 9110 §8.8.3.3, §13.1.5). A redirect has none.
+        etag = response.headers.get("etag")
+        if etag is not None:
+            response.headers["etag"] = f"W/{etag}"
         return response
 
 
@@ -402,10 +408,13 @@ def _ui_app(dist: Path) -> ASGIApp:
     what it holds to whoever can repeat a chosen text in it (BREACH).
 
     A type Python cannot name is sent as it is: before 3.14 that is woff2, which is
-    compressed already.
+    compressed already. A file is read in pieces of FileResponse.chunk_size; each full one is
+    compressed in a thread, so that fetching the UI, which needs no session, does not hold up
+    the requests of those who have one.
     """
     return GZipMiddleware(
         _UiFiles(directory=dist, html=True),
+        thread_minimum_size=FileResponse.chunk_size,
         exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"),
     )
 

@@ -26,6 +26,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("psycopg")
 
 import httpx  # noqa: E402
+from starlette.middleware.gzip import GZipMiddleware  # noqa: E402
 
 from tests.integration._admin_harness import (  # noqa: E402,F401
     KEY_PREFIX,
@@ -1176,6 +1177,8 @@ def test_a_browser_asks_for_the_page_every_time_and_keeps_its_hashed_files(
             served = client.get(f"{BASE_PATH}{path}")
             assert served.status_code == 200, path
             assert served.headers["cache-control"] == kept, path
+            # Weak: the gzipped bytes and the plain ones go by the same tag.
+            assert served.headers["etag"].startswith('W/"'), path
             # Asked again with its tag: no body, and the same instruction.
             again = client.get(
                 f"{BASE_PATH}{path}", headers={"if-none-match": served.headers["etag"]}
@@ -1197,37 +1200,36 @@ def test_no_api_or_sign_in_response_is_compressed(
     backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes, tmp_path: Path
 ) -> None:
     # A compressed body's length leaks what it holds (BREACH): secrets, the CSRF token.
-    value = "v" * 2_000
+    for number in range(8):
+        backend.seed(master_key, f"dev/wmah-demo/TOKEN_{number}", "v", "v1", activate=True)
+    for number in range(8):
+        backend.seed(master_key, PATH, "v" * 2_000, f"v{number}", activate=True)
+    config = admin_config(
+        monkeypatch,
+        redis_url=backend.url(),
+        **{**KEYED, UI_DIST_ENV: str(_built_ui(tmp_path))},
+    )
+    app = create_app(config, redis_client_factory=backend.factory())
+    # The sign-in and session answers are too short for the middleware to compress, so over
+    # the wire they would look right even behind it: that it wraps the UI's mount alone is
+    # read off the app.
+    assert not [layer for layer in app.user_middleware if layer.cls is GZipMiddleware]
     takes_gzip = {"accept-encoding": "gzip"}
-    with running_app(
-        backend, monkeypatch, **{**KEYED, UI_DIST_ENV: str(_built_ui(tmp_path))}
-    ) as client:
+    with serve(app) as base_url:
+        client = AdminClient(base_url).signed_in()
         page = client.get(f"{BASE_PATH}/", headers=takes_gzip)
         assert page.headers["content-encoding"] == "gzip"  # control: this app does compress
-        login = client.post(
-            LOGIN_PATH,
-            json={"user": OPERATOR, "password": OPERATOR_PASSWORD},
-            headers=takes_gzip,
-        )
-        client.signed_in()
-        written = client.post(
-            SECRETS, json={"path": PATH, "value": value, "activate": True}, headers=takes_gzip
-        )
-        revealed = client.post(
-            secret_url(PATH, "/reveal"), json={"reason": "test"}, headers=takes_gzip
-        )
         responses = {
-            "login": login,
-            "session": client.get(SESSION_PATH, headers=takes_gzip),
-            "write": written,
-            "reveal": revealed,
+            "reveal": client.post(
+                secret_url(PATH, "/reveal"), json={"reason": "test"}, headers=takes_gzip
+            ),
             "inventory": client.get(INVENTORY, headers=takes_gzip),
             "detail": client.get(secret_url(PATH), headers=takes_gzip),
-            "unrouted": client.get(f"{API_PREFIX}/no-such-route", headers=takes_gzip),
         }
-    assert revealed.json()["value"] == value  # well over the size the UI's files are gzipped at
     for name, response in responses.items():
-        assert response.status_code == (404 if name == "unrouted" else 200), (name, response.text)
+        assert response.status_code == 200, (name, response.text)
+        # Longer than the page that was compressed: its length is not what kept it plain.
+        assert response.num_bytes_downloaded > len(page.content), name
         assert "content-encoding" not in response.headers, name
         assert response.headers["cache-control"] == "no-store", name
 
