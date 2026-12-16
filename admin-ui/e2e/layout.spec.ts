@@ -17,13 +17,11 @@ import {
   uniqueValue,
 } from "./fixtures.ts"
 import { browserTimeZone, kstClock, kstTimestamp, NON_KST_ZONE } from "./kst.ts"
+import { expectPageFits, HEIGHT, WIDTHS } from "./viewport.ts"
 
 // The #104 visual system, measured in the browser: the fonts actually rendered, no screen
 // wider than the window, the banner landmark, and the layout fixes of the #104 review.
 
-// Desktop, the sidebar's breakpoint side of a tablet, and a phone.
-const WIDTHS = [1280, 720, 400] as const
-const HEIGHT = 800
 // Shorter than the sidebar's content (328 px at 1280 wide), so the column must scroll.
 const SHORT_VIEWPORT = { width: 1280, height: 300 }
 // Tailwind gap-2: the space between the last-read stamp and 새로고침.
@@ -209,13 +207,7 @@ test.describe("layout", () => {
         if (screen.name !== "write") {
           await expect(page.getByTestId("last-read").first()).toBeVisible()
         }
-        const { scrollWidth, innerWidth } = await page.evaluate(() => ({
-          scrollWidth: document.documentElement.scrollWidth,
-          innerWidth: window.innerWidth,
-        }))
-        expect(scrollWidth, `${screen.name} at ${width}px`).toBeLessThanOrEqual(
-          innerWidth
-        )
+        await expectPageFits(page, `${screen.name} at ${width}px`)
       }
     }
   })
