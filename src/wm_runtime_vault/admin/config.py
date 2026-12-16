@@ -57,6 +57,14 @@ LOGIN_MEDIA_TYPE = "application/json"
 SESSION_COOKIE_NAME = "wmah_vault_admin_session"
 CSRF_HEADER_NAME = "x-csrf-token"
 
+# The built UI's files (UI_DIST_ENV). Vite names each file under `assets/` by a hash of its
+# content, so a name never changes its bytes and a browser may keep it without asking. Every
+# other file keeps its name across releases — index.html, which names the hashed ones, above
+# all — so a browser must ask each time; it gets a 304 while the file is unchanged.
+UI_HASHED_DIR = "assets"
+UI_HASHED_CACHE_CONTROL = "public, max-age=31536000, immutable"
+UI_CACHE_CONTROL = "no-cache"
+
 # Recorded on every audit event the app causes; the actor is the signed-in operator.
 ADMIN_PROVENANCE = "admin_ui"
 # The service segment of the app's own secrets (`<env>/wmah-vault-admin/<NAME>`). They

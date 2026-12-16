@@ -67,7 +67,10 @@ from wm_runtime_vault.admin.config import (  # noqa: E402
     SECRET_VALUE_MAX_BYTES,
     SESSION_COOKIE_NAME,
     SESSION_PATH,
+    UI_CACHE_CONTROL,
     UI_DIST_ENV,
+    UI_HASHED_CACHE_CONTROL,
+    UI_HASHED_DIR,
 )
 from wm_runtime_vault.store import REVEAL_REASON_MAX_LENGTH  # noqa: E402
 
@@ -1114,6 +1117,119 @@ def test_the_built_ui_is_served_at_the_base_path_only_when_configured(
         assert client.get(INVENTORY).status_code == 401  # the API stays behind the gate
     with running_app(FakeBackend(), monkeypatch) as client:
         assert client.get(f"{BASE_PATH}/").status_code == 404
+
+
+# Big enough to be compressed, and to be read from disk in more than one piece.
+UI_SCRIPT = "export const marker = 'UI-SCRIPT';\n" * 8_000
+# Not a real font: bytes that gzip would shrink, so only the rule about fonts keeps them.
+UI_FONT = b"wOF2" + b"\0" * 4_096
+
+
+def _built_ui(tmp_path: Path) -> Path:
+    """A dist shaped as Vite writes it: index.html, a public/ copy, hashed files in assets/."""
+    dist = tmp_path / "dist"
+    (dist / UI_HASHED_DIR).mkdir(parents=True)
+    (dist / "index.html").write_text("<html>UI-MARKER</html>" + " " * 1_000, encoding="utf-8")
+    (dist / "vite.svg").write_text("<svg>" + " " * 1_000 + "</svg>", encoding="utf-8")
+    (dist / UI_HASHED_DIR / "index-A1.js").write_text(UI_SCRIPT, encoding="utf-8")
+    (dist / UI_HASHED_DIR / "plex-B2.woff2").write_bytes(UI_FONT)
+    return dist
+
+
+def test_the_built_ui_is_gzipped_for_a_browser_that_takes_it_and_fonts_are_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    dist = _built_ui(tmp_path)
+    with running_app(FakeBackend(), monkeypatch, **{UI_DIST_ENV: str(dist)}) as client:
+        for path in ("/", "/vite.svg", f"/{UI_HASHED_DIR}/index-A1.js"):
+            packed = client.get(f"{BASE_PATH}{path}", headers={"accept-encoding": "gzip"})
+            plain = client.get(f"{BASE_PATH}{path}", headers={"accept-encoding": "identity"})
+            assert packed.status_code == plain.status_code == 200, path
+            assert packed.headers["content-encoding"] == "gzip", path
+            assert "content-encoding" not in plain.headers, path
+            # A cache between the two must not hand one browser the other's bytes.
+            assert packed.headers["vary"] == plain.headers["vary"] == "Accept-Encoding", path
+            assert packed.num_bytes_downloaded < plain.num_bytes_downloaded, path
+            assert packed.content == plain.content, path
+        font = client.get(
+            f"{BASE_PATH}/{UI_HASHED_DIR}/plex-B2.woff2", headers={"accept-encoding": "gzip"}
+        )
+    assert font.status_code == 200
+    assert "content-encoding" not in font.headers
+    assert font.num_bytes_downloaded == len(UI_FONT) and font.content == UI_FONT
+
+
+def test_a_browser_asks_for_the_page_every_time_and_keeps_its_hashed_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Without a Cache-Control a browser guesses from Last-Modified (RFC 9111 §4.2.2), so a
+    # page read before a deploy could still be shown after it.
+    dist = _built_ui(tmp_path)
+    with running_app(FakeBackend(), monkeypatch, **{UI_DIST_ENV: str(dist)}) as client:
+        for path, kept in (
+            ("/", UI_CACHE_CONTROL),
+            ("/index.html", UI_CACHE_CONTROL),
+            ("/vite.svg", UI_CACHE_CONTROL),
+            (f"/{UI_HASHED_DIR}/index-A1.js", UI_HASHED_CACHE_CONTROL),
+            (f"/{UI_HASHED_DIR}/plex-B2.woff2", UI_HASHED_CACHE_CONTROL),
+        ):
+            served = client.get(f"{BASE_PATH}{path}")
+            assert served.status_code == 200, path
+            assert served.headers["cache-control"] == kept, path
+            # Asked again with its tag: no body, and the same instruction.
+            again = client.get(
+                f"{BASE_PATH}{path}", headers={"if-none-match": served.headers["etag"]}
+            )
+            assert again.status_code == 304 and again.content == b"", path
+            assert again.headers["cache-control"] == kept, path
+        # A release replaces the page under the same name: its old tag gets the new page.
+        before = client.get(f"{BASE_PATH}/")
+        (dist / "index.html").write_text("<html>NEXT-RELEASE</html>", encoding="utf-8")
+        after = client.get(f"{BASE_PATH}/", headers={"if-none-match": before.headers["etag"]})
+        assert after.status_code == 200 and "NEXT-RELEASE" in after.text
+        # A hashed file of another release is not there, and that answer is not kept.
+        gone = client.get(f"{BASE_PATH}/{UI_HASHED_DIR}/index-Z9.js")
+        assert gone.status_code == 404
+        assert "immutable" not in gone.headers.get("cache-control", "")
+
+
+def test_no_api_or_sign_in_response_is_compressed(
+    backend, monkeypatch: pytest.MonkeyPatch, master_key: bytes, tmp_path: Path
+) -> None:
+    # A compressed body's length leaks what it holds (BREACH): secrets, the CSRF token.
+    value = "v" * 2_000
+    takes_gzip = {"accept-encoding": "gzip"}
+    with running_app(
+        backend, monkeypatch, **{**KEYED, UI_DIST_ENV: str(_built_ui(tmp_path))}
+    ) as client:
+        page = client.get(f"{BASE_PATH}/", headers=takes_gzip)
+        assert page.headers["content-encoding"] == "gzip"  # control: this app does compress
+        login = client.post(
+            LOGIN_PATH,
+            json={"user": OPERATOR, "password": OPERATOR_PASSWORD},
+            headers=takes_gzip,
+        )
+        client.signed_in()
+        written = client.post(
+            SECRETS, json={"path": PATH, "value": value, "activate": True}, headers=takes_gzip
+        )
+        revealed = client.post(
+            secret_url(PATH, "/reveal"), json={"reason": "test"}, headers=takes_gzip
+        )
+        responses = {
+            "login": login,
+            "session": client.get(SESSION_PATH, headers=takes_gzip),
+            "write": written,
+            "reveal": revealed,
+            "inventory": client.get(INVENTORY, headers=takes_gzip),
+            "detail": client.get(secret_url(PATH), headers=takes_gzip),
+            "unrouted": client.get(f"{API_PREFIX}/no-such-route", headers=takes_gzip),
+        }
+    assert revealed.json()["value"] == value  # well over the size the UI's files are gzipped at
+    for name, response in responses.items():
+        assert response.status_code == (404 if name == "unrouted" else 200), (name, response.text)
+        assert "content-encoding" not in response.headers, name
+        assert response.headers["cache-control"] == "no-store", name
 
 
 # --- behind the ingress proxy (kv#80) ---------------------------------------------------------

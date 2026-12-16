@@ -782,6 +782,7 @@ dependencies = [
 admin = [
     { name = "fastapi" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "starlette" },
     { name = "uvicorn" },
 ]
 
@@ -798,6 +799,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], marker = "extra == 'admin'", specifier = ">=3.3.6" },
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "redis", specifier = ">=5.2.0" },
+    { name = "starlette", marker = "extra == 'admin'", specifier = ">=1.7.0" },
     { name = "uvicorn", marker = "extra == 'admin'", specifier = ">=0.54.0" },
 ]
 provides-extras = ["admin"]

@@ -19,6 +19,7 @@ wmah-vault = "wm_runtime_vault.cli_vault:main"
 admin = [
     "fastapi>=0.142.2",
     "psycopg[binary]>=3.3.6",
+    "starlette>=1.7.0",
     "uvicorn>=0.54.0",
 ]
 
