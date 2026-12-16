@@ -1,5 +1,6 @@
 import type { Page, Request } from "@playwright/test"
 
+import type { AuditLimits } from "../src/lib/api-types.ts"
 import {
   ACCESS_RETENTION_DAYS,
   ADMIN_PROVENANCE,
@@ -10,6 +11,7 @@ import {
   DISPLAY_TIME_ZONE_TAG,
   LEDGER_SERIES_PRESET,
   ROTATION_AGE_WARN_DAYS,
+  SESSION_PATH,
 } from "../src/lib/constants.ts"
 import { expectAccessible } from "./accessibility.ts"
 import {
@@ -210,6 +212,28 @@ test.describe("audit histogram", () => {
     await expect(page.getByTestId("retention-boundary")).toContainText(
       `${DISPLAY_TIME_ZONE_TAG} — 이 앞은 평문 보기·lifecycle 행만 남음 (access ${ACCESS_RETENTION_DAYS}일 보존)`
     )
+  })
+
+  test("every preset's window fits the session's audit_limits", async ({
+    lane,
+  }) => {
+    // The UI reads a preset in its own step without asking the limits (lib/audit-range.ts
+    // histogramBucketSeconds), so a limit moved past a preset is caught here.
+    const alice = await apiSignIn(lane.keyedUrl, "alice")
+    const session = await alice.context.get(SESSION_PATH)
+    const limits: AuditLimits = (await session.json()).audit_limits
+    await alice.context.dispose()
+    expect(limits.bucket_min_seconds).toBeGreaterThan(0)
+    for (const { id, seconds, stepSeconds } of AUDIT_PRESETS) {
+      expect(stepSeconds, `${id} step`).toBeGreaterThanOrEqual(
+        limits.bucket_min_seconds
+      )
+      // Off a step boundary the window is one step longer than its span (resolvePreset).
+      expect(
+        (seconds + stepSeconds) / stepSeconds,
+        `${id} buckets`
+      ).toBeLessThanOrEqual(limits.buckets_max)
+    }
   })
 
   test("is not drawn, and not read, without a since", async ({
