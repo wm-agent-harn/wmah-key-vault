@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest"
 
 import { keylessKind } from "@/components/audit-table"
-import { isPaletteShortcut } from "@/components/command-palette"
 import {
   formatClock,
   formatReadStamp,
@@ -16,6 +15,7 @@ import {
   wallClockOf,
 } from "@/lib/format"
 import { ROTATION_AGE_WARN_DAYS } from "@/lib/constants"
+import { isPaletteShortcut } from "@/lib/palette-shortcut"
 import { createQueryClient } from "@/lib/query"
 
 describe("own secrets", () => {

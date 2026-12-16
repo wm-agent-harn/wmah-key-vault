@@ -24,6 +24,14 @@ const GEIST = /geist/i
 // `url(…)` in CSS, quoted or not; group 2 is the reference.
 const CSS_URL = /url\(\s*(["']?)([^"')]+)\1\s*\)/g
 
+/** The page every visit starts from. */
+const PAGE = "index.html"
+
+// A JS file PAGE names. Vite writes the entry there as a script and every chunk the entry
+// imports statically, however deep, as a modulepreload: together, what a browser fetches
+// before the first screen. A chunk behind an import() is not among them.
+const PAGE_JS = /\b(?:src|href)="([^"]+\.js)"/g
+
 // Size budgets (#112), set on the bundle after the follow-ups: the build of bd28882 on
 // 2026-12-08, measured + ≈ 3 % and rounded up to the kB. A release that needs more raises
 // the number here with its own measurement; the build fails until it does.
@@ -32,8 +40,14 @@ const CSS_URL = /url\(\s*(["']?)([^"')]+)\1\s*\)/g
  * bd28882 (2026-12-08): the vendor chunk, 269602 B. */
 export const DIST_JS_CHUNK_MAX_BYTES = 500_000
 
-/** Every JS chunk gzipped, summed: 190665 B at bd28882 (2026-12-08). */
-export const DIST_JS_GZIP_MAX_BYTES = 197_000
+/** The JS fetched before the first screen, gzipped, summed: 177616 B on 2026-12-16, once
+ * the command palette loads on first open. The number is the one set at bd28882, when all
+ * the JS (190665 B) was fetched first: what the palette left is room for the screens. */
+export const DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES = 197_000
+
+/** Every JS chunk gzipped, summed, the ones fetched on demand included: 196395 B on
+ * 2026-12-16. Splitting a chunk off lowers the first load and raises this a little. */
+export const DIST_JS_GZIP_MAX_BYTES = 203_000
 
 /** Every CSS file: 227938 B at bd28882 (2026-12-08). */
 export const DIST_CSS_MAX_BYTES = 235_000
@@ -54,12 +68,17 @@ export interface DistFile {
 }
 
 // What the budgets read.
-function sizesOf(files: readonly DistFile[]) {
+function sizesOf(files: readonly DistFile[], base: string) {
   const js = files.filter((file) => file.path.endsWith(".js"))
+  const page = files.find((file) => file.path === PAGE)?.text ?? ""
+  const named = new Set([...page.matchAll(PAGE_JS)].map(([, url]) => url))
+  const firstLoadJs = js.filter((file) => named.has(base + file.path))
   const sum = (some: readonly DistFile[], size: (file: DistFile) => number) =>
     some.reduce((total, file) => total + size(file), 0)
   return {
     js,
+    firstLoadJs,
+    firstLoadJsGzip: sum(firstLoadJs, (file) => file.gzipBytes),
     jsMaxChunk: Math.max(0, ...js.map((file) => file.bytes)),
     jsGzip: sum(js, (file) => file.gzipBytes),
     css: sum(
@@ -93,13 +112,20 @@ export function distViolations(
         found.push(`${file.path}: url(${url}) names no file of the dist`)
     }
   }
-  const sizes = sizesOf(files)
+  const sizes = sizesOf(files, base)
+  // Without this, a page the rule cannot read would pass the first-load budget at 0 B.
+  if (sizes.firstLoadJs.length === 0)
+    found.push(`${PAGE}: names no JS file of the dist`)
   for (const file of sizes.js) {
     if (file.bytes > DIST_JS_CHUNK_MAX_BYTES)
       found.push(
         `${file.path}: ${file.bytes} B, over the ${DIST_JS_CHUNK_MAX_BYTES} B JS chunk budget`
       )
   }
+  if (sizes.firstLoadJsGzip > DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES)
+    found.push(
+      `first-load JS gzip ${sizes.firstLoadJsGzip} B, over the ${DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES} B budget`
+    )
   if (sizes.jsGzip > DIST_JS_GZIP_MAX_BYTES)
     found.push(
       `JS gzip ${sizes.jsGzip} B, over the ${DIST_JS_GZIP_MAX_BYTES} B budget`
@@ -114,8 +140,8 @@ export function distViolations(
 }
 
 /** One line for the gate record: files, each size against its budget, woff and Geist. */
-export function distSummary(files: readonly DistFile[]): string {
-  const sizes = sizesOf(files)
+export function distSummary(files: readonly DistFile[], base: string): string {
+  const sizes = sizesOf(files, base)
   const woff = files.filter((file) => WOFF_FILE.test(file.path))
   const geist = files.filter(
     (file) => GEIST.test(file.path) || GEIST.test(file.text)
@@ -124,6 +150,7 @@ export function distSummary(files: readonly DistFile[]): string {
     `dist rules: ${files.length} files, ` +
     `${sizes.total} B of ${DIST_TOTAL_MAX_BYTES}, ` +
     `JS max chunk ${sizes.jsMaxChunk} B of ${DIST_JS_CHUNK_MAX_BYTES}, ` +
+    `first-load JS gzip ${sizes.firstLoadJsGzip} B of ${DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES}, ` +
     `JS gzip ${sizes.jsGzip} B of ${DIST_JS_GZIP_MAX_BYTES}, ` +
     `CSS ${sizes.css} B of ${DIST_CSS_MAX_BYTES}, ` +
     `woff ${woff.length}, geist ${geist.length}`

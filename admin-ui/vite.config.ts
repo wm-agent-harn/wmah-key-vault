@@ -84,7 +84,7 @@ function distRules(): Plugin {
       const violations = distViolations(files, config.base)
       if (violations.length > 0)
         throw new Error(`dist rules failed:\n  ${violations.join("\n  ")}`)
-      config.logger.info(distSummary(files))
+      config.logger.info(distSummary(files, config.base))
     },
   }
 }
@@ -106,7 +106,9 @@ export default defineConfig({
     assetsInlineLimit: (file) => (FONT_FILE.test(file) ? false : undefined),
     // One 600 kB chunk crossed Vite's 500 kB warning (#112). React and the other
     // dependencies get their own chunks — cached across app-only releases — instead of
-    // raising chunkSizeWarningLimit. Groups match in order: react first.
+    // raising chunkSizeWarningLimit. Groups match in order: react first. Vendor takes only
+    // what the first screen imports statically (`$initial`): a dependency reached through an
+    // import() alone — the palette's (components/app-shell.tsx) — stays with that import.
     rolldownOptions: {
       output: {
         codeSplitting: {
@@ -115,7 +117,11 @@ export default defineConfig({
               name: "react",
               test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
             },
-            { name: "vendor", test: /node_modules[\\/]/ },
+            {
+              name: "vendor",
+              test: /node_modules[\\/]/,
+              tags: ["$initial"],
+            },
           ],
         },
       },

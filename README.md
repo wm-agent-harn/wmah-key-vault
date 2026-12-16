@@ -648,6 +648,14 @@ WMAH_VAULT_ADMIN_UI_DIST=/path/to/admin-ui/dist python -m wm_runtime_vault.admin
 # through the tunnel (see *Reaching it*)
 ```
 
+The app gzips these files (fonts are compressed already) and never an API or sign-in
+response, whose compressed length could leak what it holds. A browser asks for `index.html`
+on every visit and keeps the hashed files under `assets/`, so a deploy shows at the next
+load. The ⌘K / Ctrl+K path search is fetched when it is first opened: in a page left open
+across a deploy it can fail to load, and the page asks for a reload. `npm run build` fails
+when the JS fetched before the first screen, or all of it, is over its budget
+(`admin-ui/src/lib/dist-rules.ts`).
+
 For UI work, `WMAH_VAULT_ADMIN_DEV_BACKEND=http://127.0.0.1:<WMAH_VAULT_ADMIN_PORT> npm run dev`
 proxies `/vault-admin/api` and `/vault-admin/auth` to a running app; open
 `http://localhost:5173/vault-admin/`. Without the variable the dev server has no backend.

@@ -1,4 +1,3 @@
-import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { FilePlusIcon, KeyRoundIcon } from "lucide-react"
 
@@ -17,33 +16,6 @@ import { Spinner } from "@/components/ui/spinner"
 import { queryKeys } from "@/lib/query"
 import { navigate, secretRefFromPath } from "@/lib/route"
 import { useApi } from "@/session"
-
-/** True for ⌘K on macOS and Ctrl+K elsewhere. */
-export function isPaletteShortcut(
-  event: Pick<
-    KeyboardEvent,
-    "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"
-  >
-): boolean {
-  return (
-    event.key.toLowerCase() === "k" &&
-    (event.metaKey || event.ctrlKey) &&
-    !event.altKey &&
-    !event.shiftKey
-  )
-}
-
-export function usePaletteShortcut(onOpen: () => void): void {
-  React.useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isPaletteShortcut(event)) return
-      event.preventDefault()
-      onOpen()
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [onOpen])
-}
 
 export function CommandPalette({
   open,
