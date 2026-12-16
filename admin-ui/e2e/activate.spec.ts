@@ -79,18 +79,18 @@ test.describe("secret detail and activation", () => {
       await expect(row.locator(`[data-status="${state}"]`)).toHaveText(label)
     }
     // A switch back to an older version is a rollback, to a newer one an activation. The
-    // button's text says which; its name adds to what. The version stays out of the text
+    // button's text says which; its name starts with that text and adds to what. The version stays out of the text
     // so the row's actions fit one line at 1280 (#112 item 10): the row's 버전 cell shows it.
     for (const written of [v1, v2]) {
       const row = page.locator(`tr[data-version="${written.version}"]`)
       await expect(
-        row.getByRole("button", { name: `${written.version}로 롤백` })
+        row.getByRole("button", { name: `롤백 · ${written.version}` })
       ).toHaveText("롤백")
     }
     await expect(
       page
         .locator(`tr[data-version="${v4.version}"]`)
-        .getByRole("button", { name: `${v4.version} 활성화` })
+        .getByRole("button", { name: `활성화 · ${v4.version}` })
     ).toHaveText("활성화")
     // The active version offers no switch.
     await expect(
@@ -101,7 +101,7 @@ test.describe("secret detail and activation", () => {
 
     // The activation dialog, like the rollback one below: focus on 취소, and a confirm
     // button that names the result.
-    await page.getByRole("button", { name: `${v4.version} 활성화` }).click()
+    await page.getByRole("button", { name: `활성화 · ${v4.version}` }).click()
     const dialog = page.getByRole("alertdialog", { name: "버전 활성화" })
     await expect(dialog.getByRole("button", { name: "취소" })).toBeFocused()
     await expect(
@@ -125,7 +125,7 @@ test.describe("secret detail and activation", () => {
 
     // Cancel, by keyboard: nothing is activated.
     let mark = await stream.mark()
-    await page.getByRole("button", { name: `${older.version}로 롤백` }).click()
+    await page.getByRole("button", { name: `롤백 · ${older.version}` }).click()
     const dialog = page.getByRole("alertdialog", { name: "버전 롤백" })
     await expect(dialog).toBeVisible()
     // A switch is decided deliberately: the dialog opens on 취소, and its confirm button
@@ -171,7 +171,7 @@ test.describe("secret detail and activation", () => {
 
     // Confirm: exactly one activation, recorded as alice through this app.
     mark = await stream.mark()
-    await page.getByRole("button", { name: `${older.version}로 롤백` }).click()
+    await page.getByRole("button", { name: `롤백 · ${older.version}` }).click()
     await expect(dialog).toBeVisible()
     await dialog
       .getByRole("button", { name: `${older.version}로 롤백` })
@@ -211,7 +211,7 @@ test.describe("secret detail and activation", () => {
 
     await signIn(page, lane.keyedUrl, "alice", `#/secrets/${own}`)
     await page
-      .getByRole("button", { name: `${pending.version} 활성화`, exact: true })
+      .getByRole("button", { name: `활성화 · ${pending.version}`, exact: true })
       .click()
     const dialog = page.getByRole("alertdialog", { name: "버전 활성화" })
     await expect(dialog).toContainText(

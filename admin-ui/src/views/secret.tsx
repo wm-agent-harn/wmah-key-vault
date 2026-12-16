@@ -290,11 +290,9 @@ function Versions({
                       <Button
                         variant="outline"
                         size="sm"
-                        aria-label={
-                          rollback
-                            ? `${version.version}로 롤백`
-                            : `${version.version} 활성화`
-                        }
+                        // The visible text first, then what it acts on (WCAG 2.5.3
+                        // Label in Name's recommended order), as the reveal region's name.
+                        aria-label={`${rollback ? "롤백" : "활성화"} · ${version.version}`}
                         onClick={() =>
                           onActivate({
                             secret,

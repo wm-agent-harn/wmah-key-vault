@@ -88,7 +88,7 @@ test.describe("switching a path off", () => {
     await expect(row).toHaveAttribute("data-active", "false")
     // Turning it back on is the ordinary activation, offered on the version again.
     await expect(
-      page.getByRole("button", { name: `${written.version} 활성화` })
+      page.getByRole("button", { name: `활성화 · ${written.version}` })
     ).toBeVisible()
     await expect(
       page.getByRole("button", { name: "끄기", exact: true })

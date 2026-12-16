@@ -257,7 +257,7 @@ test.describe("layout", () => {
     await signIn(page, lane.keyedUrl, "alice", `#/secrets/${versions}`)
     const previous = page.locator('tr[data-version-state="previous"]')
     await expect(
-      previous.getByRole("button", { name: "로 롤백" })
+      previous.getByRole("button", { name: "롤백 · " })
     ).toBeVisible()
     const table = page.getByRole("region", { name: "버전 표" })
     const overflow = () =>
@@ -695,7 +695,7 @@ test.describe("layout", () => {
               switchText:
                 row
                   .querySelector(
-                    "td:last-child button[aria-label$='롤백'], td:last-child button[aria-label$='활성화']"
+                    "td:last-child button[aria-label^='롤백'], td:last-child button[aria-label^='활성화']"
                   )
                   ?.textContent?.trim() ?? null,
               height: Math.round(row.getBoundingClientRect().height * 10) / 10,

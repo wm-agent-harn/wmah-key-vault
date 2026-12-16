@@ -36,7 +36,7 @@ test("a stale CSRF token is refused, the session is re-read, and the retry succe
 
   await signIn(page, lane.keyedUrl, "alice", `#/secrets/${path}`)
   await expect(
-    page.getByRole("button", { name: `${target.version} 활성화` })
+    page.getByRole("button", { name: `활성화 · ${target.version}` })
   ).toBeVisible()
   const firstCookie = (await context.cookies()).find(
     (cookie) => cookie.httpOnly
@@ -58,7 +58,7 @@ test("a stale CSRF token is refused, the session is re-read, and the retry succe
   await settle(page)
   const mark = await stream.mark()
   const since = Date.now()
-  await page.getByRole("button", { name: `${target.version} 활성화` }).click()
+  await page.getByRole("button", { name: `활성화 · ${target.version}` }).click()
   const dialog = page.getByRole("alertdialog", { name: "버전 활성화" })
   const refused = page.waitForResponse((response) =>
     response.url().endsWith("/activate")

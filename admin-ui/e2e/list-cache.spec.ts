@@ -283,7 +283,7 @@ test.describe("list reads are kept for the session", () => {
 
     await row.getByRole("link").click()
     await page
-      .getByRole("button", { name: `${inactive.version} 활성화` })
+      .getByRole("button", { name: `활성화 · ${inactive.version}` })
       .click()
     const dialog = page.getByRole("alertdialog", { name: "버전 활성화" })
     await dialog
