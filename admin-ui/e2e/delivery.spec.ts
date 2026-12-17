@@ -45,6 +45,9 @@ function pathSearch(page: Page) {
   }
 }
 
+/** A dialog's 100 ms fade, played at this rate, takes 5 s. */
+const SLOW_FADE_RATE = 0.02
+
 /** Holds the path search's chunk until released; it then comes from the real backend. */
 async function holdPathSearch(page: Page) {
   let release!: () => void
@@ -206,6 +209,40 @@ test("while the path search is fetched, no key reaches the secret being written"
   ).toEqual([])
 })
 
+test("what is typed as the path search closes is not in it when it opens again", async ({
+  page,
+  context,
+  lane,
+}) => {
+  await signIn(page, lane.keyedUrl, "alice", "#/write")
+  const value = page.getByLabel("값")
+  await value.focus()
+  const { dialog, box } = pathSearch(page)
+  const fetched = await holdPathSearch(page)
+  await page.keyboard.press("Control+K")
+  await expect(box).toBeFocused()
+
+  // It keeps the focus until it has faded out: slowed, so that every key meets it there.
+  const animations = await context.newCDPSession(page)
+  await animations.send("Animation.enable")
+  await animations.send("Animation.setPlaybackRate", {
+    playbackRate: SLOW_FADE_RATE,
+  })
+  await page.keyboard.press("Escape")
+  await expect(dialog).toHaveAttribute("data-closed")
+  await expect(box).toBeFocused()
+  await page.keyboard.type("s3cret")
+  await expect(box).toBeFocused()
+  await animations.send("Animation.setPlaybackRate", { playbackRate: 1 })
+  await expect(dialog).toBeHidden()
+  await expect(value).toBeFocused()
+
+  await page.keyboard.press("Control+K")
+  await expect(box).toBeFocused()
+  await expect(box).toHaveValue("")
+  fetched.release()
+})
+
 test("what is typed while the path search is fetched is what it searches for", async ({
   page,
   lane,
@@ -247,10 +284,11 @@ test("what is typed while the path search is fetched is what it searches for", a
 
 // A slow link, not a held request: released together, the two opens' answers come at one
 // moment and hide a search mounted by the open that was closed. New contexts, because the
-// browser keeps the chunk; more than one, because which answer is drawn first varies.
+// browser keeps the chunk; more than one, because which answer is drawn first varies. The
+// latency leaves a busy machine time to close and open it again before the chunk is there.
 const SLOW_LINK = {
   offline: false,
-  latency: 600,
+  latency: 3_000,
   downloadThroughput: 50_000,
   uploadThroughput: 50_000,
 }

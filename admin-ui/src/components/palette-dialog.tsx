@@ -26,8 +26,8 @@ const PALETTE_LOAD_FAILED =
  * under it, a tenth of the JS, which no screen shows — is fetched the first time it does.
  * Opened only with its content, it would leave the focus, and so every key typed for the
  * search, in the field behind it: on the write screen, the secret's value. Until then a
- * plain box takes what is typed and hands it over: a search missing its first letters would
- * offer, and on Enter open, another secret.
+ * plain box takes what is typed and hands it over, the caret at its end: a search missing
+ * its first letters would offer, and on Enter open, another secret.
  */
 export function PaletteDialog({
   open,
@@ -99,9 +99,17 @@ export function PaletteDialog({
               <InputGroup className="h-8! rounded-lg! border-input/30 bg-input/30 shadow-none! *:data-[slot=input-group-addon]:pl-2!">
                 <input
                   value={typed}
-                  onChange={(event) => setTyped(event.target.value)}
+                  onChange={(event) => {
+                    // Closing, the box keeps the focus until it has faded out. What is
+                    // typed by then was meant for the field behind it, the secret's value
+                    // perhaps: kept, the next open would show it in plain text.
+                    if (open) setTyped(event.target.value)
+                  }}
                   placeholder={PALETTE_PLACEHOLDER}
                   aria-label={PALETTE_SEARCH_LABEL}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className="w-full text-sm outline-hidden"
                 />
                 <InputGroupAddon>
