@@ -30,7 +30,7 @@ export type StatusKind =
   | "risk"
   | "neutral"
 
-// `filled`: the disc takes the tone and the check is cut out of it in the page colour.
+// `filled`: the disc takes the tone and the check is cut out of it in the card's colour.
 export const KINDS: Record<
   StatusKind,
   { icon: LucideIcon; tone: string; filled?: true }
@@ -68,7 +68,7 @@ export function Status({
         aria-hidden="true"
         className={cn(
           "size-4 shrink-0",
-          filled && "fill-current [&>path]:stroke-background"
+          filled && "fill-current [&>path]:stroke-card"
         )}
       />
       <span>{children}</span>

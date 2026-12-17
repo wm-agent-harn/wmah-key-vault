@@ -426,6 +426,23 @@ test.describe("직접 지정 outside KST", () => {
     await expect(since).toHaveAttribute("aria-invalid", "true")
     await expect(until).not.toHaveAttribute("aria-invalid")
     await expect(since).toHaveAccessibleDescription(await refusal.innerText())
+    // Its border says what is wrong, and the focus still shows: the same ring as on any field.
+    const [error, ring] = await page.evaluate(() =>
+      ["--destructive", "--ring"].map((token) => {
+        const probe = document.createElement("span")
+        probe.style.color = `var(${token})`
+        document.body.append(probe)
+        const { color } = getComputedStyle(probe)
+        probe.remove()
+        return color
+      })
+    )
+    await expect(since).toHaveCSS("border-top-color", error)
+    await since.focus()
+    await expect(since).toHaveCSS("border-top-color", error)
+    expect(
+      await since.evaluate((field) => getComputedStyle(field).boxShadow)
+    ).toContain(`${ring} 0px 0px 0px 2px`)
     await settle(page)
     const audit = (from: number) =>
       traffic

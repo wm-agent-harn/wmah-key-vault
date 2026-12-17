@@ -122,7 +122,7 @@ function Lanes({
                   style={position(segment.from, segment.to)}
                 >
                   {segment.rollback && (
-                    <span className="absolute -top-1 left-0 grid size-3.5 place-items-center bg-background">
+                    <span className="absolute -top-1 left-0 grid size-3.5 place-items-center bg-card">
                       <Undo2Icon className="size-3 text-foreground" />
                     </span>
                   )}

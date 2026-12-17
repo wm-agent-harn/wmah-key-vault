@@ -96,7 +96,7 @@ export function PaletteDialog({
           // The search box as CommandInput draws it, so that nothing moves when it comes.
           <div className="p-1">
             <div className="p-1 pb-0">
-              <InputGroup className="h-8! rounded-lg! border-input/30 bg-input/30 shadow-none! *:data-[slot=input-group-addon]:pl-2!">
+              <InputGroup className="h-8! rounded-lg! shadow-none! *:data-[slot=input-group-addon]:pl-2!">
                 <input
                   value={typed}
                   onChange={(event) => {
@@ -110,7 +110,7 @@ export function PaletteDialog({
                   autoComplete="off"
                   autoCorrect="off"
                   spellCheck={false}
-                  className="w-full text-sm outline-hidden"
+                  className="w-full text-sm outline-hidden placeholder:text-muted-foreground"
                 />
                 <InputGroupAddon>
                   <SearchIcon className="size-4 shrink-0 opacity-50" />

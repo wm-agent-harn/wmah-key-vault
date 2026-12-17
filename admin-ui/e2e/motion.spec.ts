@@ -4,6 +4,7 @@ import {
   AUDIT_BUCKETS_PATH,
   AUDIT_PATH,
   CONTENT_ENTER_ATTR,
+  ROUTE_CLIP_SIDE_PX,
   ROUTE_PENDING_ATTR,
   SECRETS_PATH,
   SENSITIVE_ATTR,
@@ -651,6 +652,13 @@ test.describe("motion", () => {
       })
       expect(scroll.y).toBeGreaterThan(0)
       expect(scroll.below).toBeGreaterThan(0)
+      // The icons are left out of the comparison. Chrome draws a long table in tiles, and an
+      // icon cut by a tile's edge is antialiased otherwise on the page than in its snapshot
+      // (45 levels on five pixels of one chevron); text and boxes are drawn alike in both.
+      await page.evaluate(() => {
+        for (const icon of document.querySelectorAll<SVGElement>("main svg"))
+          icon.style.visibility = "hidden"
+      })
       // The main column as the window shows it (the menu marks the destination at once).
       const column = await page.evaluate(() => {
         const box = document.querySelector("main")?.getBoundingClientRect()
@@ -696,7 +704,8 @@ test.describe("motion", () => {
       )
       expect(top).toBeGreaterThan(0)
       expect(bottom).toBeGreaterThan(0)
-      expect([right, left]).toEqual([0, 0])
+      // ... and to the sides nothing, the cards' shadow included.
+      expect([right, left]).toEqual([ROUTE_CLIP_SIDE_PX, ROUTE_CLIP_SIDE_PX])
       // The snapshot keeps what the window showed, where it showed it.
       expect(
         await maxChannelDifference(page, first, shown),

@@ -67,58 +67,69 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
+  --color-overlay: var(--overlay);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-xl: calc(var(--radius) * 4 / 3);
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* IBM Carbon themes, by role: White (light) and Gray 100 (dark). Of the status colours
-   only warning is darkened: the light theme's #8e6a00 instead of the dark theme's
-   #f1c21b, which on white would not reach 4.5:1 as text. */
+/* The theme "RentalBooking Blue", light and dark. Its colours are shared with the LLM
+   gateway's admin app (wmah-llm-auth-gateway, admin-ui/src/index.css): one that has to move
+   here moves there too. --success, --warning and --info are its --status-ok, --status-warn
+   and --link under this app's names; this app's own are --chart-2 to --chart-5, by what its
+   charts draw, and --radius. Text keeps 4.5:1 on every surface it is drawn on; control
+   borders, the focus ring and the marks of a chart keep 3:1 (lib/theme.test.ts). The canvas
+   is --background; what stands on it is a card. Blue text is --link: the dark --primary is
+   too dim to read as text. */
 :root {
-  --background: #ffffff;
-  --foreground: #161616;
+  --background: #edf1f5;
+  --foreground: #131314;
   --card: #ffffff;
-  --card-foreground: #161616;
+  --card-foreground: #131314;
+  /* A light card stands off the canvas by its shadow, a dark one by its border. */
+  --card-border: transparent;
+  --card-shadow: 0 1px 2px rgb(19 19 20 / 0.06), 0 1px 6px rgb(19 19 20 / 0.05);
   --popover: #ffffff;
-  --popover-foreground: #161616;
-  --primary: #0f62fe;
+  --popover-foreground: #131314;
+  --overlay: rgb(0 0 0 / 0.2);
+  --primary: #136deb;
   --primary-foreground: #ffffff;
-  --primary-hover: #0050e6;
-  --secondary: #e0e0e0;
-  --secondary-foreground: #161616;
-  --muted: #f4f4f4;
-  --muted-foreground: #525252;
-  --accent: #e8e8e8;
-  --accent-foreground: #161616;
-  --destructive: #da1e28;
-  --success: #198038;
-  --warning: #8e6a00;
-  --info: #0043ce;
-  --link: #0f62fe;
-  --border: #e0e0e0;
-  --input: #8d8d8d;
-  --ring: #0f62fe;
-  --chart-1: #0f62fe;
-  --chart-2: #da1e28;
-  --chart-3: #8d8d8d;
-  --chart-4: #198038;
-  --chart-5: #8e6a00;
-  --radius: 0rem;
-  --sidebar: #f4f4f4;
-  --sidebar-foreground: #161616;
-  --sidebar-primary: #0f62fe;
+  --primary-hover: #0f5ac4;
+  --secondary: #e4e9ee;
+  --secondary-foreground: #131314;
+  --muted: #e4e9ee;
+  --muted-foreground: #415158;
+  --accent: #edf5ff;
+  --accent-foreground: #0f5ac4;
+  --destructive: #c81e1e;
+  --success: #177346;
+  --warning: #8a5000;
+  --info: #0f5ac4;
+  --link: #0f5ac4;
+  --border: #d6d9db;
+  --input: #7a858c;
+  --ring: #136deb;
+  --chart-1: #136deb;
+  --chart-2: #c81e1e;
+  --chart-3: #7a858c;
+  --chart-4: #177346;
+  --chart-5: #8a5000;
+  /* Controls; --radius-xl, a third more, is the cards' and the dialogs' 8 px. */
+  --radius: 0.375rem;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #131314;
+  --sidebar-primary: #136deb;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #e0e0e0;
-  --sidebar-accent-foreground: #161616;
-  --sidebar-border: #e0e0e0;
-  --sidebar-ring: #0f62fe;
+  --sidebar-accent: #edf5ff;
+  --sidebar-accent-foreground: #0f5ac4;
+  --sidebar-border: #d6d9db;
+  --sidebar-ring: #136deb;
   /* Motion: IBM Carbon's productive durations and easings, read from
      https://carbondesignsystem.com/elements/motion/overview/ on 2026-12-12, then the roles
      that name them. Screens use a role, never a duration of their own. */
@@ -136,60 +147,81 @@
   --motion-content-in: var(--motion-duration-fast-02);
   /* One group's rows open or close in 150–240 ms. */
   --motion-group-toggle: var(--motion-duration-moderate-01);
-  /* The room a clipping reveal wrapper leaves around its content for the primitives'
-     focus ring (focus-visible:ring-3, components/ui/). */
+  /* The room a clipping reveal wrapper leaves around its content for a focus mark: the
+     primitives' ring is 2 px (focus-visible:ring-2, components/ui/), the browser's own
+     outline on a link 3 px, 1 of them a gap. */
   --motion-focus-room: 3px;
-  /* Marks drawn for other conditions than the ones applied: the lowest tenth at
+  /* Marks drawn for other conditions than the ones applied: the lowest twentieth at
      which each one drawn translucent — the histogram's success and failure fills, the
-     muted glyphs — keeps WCAG 1.4.11's 3:1 against the card in both themes (light 3.05,
-     dark 4.32 at its lowest), so they still read while plainly fainter than live marks
-     (5.00 and 7.68 for the success fill). 0.5, the primitives' disabled opacity, falls to
-     2.16 in light. */
-  --motion-stale-mark-opacity: 0.7;
+     muted glyphs — keeps WCAG 1.4.11's 3:1 against the card in both themes (light 3.15,
+     dark 3.99 at its lowest), so they still read while plainly fainter than live marks
+     (4.76 and 8.35 for the success fill). 0.5, the primitives' disabled opacity, falls to
+     2.08 in light. */
+  --motion-stale-mark-opacity: 0.75;
 }
 
 .dark {
-  --background: #161616;
-  --foreground: #f4f4f4;
-  --card: #161616;
-  --card-foreground: #f4f4f4;
-  --popover: #262626;
-  --popover-foreground: #f4f4f4;
-  --primary: #0f62fe;
+  /* What the browser draws itself: a date field's calendar button, scroll bars. */
+  color-scheme: dark;
+  --background: #0f1418;
+  --foreground: #e8edf1;
+  --card: #161d22;
+  --card-foreground: #e8edf1;
+  --card-border: #2a3238;
+  --card-shadow: none;
+  --popover: #1d262c;
+  --popover-foreground: #e8edf1;
+  --overlay: rgb(0 0 0 / 0.5);
+  --primary: #1f6fe0;
   --primary-foreground: #ffffff;
-  --primary-hover: #0050e6;
-  --secondary: #393939;
-  --secondary-foreground: #f4f4f4;
-  --muted: #262626;
-  --muted-foreground: #c6c6c6;
-  --accent: #333333;
-  --accent-foreground: #f4f4f4;
-  --destructive: #ff8389;
-  --success: #42be65;
-  --warning: #f1c21b;
-  --info: #78a9ff;
-  --link: #78a9ff;
-  --border: #393939;
-  --input: #6f6f6f;
-  --ring: #ffffff;
-  --chart-1: #78a9ff;
-  --chart-2: #ff8389;
-  --chart-3: #8d8d8d;
-  --chart-4: #42be65;
-  --chart-5: #f1c21b;
-  --sidebar: #262626;
-  --sidebar-foreground: #f4f4f4;
-  --sidebar-primary: #0f62fe;
+  --primary-hover: #1a5fc2;
+  --secondary: #2a3238;
+  --secondary-foreground: #e8edf1;
+  --muted: #1d262c;
+  --muted-foreground: #9aa9b0;
+  --accent: #12233d;
+  --accent-foreground: #8bb8f7;
+  --destructive: #f87171;
+  --success: #4fc28f;
+  --warning: #d9892a;
+  --info: #8bb8f7;
+  --link: #8bb8f7;
+  --border: #2a3238;
+  --input: #63717a;
+  --ring: #3c86ef;
+  --chart-1: #8bb8f7;
+  --chart-2: #f87171;
+  --chart-3: #63717a;
+  --chart-4: #4fc28f;
+  --chart-5: #d9892a;
+  --sidebar: #161d22;
+  --sidebar-foreground: #e8edf1;
+  --sidebar-primary: #1f6fe0;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #393939;
-  --sidebar-accent-foreground: #f4f4f4;
-  --sidebar-border: #393939;
-  --sidebar-ring: #ffffff;
+  --sidebar-accent: #12233d;
+  --sidebar-accent-foreground: #8bb8f7;
+  --sidebar-border: #2a3238;
+  --sidebar-ring: #3c86ef;
+}
+
+/* What stands on the canvas: the Card component and, outside one, a table (below). */
+@utility card-surface {
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-xl);
+  background-color: var(--card);
+  box-shadow: var(--card-shadow);
+  color: var(--card-foreground);
+}
+
+@layer components {
+  [data-slot="table-container"]:not([data-slot="card"] *) {
+    @apply card-surface;
+  }
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
   }
   body {
     @apply bg-background text-foreground;
