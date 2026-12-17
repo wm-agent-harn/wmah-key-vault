@@ -145,6 +145,12 @@ const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
     reason: "failure segment of a bar — also hatched",
   },
   {
+    file: "/src/components/palette-dialog.tsx",
+    fill: "bg-input/30",
+    reason:
+      "the search box as ui/command.tsx draws it, until that one has come",
+  },
+  {
     file: "/src/components/version-timeline.tsx",
     fill: "bg-chart-1",
     reason: "a version's active segment",

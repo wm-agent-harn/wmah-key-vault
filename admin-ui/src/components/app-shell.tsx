@@ -7,14 +7,12 @@ import {
   TriangleAlertIcon,
 } from "lucide-react"
 
-import {
-  CommandPalette,
-  usePaletteShortcut,
-} from "@/components/command-palette"
 import { ErrorAlert } from "@/components/error-alert"
+import { PaletteDialog } from "@/components/palette-dialog"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
+import { usePaletteShortcut } from "@/lib/palette-shortcut"
 import { mainWidthFor, routeHref, type Route } from "@/lib/route"
 import { cn } from "@/lib/utils"
 import { useSession, useSessionContext } from "@/session"
@@ -166,7 +164,7 @@ export function AppShell({
         {/* The screen stays main's last child: a navigation clips it there (App.tsx). */}
         {children}
       </main>
-      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      <PaletteDialog open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
   )
 }

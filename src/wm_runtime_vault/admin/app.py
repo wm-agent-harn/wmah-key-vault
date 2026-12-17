@@ -24,19 +24,21 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from wm_runtime_vault.admin import auth
@@ -69,6 +71,9 @@ from wm_runtime_vault.admin.config import (
     SECRET_VALUE_MAX_BYTES,
     SESSION_COOKIE_NAME,
     SESSION_PATH,
+    UI_CACHE_CONTROL,
+    UI_HASHED_CACHE_CONTROL,
+    UI_HASHED_DIR,
     VERIFY_BUSY_RETRY_AFTER_SECONDS,
     AdminConfig,
 )
@@ -374,6 +379,44 @@ def _no_store(send: Send) -> Send:
         await send(message)
 
     return wrapped
+
+
+# --- the built UI -----------------------------------------------------------------------------
+
+
+class _UiFiles(StaticFiles):
+    """The built UI's files, each with how long a browser may keep it (config.py UI_*)."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        hashed = Path(path).parts[:1] == (UI_HASHED_DIR,)
+        response.headers["cache-control"] = UI_HASHED_CACHE_CONTROL if hashed else UI_CACHE_CONTROL
+        # One tag names a file's plain bytes and its gzipped ones, so it may not be a strong
+        # one: a client may resume a cut download by a strong tag, and would join the two
+        # (RFC 9110 §8.8.3.3, §13.1.5). A redirect has none.
+        etag = response.headers.get("etag")
+        if etag is not None:
+            response.headers["etag"] = f"W/{etag}"
+        return response
+
+
+def _ui_app(dist: Path) -> ASGIApp:
+    """The built UI, gzipped: these files are the same for everyone and hold no secret.
+
+    Wrapped around this mount and never added to the app's middleware. An API or sign-in
+    response carries secrets and the CSRF token, and the length of a compressed body leaks
+    what it holds to whoever can repeat a chosen text in it (BREACH).
+
+    A type Python cannot name is sent as it is: before 3.14 that is woff2, which is
+    compressed already. A file is read in pieces of FileResponse.chunk_size; each full one is
+    compressed in a thread, so that fetching the UI, which needs no session, does not hold up
+    the requests of those who have one.
+    """
+    return GZipMiddleware(
+        _UiFiles(directory=dist, html=True),
+        thread_minimum_size=FileResponse.chunk_size,
+        exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"),
+    )
 
 
 # --- request bodies ---------------------------------------------------------------------------
@@ -824,7 +867,7 @@ def create_app(
         }
 
     if config.ui_dist is not None:
-        app.mount(BASE_PATH, StaticFiles(directory=config.ui_dist, html=True), name="ui")
+        app.mount(BASE_PATH, _ui_app(config.ui_dist), name="ui")
 
     return app
 

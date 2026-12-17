@@ -6,7 +6,6 @@ import { ErrorAlert } from "@/components/error-alert"
 import { Status } from "@/components/status"
 import {
   Command,
-  CommandDialog,
   CommandEmpty,
   CommandGroup,
   CommandInput,
@@ -14,63 +13,24 @@ import {
   CommandList,
 } from "@/components/ui/command"
 import { Spinner } from "@/components/ui/spinner"
+import { PALETTE_PLACEHOLDER, PALETTE_SEARCH_LABEL } from "@/lib/constants"
 import { queryKeys } from "@/lib/query"
 import { navigate, secretRefFromPath } from "@/lib/route"
 import { useApi } from "@/session"
 
-/** True for ⌘K on macOS and Ctrl+K elsewhere. */
-export function isPaletteShortcut(
-  event: Pick<
-    KeyboardEvent,
-    "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"
-  >
-): boolean {
-  return (
-    event.key.toLowerCase() === "k" &&
-    (event.metaKey || event.ctrlKey) &&
-    !event.altKey &&
-    !event.shiftKey
-  )
-}
-
-export function usePaletteShortcut(onOpen: () => void): void {
-  React.useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isPaletteShortcut(event)) return
-      event.preventDefault()
-      onOpen()
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [onOpen])
-}
-
-export function CommandPalette({
-  open,
-  onOpenChange,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  function go(run: () => void) {
-    onOpenChange(false)
-    run()
-  }
-
-  return (
-    <CommandDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title="경로 검색"
-      description="시크릿 경로를 입력해 이동합니다"
-    >
-      <PaletteContent go={go} />
-    </CommandDialog>
-  )
-}
-
 /** Mounted only while the palette is open: the dialog unmounts its content when closed. */
-function PaletteContent({ go }: { go: (run: () => void) => void }) {
+export function PaletteContent({
+  go,
+  autoFocus,
+  initialSearch,
+}: {
+  /** Closes the dialog, then runs the choice. */
+  go: (run: () => void) => void
+  autoFocus: boolean
+  /** What was typed before this came. */
+  initialSearch: string
+}) {
+  const [search, setSearch] = React.useState(initialSearch)
   const api = useApi()
   // Shares the inventory screen's cache and its session-long options (lib/query.ts):
   // opening the palette reads the inventory only when nothing is cached yet or a change made
@@ -86,8 +46,11 @@ function PaletteContent({ go }: { go: (run: () => void) => void }) {
   return (
     <Command>
       <CommandInput
-        placeholder="env/service/NAME 검색…"
-        aria-label="시크릿 경로 검색"
+        autoFocus={autoFocus}
+        value={search}
+        onValueChange={setSearch}
+        placeholder={PALETTE_PLACEHOLDER}
+        aria-label={PALETTE_SEARCH_LABEL}
       />
       <CommandList>
         {inventory.isPending && (
