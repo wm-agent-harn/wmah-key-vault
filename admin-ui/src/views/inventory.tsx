@@ -248,7 +248,7 @@ function GroupRow({
             aria-controls={group.secrets
               .map((secret) => pathRowId(secret.path))
               .join(" ")}
-            className="relative inline-flex min-h-6 items-center gap-1 font-mono underline-offset-4 outline-none before:absolute before:inset-x-0 before:-inset-y-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="relative inline-flex min-h-6 items-center gap-1 font-mono underline-offset-4 outline-none before:absolute before:inset-x-0 before:-inset-y-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onToggle}
           >
             <ChevronRightIcon

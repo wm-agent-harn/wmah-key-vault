@@ -29,10 +29,36 @@ const MIN_GAP_PX = 8
 // Common rule 9 and the A direction's density line: a table row is 40 px, an audit row
 // (the compact density) 32 px.
 const ROW_PX = { default: 40, compact: 32 } as const
-// Common rule 9's square corners have one exception: the 「바로 활성화」 switch stays round,
-// as IBM Carbon's toggle is (user decision, 2026-12-08). Base UI draws it as
-// <span role="switch">, so the rule's selector names that role to measure it at all.
-const RADIUS_EXCEPTIONS = ["[data-slot=switch]"] as const
+// Common rule 9's corners (theme RentalBooking Blue, user decision, 2026-12-16; every corner
+// was square before): a control, a select's list and an alert have 6 px, what stands on the
+// canvas and a dialog 8 px. The
+// 「바로 활성화」 switch is a pill, as IBM Carbon's toggle is (user decision, 2026-12-08); Base
+// UI draws it as <span role="switch">, so its selector names that slot to measure it at all.
+// A chart's bar and an inventory group's name are buttons too, drawn as marks and text, and
+// the path search's input has its group's corners around it.
+// The first selector an element matches gives its corner; null is a pill. One that matches
+// none fails.
+const CORNERS: { selector: string; px: number | null }[] = [
+  { selector: "[data-slot=switch]", px: null },
+  {
+    selector:
+      "[data-slot=card], [data-slot=table-container]:not([data-slot=card] *), [data-slot=dialog-content], [data-slot=alert-dialog-content]",
+    px: 8,
+  },
+  {
+    selector:
+      "[class*='group/button'], [data-slot=input], [data-slot=textarea], [data-slot=input-group], [data-slot=select-trigger], [data-slot=select-content], [data-slot=alert]",
+    px: 6,
+  },
+  {
+    selector:
+      "[data-bucket-start], tr[data-group] button, [data-slot=input-group] input",
+    px: 0,
+  },
+]
+// What is measured for its corners: every control, and every surface with a shape of its own.
+const CORNERED =
+  "button, input, select, textarea, [role=switch], [data-slot=card], [data-slot=table-container], [data-slot=badge], [data-slot=alert], [data-slot=input-group], [data-slot=select-content], [data-slot=dialog-content], [data-slot=alert-dialog-content]"
 // Rule 9's one row exception (user decision, 2026-12-08): one text-xs line under one text-sm
 // line; a third line or more padding exceeds it. The bound is that row added up — the cell's
 // py-1.5, the two line heights and the row's border — so it has no slack, on purpose (#114):
@@ -102,6 +128,51 @@ async function goTo(page: Page, hash: string) {
   await page.evaluate((next) => {
     window.location.hash = next
   }, hash)
+}
+
+/** Every corner the page shows now, against the rule its element falls under. */
+async function measureCorners(page: Page) {
+  return await page.evaluate(
+    ({ cornered, rules }) =>
+      [...document.querySelectorAll<HTMLElement>(cornered)]
+        // Base UI's switch and select keep a hidden native input for forms.
+        .filter((element) => !element.matches("input[aria-hidden=true]"))
+        .filter(
+          (element) =>
+            !element.matches("[data-slot=card] [data-slot=table-container]")
+        )
+        .map((element) => {
+          const style = getComputedStyle(element)
+          const rule = rules.find(({ selector }) => element.matches(selector))
+          const half = element.getBoundingClientRect().height / 2
+          return {
+            slot: element.dataset.slot ?? null,
+            html: element.outerHTML.slice(0, 120),
+            want:
+              rule === undefined
+                ? "no rule"
+                : rule.px === null
+                  ? "pill"
+                  : `${rule.px}px`,
+            got: [
+              style.borderTopLeftRadius,
+              style.borderTopRightRadius,
+              style.borderBottomRightRadius,
+              style.borderBottomLeftRadius,
+            ].map((radius) =>
+              rule?.px === null && parseFloat(radius) >= half ? "pill" : radius
+            ),
+          }
+        }),
+    { cornered: CORNERED, rules: CORNERS }
+  )
+}
+
+type Corners = Awaited<ReturnType<typeof measureCorners>>
+
+/** The corners that are not what their rule asks for. */
+function wrongCorners(corners: Corners): Corners {
+  return corners.filter(({ want, got }) => got.some((px) => px !== want))
 }
 
 type RenderedFont = {
@@ -522,7 +593,7 @@ test.describe("layout", () => {
     expect(await page.evaluate(() => window.scrollY)).toBe(0)
   })
 
-  test("tables keep the ledger density, no centred cell, square corners (rule 9)", async ({
+  test("tables keep the ledger density, no centred cell, each kind its corners (rule 9)", async ({
     page,
     lane,
   }) => {
@@ -535,6 +606,7 @@ test.describe("layout", () => {
     // Desktop: STACKED_ROW_MAX_PX was measured at this width.
     expect(page.viewportSize()?.width).toBe(WIDTHS[0])
     const densities = new Set<string>()
+    const seenCorners = new Set<string>()
     const stacked: { screen: string; column: string; own: number }[] = []
     const boundedRows: {
       screen: string
@@ -558,11 +630,9 @@ test.describe("layout", () => {
         await page.getByRole("button", { name: "표로 보기" }).click()
         await expect(page.locator("tr[data-bucket-row]").first()).toBeVisible()
       }
-      const { tables, rounded } = await page.evaluate((allowed) => {
+      const { tables } = await page.evaluate(() => {
         const height = (element: Element) =>
           element.getBoundingClientRect().height
-        const excepted = (element: Element) =>
-          allowed.some((selector) => element.matches(selector))
         return {
           tables: [...document.querySelectorAll("table")]
             .filter((table) => table.getClientRects().length > 0)
@@ -617,36 +687,11 @@ test.describe("layout", () => {
                   .map((cell) => cell.textContent),
               }
             }),
-          rounded: [
-            ...document.querySelectorAll(
-              "button, input, select, textarea, [role=switch], [data-slot=card], [data-slot=badge], [data-slot=alert]"
-            ),
-          ]
-            .filter((element) => {
-              const style = getComputedStyle(element)
-              return [
-                style.borderTopLeftRadius,
-                style.borderTopRightRadius,
-                style.borderBottomRightRadius,
-                style.borderBottomLeftRadius,
-              ].some((radius) => radius !== "0px")
-            })
-            .map((element) => ({
-              html: element.outerHTML.slice(0, 120),
-              excepted: excepted(element),
-            })),
         }
-      }, RADIUS_EXCEPTIONS)
-      expect(
-        rounded.filter((element) => !element.excepted),
-        screen.name
-      ).toEqual([])
-      // The exception is measured: on the write screen it is the one rounded element.
-      if (screen.name === "write")
-        expect(
-          rounded.filter((element) => element.excepted),
-          screen.name
-        ).toHaveLength(1)
+      })
+      const corners = await measureCorners(page)
+      expect(wrongCorners(corners), screen.name).toEqual([])
+      for (const { want } of corners) seenCorners.add(want)
       for (const table of tables) {
         densities.add(table.density)
         measured.push({
@@ -775,6 +820,8 @@ test.describe("layout", () => {
     ])
     // Both densities were measured: the audit table is the compact one.
     expect([...densities].sort()).toEqual(["compact", "default"])
+    // Every kind of corner was measured on some screen.
+    expect([...seenCorners].sort()).toEqual(["0px", "6px", "8px", "pill"])
     // ... and so is the histogram's bucket table, opened above.
     expect(measured).toContainEqual({
       screen: "audit",
@@ -790,6 +837,53 @@ test.describe("layout", () => {
         "audit 버전",
       ])
     )
+  })
+
+  test("a dialog and a select's list have their corners too (rule 9)", async ({
+    page,
+    lane,
+  }) => {
+    const expectCorners = async (slots: string[]) => {
+      const corners = await measureCorners(page)
+      expect(corners.map(({ slot }) => slot)).toEqual(
+        expect.arrayContaining(slots)
+      )
+      expect(wrongCorners(corners)).toEqual([])
+    }
+    await signIn(page, lane.keyedUrl, "alice", `#/secrets/${path}`)
+    await page.getByRole("button", { name: "끄기", exact: true }).click()
+    const off = page.getByRole("alertdialog", { name: "경로 끄기" })
+    await expect(off).toBeVisible()
+    await expectCorners(["alert-dialog-content"])
+    await off.getByRole("button", { name: "취소" }).click()
+    await expect(off).toBeHidden()
+
+    await page.keyboard.press("Control+K")
+    const search = page.getByRole("dialog", { name: "경로 검색" })
+    await expect(search.getByRole("option").first()).toBeVisible()
+    await expectCorners(["dialog-content", "input-group"])
+    // The picked row is marked at its edge in --primary, not by its fill alone.
+    const picked = search.locator(
+      "[data-slot=command-item][data-selected=true]"
+    )
+    await expect(picked).toHaveCount(1)
+    const [shadow, primary] = await picked.evaluate((row) => {
+      const probe = document.createElement("span")
+      probe.style.color = "var(--primary)"
+      document.body.append(probe)
+      const colour = getComputedStyle(probe).color
+      probe.remove()
+      return [getComputedStyle(row).boxShadow, colour]
+    })
+    expect(shadow).toContain(`${primary} 2px 0px 0px 0px inset`)
+    await page.keyboard.press("Escape")
+    await expect(search).toBeHidden()
+
+    await goTo(page, "#/audit")
+    await page.getByRole("button", { name: "필터 추가" }).click()
+    await page.getByRole("combobox", { name: "result (outcome)" }).click()
+    await expect(page.getByRole("option", { name: "전체" })).toBeVisible()
+    await expectCorners(["select-trigger", "select-content"])
   })
 })
 
