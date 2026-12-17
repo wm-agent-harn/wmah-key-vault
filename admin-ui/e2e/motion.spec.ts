@@ -1067,7 +1067,7 @@ test.describe("motion", () => {
     await page.keyboard.press("Escape")
     await expect(palette).toBeHidden()
     await page
-      .getByRole("button", { name: `${pending.version} 활성화` })
+      .getByRole("button", { name: `활성화 · ${pending.version}` })
       .click()
     const confirm = page.getByRole("alertdialog", { name: "버전 활성화" })
     await expect(confirm).toBeVisible()

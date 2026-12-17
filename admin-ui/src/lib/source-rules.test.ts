@@ -121,6 +121,59 @@ const DESTRUCTIVE_ALLOWED: { file: string; reason: string }[] = [
   },
 ]
 
+// The backgrounds a screen or component may name. A status is a Status mark, never a tint
+// behind it: #104 removed the tints for contrast (PR #108: 4.38:1). So this is a list of what
+// is allowed, not of the colours that are not: a tint in any colour, named or arbitrary,
+// fails. Neutral surfaces of the theme, whole — an opacity is a tint of its own:
+const SURFACES = [
+  "bg-background",
+  "bg-muted",
+  "bg-sidebar",
+  "bg-sidebar-accent",
+  "bg-transparent",
+]
+// ... and the filled marks, one entry per occurrence, as DESTRUCTIVE_ALLOWED.
+const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
+  {
+    file: "/src/components/audit-histogram.tsx",
+    fill: "bg-chart-1",
+    reason: "success segment of a bar",
+  },
+  {
+    file: "/src/components/audit-histogram.tsx",
+    fill: "bg-destructive",
+    reason: "failure segment of a bar — also hatched",
+  },
+  {
+    file: "/src/components/version-timeline.tsx",
+    fill: "bg-chart-1",
+    reason: "a version's active segment",
+  },
+  {
+    file: "/src/views/inventory.tsx",
+    fill: "bg-chart-1",
+    reason: "rotation-age bar, under the threshold",
+  },
+  {
+    file: "/src/views/inventory.tsx",
+    fill: "bg-warning",
+    reason: "rotation-age bar past the threshold, with a Status beside it",
+  },
+  {
+    file: "/src/views/overview.tsx",
+    fill: "bg-chart-1",
+    reason: "reads-by-provenance bar",
+  },
+]
+// A background set without a utility: an inline style's key, an assignment, an arbitrary
+// property (`[background-color:…]`). The two hatches are all there is.
+const BACKGROUND_PROPERTY =
+  /\bbackground(?:-?(?:color|image))?\b(?=["'\]]?\s*[:=,])/gi
+const BACKGROUND_PROPERTIES_ALLOWED = [
+  "/src/components/audit-histogram.tsx: backgroundImage",
+  "/src/components/version-timeline.tsx: backgroundImage",
+]
+
 // Times on screen are absolute (마지막 읽음 HH:MM:SS); nothing ages a time in words.
 const RELATIVE_TIME = ["RelativeTimeFormat", "방금", "분 전", "시간 전", " ago"]
 
@@ -149,21 +202,29 @@ describe("source rules", () => {
     expect(found).toEqual(allowed)
   })
 
-  it("tints no row or cell with a status colour", () => {
-    // #104 removed these tints for contrast (PR #108: 4.38:1); a status is a Status mark.
+  it("tints no row or cell: every background is a neutral surface or a listed mark", () => {
     // The shadcn primitives in components/ui/ keep theirs for their own variants.
-    const tint = /\bbg-(warning|destructive|success|info)\/\d+/g
-    const hits = Object.entries(SOURCES)
-      .filter(
-        ([file]) =>
-          (file.startsWith("/src/views/") ||
-            file.startsWith("/src/components/")) &&
-          !file.startsWith("/src/components/ui/")
+    const screens = Object.entries(SOURCES).filter(
+      ([file]) =>
+        (file.startsWith("/src/views/") ||
+          file.startsWith("/src/components/")) &&
+        !file.startsWith("/src/components/ui/")
+    )
+    const fills = screens.flatMap(([file, text]) =>
+      // Up to the end of the class, whatever it holds: an opacity, `[#fff]`, `${…}`.
+      [...text.matchAll(/(?<![\w-])bg-[^\s"'`]+/g)]
+        .filter((match) => !SURFACES.includes(match[0]))
+        .map((match) => `${file}: ${match[0]}`)
+    )
+    expect(fills.sort()).toEqual(
+      FILLS_ALLOWED.map(({ file, fill }) => `${file}: ${fill}`).sort()
+    )
+    const properties = screens.flatMap(([file, text]) =>
+      [...text.matchAll(BACKGROUND_PROPERTY)].map(
+        (match) => `${file}: ${match[0]}`
       )
-      .flatMap(([file, text]) =>
-        [...text.matchAll(tint)].map((match) => `${file}: ${match[0]}`)
-      )
-    expect(hits).toEqual([])
+    )
+    expect(properties.sort()).toEqual(BACKGROUND_PROPERTIES_ALLOWED)
   })
 
   it("never words a time relative to now", () => {

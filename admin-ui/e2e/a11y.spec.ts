@@ -91,7 +91,7 @@ test.describe("accessibility", () => {
       await expectAccessible(page, "secret detail")
 
       await page
-        .getByRole("button", { name: `${older.version}로 롤백` })
+        .getByRole("button", { name: `롤백 · ${older.version}` })
         .click()
       await expect(
         page.getByRole("alertdialog", { name: "버전 롤백" })
