@@ -298,6 +298,9 @@ test("closed and opened again while it is fetched, the path search still takes t
   browser,
   lane,
 }) => {
+  // About 16 s of it is waiting for that link: alone it takes ~20 s, and on a busy machine it
+  // could pass the default 60 s. slow() triples the budget; no check is relaxed.
+  test.slow()
   for (let attempt = 0; attempt < SLOW_LINK_TRIES; attempt++) {
     const context = await browser.newContext()
     const page = await context.newPage()

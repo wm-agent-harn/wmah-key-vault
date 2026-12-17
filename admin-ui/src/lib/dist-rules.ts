@@ -42,13 +42,13 @@ const TAG_REFERENCE = /\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/
  * bd28882 (2026-12-08): the vendor chunk, 269602 B. */
 export const DIST_JS_CHUNK_MAX_BYTES = 500_000
 
-/** The JS index.html names, gzipped, summed — fetched before the first screen: 179121 B on
- * 2026-12-16, once the path search loads on first open. The limit is the one set at
+/** The JS index.html names, gzipped, summed — fetched before the first screen: 179156 B on
+ * 2026-12-17, once the path search loads on first open. The limit is the one set at
  * bd28882, when all the JS (190665 B) was fetched first; the rest is room for the screens. */
 export const DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES = 197_000
 
-/** Every JS chunk gzipped, summed, the ones fetched on demand included: 196541 B on
- * 2026-12-16. Splitting a chunk off lowers the first load and raises this a little. */
+/** Every JS chunk gzipped, summed, the ones fetched on demand included: 196578 B on
+ * 2026-12-17. Splitting a chunk off lowers the first load and raises this a little. */
 export const DIST_JS_GZIP_MAX_BYTES = 203_000
 
 /** Every CSS file: 227938 B at bd28882 (2026-12-08). */
