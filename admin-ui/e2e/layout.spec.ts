@@ -31,7 +31,8 @@ const MIN_GAP_PX = 8
 const ROW_PX = { default: 40, compact: 32 } as const
 // Common rule 9's corners (theme RentalBooking Blue, user decision, 2026-12-16; every corner
 // was square before): a control, a select's list and an alert have 6 px, what stands on the
-// canvas and a dialog 8 px. The
+// canvas and a dialog 8 px. A toast stands over the screen as a dialog does, 8 px; a row of
+// a select's list or of the path search is picked as a control is, 6 px. The
 // 「바로 활성화」 switch is a pill, as IBM Carbon's toggle is (user decision, 2026-12-08); Base
 // UI draws it as <span role="switch">, so its selector names that slot to measure it at all.
 // A chart's bar and an inventory group's name are buttons too, drawn as marks and text, and
@@ -42,12 +43,12 @@ const CORNERS: { selector: string; px: number | null }[] = [
   { selector: "[data-slot=switch]", px: null },
   {
     selector:
-      "[data-slot=card], [data-slot=table-container]:not([data-slot=card] *), [data-slot=dialog-content], [data-slot=alert-dialog-content]",
+      "[data-slot=card], [data-slot=table-container]:not([data-slot=card] *), [data-slot=dialog-content], [data-slot=alert-dialog-content], [data-slot=toast]",
     px: 8,
   },
   {
     selector:
-      "[class*='group/button'], [data-slot=input], [data-slot=textarea], [data-slot=input-group], [data-slot=select-trigger], [data-slot=select-content], [data-slot=alert]",
+      "[class*='group/button'], [data-slot=input], [data-slot=textarea], [data-slot=input-group], [data-slot=select-trigger], [data-slot=select-content], [data-slot=select-item], [data-slot=command-item], [data-slot=alert]",
     px: 6,
   },
   {
@@ -58,7 +59,7 @@ const CORNERS: { selector: string; px: number | null }[] = [
 ]
 // What is measured for its corners: every control, and every surface with a shape of its own.
 const CORNERED =
-  "button, input, select, textarea, [role=switch], [data-slot=card], [data-slot=table-container], [data-slot=badge], [data-slot=alert], [data-slot=input-group], [data-slot=select-content], [data-slot=dialog-content], [data-slot=alert-dialog-content]"
+  "button, input, select, textarea, [role=switch], [data-slot=card], [data-slot=table-container], [data-slot=badge], [data-slot=alert], [data-slot=input-group], [data-slot=select-content], [data-slot=select-item], [data-slot=command-item], [data-slot=dialog-content], [data-slot=alert-dialog-content], [data-slot=toast]"
 // Rule 9's one row exception (user decision, 2026-12-08): one text-xs line under one text-sm
 // line; a third line or more padding exceeds it. The bound is that row added up — the cell's
 // py-1.5, the two line heights and the row's border — so it has no slack, on purpose (#114):
@@ -839,7 +840,7 @@ test.describe("layout", () => {
     )
   })
 
-  test("a dialog and a select's list have their corners too (rule 9)", async ({
+  test("a dialog, a select's list and a toast have their corners too (rule 9)", async ({
     page,
     lane,
   }) => {
@@ -861,7 +862,7 @@ test.describe("layout", () => {
     await page.keyboard.press("Control+K")
     const search = page.getByRole("dialog", { name: "경로 검색" })
     await expect(search.getByRole("option").first()).toBeVisible()
-    await expectCorners(["dialog-content", "input-group"])
+    await expectCorners(["dialog-content", "input-group", "command-item"])
     // The picked row is marked at its edge in --primary, not by its fill alone.
     const picked = search.locator(
       "[data-slot=command-item][data-selected=true]"
@@ -883,7 +884,34 @@ test.describe("layout", () => {
     await page.getByRole("button", { name: "필터 추가" }).click()
     await page.getByRole("combobox", { name: "result (outcome)" }).click()
     await expect(page.getByRole("option", { name: "전체" })).toBeVisible()
-    await expectCorners(["select-trigger", "select-content"])
+    await expectCorners(["select-trigger", "select-content", "select-item"])
+    await page.keyboard.press("Escape")
+
+    // An activation's toast, on a path of its own so the one above keeps its versions.
+    const toasted = uniquePath("wmah-layout-toast")
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, toasted, uniqueValue("toast-active"), true)
+    const pending = await apiWrite(
+      bob,
+      toasted,
+      uniqueValue("toast-pending"),
+      false
+    )
+    await bob.context.dispose()
+    await goTo(page, `#/secrets/${toasted}`)
+    await page
+      .getByRole("button", { name: `활성화 · ${pending.version}`, exact: true })
+      .click()
+    await page
+      .getByRole("alertdialog", { name: "버전 활성화" })
+      .getByRole("button", { name: `${pending.version} 활성화` })
+      .click()
+    await expect(
+      page
+        .locator("[data-slot=toast]")
+        .filter({ hasText: `${pending.version} 활성화됨` })
+    ).toBeVisible()
+    await expectCorners(["toast"])
   })
 })
 

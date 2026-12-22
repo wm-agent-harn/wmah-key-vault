@@ -7,7 +7,7 @@ import { InventoryExpansionProvider } from "@/components/inventory-expansion"
 import { Spinner } from "@/components/ui/spinner"
 import { Toaster } from "@/components/ui/toast"
 import {
-  ROUTE_CLIP_SIDE_PX,
+  ROUTE_CLIP_SIDE_OUTSET_PX,
   ROUTE_PENDING_ATTR,
   TOAST_TIMEOUT_MS,
 } from "@/lib/constants"
@@ -102,7 +102,7 @@ function Root() {
         const box = leaving.getBoundingClientRect()
         const above = Math.max(0, -box.top)
         const foot = window.innerHeight - box.top
-        leaving.style.clipPath = `inset(${above}px ${ROUTE_CLIP_SIDE_PX}px calc(100% - ${foot}px) ${ROUTE_CLIP_SIDE_PX}px)`
+        leaving.style.clipPath = `inset(${above}px -${ROUTE_CLIP_SIDE_OUTSET_PX}px calc(100% - ${foot}px) -${ROUTE_CLIP_SIDE_OUTSET_PX}px)`
         clipped.current = leaving
       }
     } else if (clipped.current !== null) {

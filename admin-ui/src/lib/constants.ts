@@ -125,10 +125,11 @@ export const TOAST_TIMEOUT_MS = 5000
 // revealed value is in no frame or view-transition snapshot of a screen being left. CSS
 // cannot import these, so a source rule checks index.css names them.
 export const ROUTE_PENDING_ATTR = "data-route-pending"
-// The screen being left is clipped to the window for its snapshot (App.tsx). To the sides the
-// clip leaves this much room, the main column's narrowest padding (p-4): a card's shadow
-// (--card-shadow) reaches past the screen's edge and would go out as a navigation starts.
-export const ROUTE_CLIP_SIDE_PX = -16
+// The screen being left is clipped to the window for its snapshot (App.tsx). To each side the
+// clip reaches this far past the screen, the main column's narrowest padding (p-4), as a
+// negative inset: a card's shadow (--card-shadow) reaches past the screen's edge and would
+// go out as a navigation starts.
+export const ROUTE_CLIP_SIDE_OUTSET_PX = 16
 export const SENSITIVE_ATTR = "data-sensitive"
 // 모두 펼치기 and 모두 접기 mark the inventory table with INSTANT_ATTR for the one commit
 // that opens or closes every group; index.css turns every transition under it off, so the

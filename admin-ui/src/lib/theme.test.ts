@@ -1,3 +1,4 @@
+import ts from "typescript"
 import { describe, expect, it } from "vitest"
 
 import css from "@/index.css?raw"
@@ -339,13 +340,34 @@ function code(source: string): string {
     .replace(/(?<=^|\s)\/\/.*$/gm, "")
 }
 
+/** The text of every string `source` writes, as the compiler reads it: a quoted one, a JSX
+ * attribute's, each part of a template, however many lines it takes and inside another
+ * template's `${…}`. Matching quotes in the raw text loses what spans lines. */
+function strings(source: string): string[] {
+  const found: string[] = []
+  const visit = (node: ts.Node) => {
+    if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node))
+      found.push(node.text)
+    ts.forEachChild(node, visit)
+  }
+  visit(
+    ts.createSourceFile(
+      "source.tsx",
+      source,
+      ts.ScriptTarget.Latest,
+      false,
+      ts.ScriptKind.TSX
+    )
+  )
+  return found
+}
+
 /** Every colour `source` writes out instead of naming its token. */
 function colourLiterals(source: string): string[] {
-  const named = [...source.matchAll(/"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/g)].flatMap(
-    ([quoted]) =>
-      (quoted.match(/(?<![a-z0-9-])[a-z]+(?![a-z0-9-])/gi) ?? []).filter(
-        (word) => NAMED_COLOURS.has(word.toLowerCase())
-      )
+  const named = strings(source).flatMap((text) =>
+    (text.match(/(?<![a-z0-9-])[a-z]+(?![a-z0-9-])/gi) ?? []).filter((word) =>
+      NAMED_COLOURS.has(word.toLowerCase())
+    )
   )
   return [
     ...[...source.matchAll(LITERAL_COLOUR)].map(([literal]) => literal),
@@ -391,6 +413,11 @@ describe("the components", () => {
     'style={{ caretColor: "red" }}',
     "style={{ backgroundColor: `navy` }}",
     'style={{ backgroundImage: "repeating-linear-gradient(-45deg, var(--card) 0 3px, white 3px 5px)" }}',
+    // Over several lines, and inside another template.
+    "className={`flex\n  text-[red]`}",
+    "className={cn(`flex`, open && `\n  border-[navy]\n`)}",
+    "className={`flex ${open ? `fill-[red]` : ``}`}",
+    'className="flex\n  shadow-[0_0_0_2px_red]"',
   ])("%s would be found", (literal) => {
     expect(colourLiterals(code(`<p ${literal} /> // #107`))).not.toEqual([])
   })
