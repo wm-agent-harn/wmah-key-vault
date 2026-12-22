@@ -482,7 +482,7 @@ describe("source rules", () => {
     const app = SOURCES["/src/App.tsx"]
     expect(app).toContain('document.querySelector("main")?.lastElementChild')
     expect(app).toContain(
-      "leaving.style.clipPath = `inset(${above}px ${ROUTE_CLIP_SIDE_PX}px calc(100% - ${foot}px) ${ROUTE_CLIP_SIDE_PX}px)`"
+      "leaving.style.clipPath = `inset(${above}px -${ROUTE_CLIP_SIDE_OUTSET_PX}px calc(100% - ${foot}px) -${ROUTE_CLIP_SIDE_OUTSET_PX}px)`"
     )
     expect(app).toContain('clipped.current.style.removeProperty("clip-path")')
     expect(INDEX_CSS).not.toContain("clip-path")

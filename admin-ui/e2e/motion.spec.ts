@@ -4,7 +4,7 @@ import {
   AUDIT_BUCKETS_PATH,
   AUDIT_PATH,
   CONTENT_ENTER_ATTR,
-  ROUTE_CLIP_SIDE_PX,
+  ROUTE_CLIP_SIDE_OUTSET_PX,
   ROUTE_PENDING_ATTR,
   SECRETS_PATH,
   SENSITIVE_ATTR,
@@ -704,8 +704,11 @@ test.describe("motion", () => {
       )
       expect(top).toBeGreaterThan(0)
       expect(bottom).toBeGreaterThan(0)
-      // ... and to the sides nothing, the cards' shadow included.
-      expect([right, left]).toEqual([ROUTE_CLIP_SIDE_PX, ROUTE_CLIP_SIDE_PX])
+      // ... and to the sides nothing, the cards' shadow included: the clip reaches past them.
+      expect([right, left]).toEqual([
+        -ROUTE_CLIP_SIDE_OUTSET_PX,
+        -ROUTE_CLIP_SIDE_OUTSET_PX,
+      ])
       // The snapshot keeps what the window showed, where it showed it.
       expect(
         await maxChannelDifference(page, first, shown),
