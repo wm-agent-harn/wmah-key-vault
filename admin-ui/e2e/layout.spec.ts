@@ -104,6 +104,9 @@ const MAIN_MAX_WIDTH_PX = { wide: 1536, default: 1152 } as const
 // Wider than the wide cap plus the 224 px menu column (md:w-56), so the window hides
 // neither cap.
 const WIDE_WINDOW = { width: 1920, height: 1080 }
+// The desktop widths the inventory's columns are checked at: the table scrolls in its
+// region, shows whole, and stands in a window wider than the main column's cap.
+const INVENTORY_COLUMN_WIDTHS = [WIDTHS[0], FIT_WIDTH, WIDE_WINDOW.width]
 
 const path = uniquePath("wmah-layout")
 
@@ -450,7 +453,8 @@ test.describe("layout", () => {
       )
     }
 
-    // A closed group's rows still size the columns: closing every group moves none.
+    // The column sizer holds every column: closing every group, which drops their rows,
+    // moves none.
     await region.evaluate((element) => {
       element.scrollLeft = 0
     })
@@ -503,6 +507,40 @@ test.describe("layout", () => {
     // A wide window shows the whole table, the long path's group included.
     await page.setViewportSize(WIDE_WINDOW)
     await expect.poll(overflow).toBeLessThanOrEqual(0)
+  })
+
+  test("the inventory's columns stand as at entry with every group open and after 모두 접기, at every desktop width", async ({
+    page,
+    lane,
+  }) => {
+    const columns = () =>
+      page.locator("thead th").evaluateAll((heads) =>
+        heads.map((head) => {
+          const box = head.getBoundingClientRect()
+          return { x: box.x, width: box.width }
+        })
+      )
+    const pathRows = page.locator("tr[data-path]")
+    for (const [index, width] of INVENTORY_COLUMN_WIDTHS.entries()) {
+      await page.setViewportSize({ width, height: HEIGHT })
+      // Each width from an entry with no group ever opened: the open groups live in memory
+      // only, so a reload starts with every group collapsed again.
+      if (index === 0) await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+      else await page.reload()
+      await expect(page.getByTestId("inventory-count")).toBeVisible()
+      // Both reads settled: the list and its 7일 활동.
+      await expect(page.getByRole("button", { name: "새로고침" })).toBeEnabled()
+      await expect(page.getByTestId("latest-replicated")).toBeVisible()
+      await expect(pathRows).toHaveCount(0)
+      const entry = await columns()
+
+      await expandAllGroups(page)
+      await expect(pathRows).not.toHaveCount(0)
+      expect(await columns(), `at ${width}px, every group open`).toEqual(entry)
+      await page.getByRole("button", { name: "모두 접기" }).click()
+      await expect(pathRows).toHaveCount(0)
+      expect(await columns(), `at ${width}px, after 모두 접기`).toEqual(entry)
+    }
   })
 
   test("the main menu sits in the banner landmark", async ({ page, lane }) => {
