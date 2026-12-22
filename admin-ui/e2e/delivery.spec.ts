@@ -191,7 +191,7 @@ test("while the path search is fetched, no key reaches the secret being written"
 
   // Fetched by now: it opens with its search focused, and closing it returns to the field it
   // was opened from this time, not the one before.
-  for (const field of [value, page.getByLabel("service")]) {
+  for (const field of [page.getByLabel("service"), value]) {
     await field.focus()
     await page.keyboard.press("Control+K")
     await expect(search).toBeFocused()

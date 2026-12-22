@@ -127,6 +127,7 @@ const DESTRUCTIVE_ALLOWED: { file: string; reason: string }[] = [
 // fails. Neutral surfaces of the theme, whole — an opacity is a tint of its own:
 const SURFACES = [
   "bg-background",
+  "bg-card",
   "bg-muted",
   "bg-sidebar",
   "bg-sidebar-accent",
@@ -143,12 +144,6 @@ const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
     file: "/src/components/audit-histogram.tsx",
     fill: "bg-destructive",
     reason: "failure segment of a bar — also hatched",
-  },
-  {
-    file: "/src/components/palette-dialog.tsx",
-    fill: "bg-input/30",
-    reason:
-      "the search box as ui/command.tsx draws it, until that one has come",
   },
   {
     file: "/src/components/version-timeline.tsx",
@@ -487,7 +482,7 @@ describe("source rules", () => {
     const app = SOURCES["/src/App.tsx"]
     expect(app).toContain('document.querySelector("main")?.lastElementChild')
     expect(app).toContain(
-      "leaving.style.clipPath = `inset(${above}px 0 calc(100% - ${foot}px) 0)`"
+      "leaving.style.clipPath = `inset(${above}px ${ROUTE_CLIP_SIDE_PX}px calc(100% - ${foot}px) ${ROUTE_CLIP_SIDE_PX}px)`"
     )
     expect(app).toContain('clipped.current.style.removeProperty("clip-path")')
     expect(INDEX_CSS).not.toContain("clip-path")

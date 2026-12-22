@@ -17,7 +17,7 @@ function Table({
   return (
     <div
       data-slot="table-container"
-      className="relative w-full overflow-x-auto focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      className="relative w-full overflow-x-auto focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       {...(scrollLabel
         ? { role: "region", "aria-label": scrollLabel, tabIndex: 0 }
         : {})}
@@ -111,7 +111,7 @@ function TableCaption({
   return (
     <caption
       data-slot="table-caption"
-      className={cn("mt-4 text-sm text-muted-foreground", className)}
+      className={cn("py-3 text-sm text-muted-foreground", className)}
       {...props}
     />
   )

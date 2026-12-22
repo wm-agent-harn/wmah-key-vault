@@ -6,7 +6,11 @@ import { ErrorAlert } from "@/components/error-alert"
 import { InventoryExpansionProvider } from "@/components/inventory-expansion"
 import { Spinner } from "@/components/ui/spinner"
 import { Toaster } from "@/components/ui/toast"
-import { ROUTE_PENDING_ATTR, TOAST_TIMEOUT_MS } from "@/lib/constants"
+import {
+  ROUTE_CLIP_SIDE_PX,
+  ROUTE_PENDING_ATTR,
+  TOAST_TIMEOUT_MS,
+} from "@/lib/constants"
 import { createQueryClient } from "@/lib/query"
 import { parseRoute, useHash, type Route } from "@/lib/route"
 import { SessionProvider, useSessionContext } from "@/session"
@@ -82,7 +86,8 @@ function Root() {
   // shows: its view-transition snapshot is copied in the transition's first frame, and a
   // copy of a whole long screen held that frame. The clip is the element's own inline
   // style — no inherited property or selector, so nothing else's style is recomputed —
-  // and what it hides is outside the window, so no frame looks different. Both edges are
+  // and what it hides is outside the window, so no frame looks different; to the sides it
+  // leaves room for the cards' shadow. Both edges are
   // measured from the screen's top, the lower one at the window's foot: a screen that
   // grows shorter before it is captured (a revealed value dropped by the same hashchange)
   // keeps everything the window shows. A scroll in the moment before the capture is not
@@ -97,7 +102,7 @@ function Root() {
         const box = leaving.getBoundingClientRect()
         const above = Math.max(0, -box.top)
         const foot = window.innerHeight - box.top
-        leaving.style.clipPath = `inset(${above}px 0 calc(100% - ${foot}px) 0)`
+        leaving.style.clipPath = `inset(${above}px ${ROUTE_CLIP_SIDE_PX}px calc(100% - ${foot}px) ${ROUTE_CLIP_SIDE_PX}px)`
         clipped.current = leaving
       }
     } else if (clipped.current !== null) {

@@ -116,10 +116,10 @@ export function AppShell({
                   href={routeHref(item.route)}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "border-b-2 border-transparent px-3 py-2 text-sm hover:bg-sidebar-accent md:border-b-0 md:border-l-3 md:px-4",
+                    "border-b-2 border-transparent px-3 py-2 text-sm md:border-b-0 md:border-l-3 md:px-4",
                     active
-                      ? "border-primary bg-background font-medium text-foreground"
-                      : "text-muted-foreground"
+                      ? "border-primary bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                      : "text-muted-foreground hover:bg-muted"
                   )}
                 >
                   {item.label}
