@@ -11,6 +11,7 @@ import {
   expandGroupOf,
   expect,
   expectAdminEvent,
+  groupKeyOf,
   settle,
   signIn,
   test,
@@ -243,7 +244,11 @@ test.describe("list reads are kept for the session", () => {
     const secrets = await figure(page, "secrets")
     await enterInventory(page)
     await expect(page.getByTestId("inventory-count")).toBeVisible()
-    await expect(page.locator(`tr[data-path="${path}"]`)).toHaveCount(0)
+    // Not listed yet. A path row is drawn only once its group is opened, so this is told
+    // by the group's row: the path's env is its own.
+    await expect(
+      page.locator(`tr[data-group="${groupKeyOf(path)}"]`)
+    ).toHaveCount(0)
 
     await go(page, "새 시크릿")
     const [env, service, name] = path.split("/")
