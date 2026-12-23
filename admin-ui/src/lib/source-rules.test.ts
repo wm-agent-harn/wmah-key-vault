@@ -262,7 +262,7 @@ describe("source rules", () => {
       "since (이후, {DISPLAY_TIME_ZONE_LABEL})",
       "until (이전, {DISPLAY_TIME_ZONE_LABEL})",
     ]
-    const filters = "/src/components/audit-filters.tsx"
+    const filters = "/src/components/period-picker.tsx"
     const found = Object.entries(SOURCES)
       .filter(
         ([file, text]) =>
