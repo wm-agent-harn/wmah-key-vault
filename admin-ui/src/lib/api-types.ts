@@ -109,6 +109,10 @@ export type AuditBucket = {
   read_access: number
   // As the overview counts it: can_decrypt false, this app's own reads left out.
   keyless: number
+  // As the path series counts them, over every path: value reads (`read_access` with
+  // operation `read`) and lifecycle events.
+  reads: number
+  changes: number
 }
 
 export type AuditBuckets = {
@@ -184,4 +188,15 @@ export type Overview = {
       provenance: string | null
     }[]
   }
+  // The newest events, without this app's own list and inspect lookups.
+  recent_events: {
+    stream_entry_id: string
+    occurred_at: string
+    event_type: string
+    operation: string | null
+    secret_path: string | null
+    prefix: string | null
+    actor: string | null
+    provenance: string | null
+  }[]
 }

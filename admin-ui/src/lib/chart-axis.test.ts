@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest"
+
+import { axisMax, axisTicks, bucketLabels } from "@/lib/chart-axis"
+import { formatTimestamp } from "@/lib/format"
+
+const HOUR_MS = 3_600_000
+
+/** `count` bucket starts of `stepHours` each, from a KST wall clock. */
+function startsFrom(first: string, stepHours: number, count: number): string[] {
+  return Array.from({ length: count }, (_, index) =>
+    new Date(Date.parse(first) + index * stepHours * HOUR_MS).toISOString()
+  )
+}
+
+describe("axisMax", () => {
+  it.each([
+    [0, 1],
+    [1, 1],
+    [2, 2],
+    [3, 4],
+    [5, 6],
+    [10, 10],
+    [11, 20],
+    [41, 60],
+    [99, 100],
+    [100, 100],
+    [101, 200],
+    [4128, 6000],
+  ])("fits %i under %i", (max, end) => {
+    expect(axisMax(max)).toBe(end)
+  })
+
+  it("is never under the largest count, and its ticks are whole counts up to it", () => {
+    for (let max = 0; max <= 1200; max++) {
+      const end = axisMax(max)
+      expect(end).toBeGreaterThanOrEqual(max)
+      const ticks = axisTicks(end)
+      expect(ticks[0]).toBe(0)
+      expect(ticks.at(-1)).toBe(end)
+      expect(ticks.every(Number.isInteger), String(end)).toBe(true)
+    }
+  })
+})
+
+describe("bucketLabels", () => {
+  it("names each KST day of a week at its first bucket", () => {
+    // 06:00 KST on the 10th: that day's first bucket is before the window, so it has no name.
+    const starts = startsFrom("2026-12-10T06:00:00+09:00", 6, 29)
+    const labels = bucketLabels(starts, 21600)
+    expect(labels.map((label) => label.text)).toEqual([
+      "12. 11.",
+      "12. 12.",
+      "12. 13.",
+      "12. 14.",
+      "12. 15.",
+      "12. 16.",
+      "12. 17.",
+    ])
+    for (const { index } of labels)
+      expect(formatTimestamp(starts[index])).toMatch(/ 00:00:00$/)
+  })
+
+  it("names a day that no bucket starts at midnight of, at its first bucket", () => {
+    const starts = startsFrom("2026-12-10T10:00:00+09:00", 6, 28)
+    const labels = bucketLabels(starts, 21600)
+    expect(labels[0].text).toBe("12. 11.")
+    expect(formatTimestamp(starts[labels[0].index])).toBe(
+      "2026. 12. 11. 04:00:00"
+    )
+  })
+
+  it("gives the clock at a regular step in a window of a day", () => {
+    const starts = startsFrom("2026-12-16T11:00:00+09:00", 1, 25)
+    expect(bucketLabels(starts, 3600).map((label) => label.text)).toEqual([
+      "11:00",
+      "15:00",
+      "19:00",
+      "23:00",
+      "03:00",
+      "07:00",
+    ])
+  })
+
+  it("keeps names apart and off the end, however the window is cut", () => {
+    for (const [stepHours, count] of [
+      [1, 25],
+      [2, 48],
+      [6, 29],
+      [24, 48],
+      [48, 46],
+      [1, 1],
+      [12, 7],
+    ]) {
+      const starts = startsFrom("2026-12-01T00:00:00+09:00", stepHours, count)
+      const labels = bucketLabels(starts, stepHours * 3600)
+      const gap = Math.ceil(count / 8)
+      expect(labels.length, `${stepHours}h × ${count}`).toBeGreaterThan(0)
+      labels.forEach(({ index }, at) => {
+        if (at > 0)
+          expect(index - labels[at - 1].index).toBeGreaterThanOrEqual(gap)
+        expect(count - index).toBeGreaterThanOrEqual(gap / 2)
+      })
+    }
+  })
+})

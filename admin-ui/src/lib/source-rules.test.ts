@@ -129,12 +129,23 @@ const SURFACES = [
   "bg-background",
   "bg-card",
   "bg-muted",
+  "bg-popover",
   "bg-sidebar",
   "bg-sidebar-accent",
   "bg-transparent",
 ]
 // ... and the filled marks, one entry per occurrence, as DESTRUCTIVE_ALLOWED.
 const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
+  {
+    file: "/src/components/activity-chart.tsx",
+    fill: "bg-chart-1",
+    reason: "a bucket's reads",
+  },
+  {
+    file: "/src/components/activity-chart.tsx",
+    fill: "bg-foreground",
+    reason: "the mark of a bucket with a change — no error, so the ink",
+  },
   {
     file: "/src/components/audit-histogram.tsx",
     fill: "bg-chart-1",
@@ -262,7 +273,7 @@ describe("source rules", () => {
       "since (이후, {DISPLAY_TIME_ZONE_LABEL})",
       "until (이전, {DISPLAY_TIME_ZONE_LABEL})",
     ]
-    const filters = "/src/components/audit-filters.tsx"
+    const filters = "/src/components/period-picker.tsx"
     const found = Object.entries(SOURCES)
       .filter(
         ([file, text]) =>

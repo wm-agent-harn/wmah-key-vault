@@ -1,13 +1,13 @@
 import * as React from "react"
 import { PlusIcon, SearchIcon, XIcon } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
 import {
-  Field,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field"
+  CustomPeriodForm,
+  PeriodButtons,
+  usePeriod,
+} from "@/components/period-picker"
+import { Button } from "@/components/ui/button"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -20,17 +20,11 @@ import {
 import { EMPTY_AUDIT_FILTERS, type AuditFilters } from "@/lib/api"
 import {
   appliedConditions,
-  checkCustomRange,
   type AuditRange,
   type AuditWindow,
   type ConditionField,
-  type RangeProblem,
 } from "@/lib/audit-range"
-import {
-  AUDIT_DEFAULT_PRESET,
-  AUDIT_PRESETS,
-  DISPLAY_TIME_ZONE_LABEL,
-} from "@/lib/constants"
+import { AUDIT_DEFAULT_PRESET, AUDIT_PRESETS } from "@/lib/constants"
 
 const ANY = "__any__"
 
@@ -133,35 +127,12 @@ export function AuditFilterBar({
   conditions: AuditFilters
   onApply: (range: AuditRange, conditions: AuditFilters) => void
 }) {
-  const custom =
-    appliedWindow.range.kind === "custom" ? appliedWindow.range : null
-  const [customOpen, setCustomOpen] = React.useState(custom !== null)
-  const [sinceLocal, setSinceLocal] = React.useState(custom?.sinceLocal ?? "")
-  const [untilLocal, setUntilLocal] = React.useState(custom?.untilLocal ?? "")
-  // Why the last 기간 적용 was refused, per field; nothing was searched.
-  const [problems, setProblems] = React.useState<RangeProblem[]>([])
+  const period = usePeriod(appliedWindow.range, (range) =>
+    onApply(range, conditions)
+  )
   const [editorOpen, setEditorOpen] = React.useState(false)
   const [draft, setDraft] = React.useState<AuditFilters>(conditions)
   const chips = appliedConditions(conditions)
-
-  function choosePreset(id: (typeof AUDIT_PRESETS)[number]["id"]) {
-    setCustomOpen(false)
-    onApply({ kind: "preset", id }, conditions)
-  }
-
-  function applyCustom(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const found = checkCustomRange(sinceLocal, untilLocal)
-    setProblems(found)
-    if (found.length > 0) return
-    onApply({ kind: "custom", sinceLocal, untilLocal }, conditions)
-  }
-
-  function problemOf(field: RangeProblem["field"]): string | null {
-    return problems.find((problem) => problem.field === field)?.message ?? null
-  }
-  const sinceProblem = problemOf("since")
-  const untilProblem = problemOf("until")
 
   function toggleEditor() {
     if (!editorOpen) setDraft(conditions)
@@ -180,10 +151,7 @@ export function AuditFilterBar({
   }
 
   function reset() {
-    setCustomOpen(false)
-    setSinceLocal("")
-    setUntilLocal("")
-    setProblems([])
+    period.clear()
     setEditorOpen(false)
     setDraft(EMPTY_AUDIT_FILTERS)
     onApply({ kind: "preset", id: AUDIT_DEFAULT_PRESET }, EMPTY_AUDIT_FILTERS)
@@ -191,76 +159,11 @@ export function AuditFilterBar({
 
   return (
     <div className="flex flex-col gap-3">
-      <div
-        role="group"
-        aria-label="기간"
-        className="flex flex-wrap items-center gap-2"
-      >
-        {AUDIT_PRESETS.map((preset) => {
-          const pressed =
-            !customOpen &&
-            appliedWindow.range.kind === "preset" &&
-            appliedWindow.range.id === preset.id
-          return (
-            <Button
-              key={preset.id}
-              size="sm"
-              variant={pressed ? "default" : "outline"}
-              aria-pressed={pressed}
-              onClick={() => choosePreset(preset.id)}
-            >
-              {preset.label}
-            </Button>
-          )
-        })}
-        <Button
-          size="sm"
-          variant={customOpen ? "default" : "outline"}
-          aria-pressed={customOpen}
-          onClick={() => setCustomOpen(true)}
-        >
-          직접 지정
-        </Button>
-      </div>
-      {customOpen && (
-        <form
-          onSubmit={applyCustom}
-          aria-label="직접 지정 기간"
-          className="flex flex-wrap items-end gap-3"
-        >
-          <Field className="w-auto">
-            <FieldLabel htmlFor="audit-since">
-              since (이후, {DISPLAY_TIME_ZONE_LABEL})
-            </FieldLabel>
-            <Input
-              id="audit-since"
-              type="datetime-local"
-              value={sinceLocal}
-              aria-invalid={sinceProblem !== null || undefined}
-              aria-describedby={sinceProblem ? "audit-since-error" : undefined}
-              onChange={(event) => setSinceLocal(event.target.value)}
-            />
-            <FieldError id="audit-since-error">{sinceProblem}</FieldError>
-          </Field>
-          <Field className="w-auto">
-            <FieldLabel htmlFor="audit-until">
-              until (이전, {DISPLAY_TIME_ZONE_LABEL})
-            </FieldLabel>
-            <Input
-              id="audit-until"
-              type="datetime-local"
-              value={untilLocal}
-              aria-invalid={untilProblem !== null || undefined}
-              aria-describedby={untilProblem ? "audit-until-error" : undefined}
-              onChange={(event) => setUntilLocal(event.target.value)}
-            />
-            <FieldError id="audit-until-error">{untilProblem}</FieldError>
-          </Field>
-          <Button type="submit" size="sm">
-            기간 적용
-          </Button>
-        </form>
-      )}
+      <PeriodButtons
+        period={period}
+        presets={AUDIT_PRESETS.map((preset) => preset.id)}
+      />
+      <CustomPeriodForm period={period} />
 
       <div className="flex flex-wrap items-center gap-2">
         <Button

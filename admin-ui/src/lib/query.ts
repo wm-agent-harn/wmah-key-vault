@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query"
 
 import type { AuditFilters } from "@/lib/api"
+import type { AuditRange } from "@/lib/audit-range"
 
 // Every read this UI makes is recorded in the vault audit stream (inventory and detail
 // reads emit list/inspect events), so reads are few. The overview and the inventory — one
@@ -31,8 +32,13 @@ export function createQueryClient(): QueryClient {
 
 export const queryKeys = {
   overview: ["overview"] as const,
-  // Under the overview's key, so what invalidates the overview invalidates its series too.
-  overviewSeries: ["overview", "series"] as const,
+  // Under the overview's key, so what invalidates the overview invalidates its counts too.
+  // By the choice, not by the window it resolves to: the window is resolved by the read, so
+  // the counts are as old as the rest of the overview, however often it is opened.
+  overviewCounts: (range?: AuditRange) =>
+    range === undefined
+      ? (["overview", "counts"] as const)
+      : (["overview", "counts", range] as const),
   inventory: ["inventory"] as const,
   // Under the inventory's key, so a change made here invalidates its 7일 활동 too.
   inventorySeries: ["inventory", "series"] as const,

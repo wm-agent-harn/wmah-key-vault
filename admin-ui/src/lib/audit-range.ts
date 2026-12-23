@@ -27,7 +27,7 @@ export type Bounds = { since: string; until: string }
 export type AuditWindow = Bounds & { range: AuditRange }
 
 const MS_PER_SECOND = 1000
-const SECONDS_PER_DAY = 86400
+export const SECONDS_PER_DAY = 86400
 
 // Steps are counted on DISPLAY_TIME_ZONE's wall clock, not on UTC's: a 6-hour step starts
 // at 00, 06, 12 and 18 o'clock KST. KST is a whole hour ahead of UTC, so a step of a

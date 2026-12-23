@@ -25,6 +25,7 @@ from psycopg.rows import dict_row
 
 from wm_runtime_vault.admin.auth import b64url_decode, b64url_encode
 from wm_runtime_vault.admin.config import (
+    ADMIN_LOOKUP_OPERATIONS,
     ADMIN_PROVENANCE,
     ADMIN_SERVICE_SEGMENT,
     DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS,
@@ -32,6 +33,7 @@ from wm_runtime_vault.admin.config import (
     OWN_SECRET_RECENT_LIMIT,
     PG_CONNECT_TIMEOUT_SECONDS,
     PROVENANCE_TOP_LIMIT,
+    RECENT_EVENTS_LIMIT,
 )
 
 _AUDIT_COLUMNS = (
@@ -245,11 +247,14 @@ class AuditReader:
             "own_service": ADMIN_SERVICE_SEGMENT,
             "own_limit": OWN_SECRET_RECENT_LIMIT,
             "top_limit": PROVENANCE_TOP_LIMIT,
+            "lookup_operations": list(ADMIN_LOOKUP_OPERATIONS),
+            "recent_limit": RECENT_EVENTS_LIMIT,
         }
         async with self.read_only_connection() as connection:
             counts = await (await connection.execute(_OVERVIEW_COUNTS_SQL, params)).fetchone()
             provenance = await (await connection.execute(_PROVENANCE_TOP_SQL, params)).fetchall()
-            own_writes = await (await connection.execute(_OWN_SECRET_WRITES_SQL, params)).fetchall()
+            listed = await (await connection.execute(_EVENT_LISTS_SQL, params)).fetchall()
+        own_writes = [row for row in listed if row["list"] == "own"]
         figures = dict(counts or {})
         counted_at = figures.pop("counted_at")
         window_since = figures.pop("window_since")
@@ -261,12 +266,32 @@ class AuditReader:
             "read_access_by_provenance": [dict(row) for row in provenance],
             "own_secret_writes": {
                 "total": own_writes[0]["total"] if own_writes else 0,
-                "recent": [
-                    {key: value for key, value in row.items() if key != "total"}
-                    for row in own_writes
-                ],
+                "recent": [_columns(row, _OWN_WRITE_COLUMNS) for row in own_writes],
             },
+            "recent_events": [
+                _columns(row, _RECENT_EVENT_COLUMNS) for row in listed if row["list"] == "recent"
+            ],
         }
+
+
+# What each of _EVENT_LISTS_SQL's lists serves.
+_OWN_WRITE_COLUMNS = (
+    "occurred_at", "event_type", "secret_path", "version", "actor", "provenance",
+)
+_RECENT_EVENT_COLUMNS = (
+    "stream_entry_id",
+    "occurred_at",
+    "event_type",
+    "operation",
+    "secret_path",
+    "prefix",
+    "actor",
+    "provenance",
+)
+
+
+def _columns(row: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
+    return {name: row[name] for name in names}
 
 
 def _audit_item(row: dict[str, Any]) -> dict[str, Any]:
@@ -349,7 +374,11 @@ from vault_audit.audit_events cross join clock
 # from seconds, so date_bin and generate_series agree on every start: an interval like
 # '1 day' would be added in calendar days in the session TimeZone by generate_series (23 or
 # 25 hours across a DST change) while date_bin steps exact seconds. "Keyless" is the
-# overview's figure: this app's own reads are left out, NULL provenance stays in.
+# overview's figure: this app's own reads are left out, NULL provenance stays in. "Reads" and
+# "changes" are the path series' (below), over every path: value reads and lifecycle events,
+# where read_access counts this app's lookups and reveals too. Unlike the path series they
+# do not require a secret_path: the store records no value read or lifecycle event without
+# one, so both count the same rows (a test holds the two routes to the same counts).
 _AUDIT_BUCKETS_SQL = """
 with binned as (
     select date_bin(make_interval(secs => %(bucket_seconds)s), occurred_at,
@@ -360,7 +389,10 @@ with binned as (
            count(*) filter (where event_type = 'read_access')::int as read_access,
            count(*) filter (where can_decrypt is false
                             and provenance is distinct from %(admin_provenance)s)::int
-             as keyless
+             as keyless,
+           count(*) filter (where event_type = 'read_access' and operation = 'read')::int
+             as reads,
+           count(*) filter (where is_lifecycle)::int as changes
     from vault_audit.audit_events
     where {where}
     group by 1
@@ -370,7 +402,9 @@ select s.start,
        coalesce(binned.denied, 0) as denied,
        coalesce(binned.decrypt_failures, 0) as decrypt_failures,
        coalesce(binned.read_access, 0) as read_access,
-       coalesce(binned.keyless, 0) as keyless
+       coalesce(binned.keyless, 0) as keyless,
+       coalesce(binned.reads, 0) as reads,
+       coalesce(binned.changes, 0) as changes
 from generate_series(%(since)s::timestamptz, %(until)s::timestamptz,
                      make_interval(secs => %(bucket_seconds)s)) as s(start)
 left join binned using (start)
@@ -437,13 +471,33 @@ order by events desc, provenance nulls last
 limit %(top_limit)s
 """
 
-# Lifecycle events on the app's own secrets: these change who can sign in (or how the app
-# reaches Redis/PG) at the next restart, so they are surfaced on their own.
-_OWN_SECRET_WRITES_SQL = """
-select occurred_at, event_type, secret_path, version, actor, provenance,
-       count(*) over ()::int as total
-from vault_audit.audit_events
-where is_lifecycle and split_part(secret_path, '/', 2) = %(own_service)s
-order by occurred_at desc, stream_entry_id desc
-limit %(own_limit)s
+# Two lists of rows from one statement: a fourth one would take the overview's worst case
+# past the ingress's 60 s (config.py, the statement time limit).
+# own: lifecycle events on the app's own secrets. These change who can sign in (or how the
+# app reaches Redis/PG) at the next restart, so they are surfaced on their own.
+# recent: the newest events, without the lookups this app makes to draw its screens. Opening
+# the overview records one list, and one inspect per path, which alone would fill the list.
+# Only those go: this app's reveals, writes and refusals stay, and so does every lookup by
+# someone else. `is not true`, because a NULL operation or provenance makes the condition
+# NULL, and `not (...)` would drop such a row.
+_EVENT_LISTS_SQL = """
+with own as (
+    select 'own' as list, count(*) over ()::int as total, *
+    from vault_audit.audit_events
+    where is_lifecycle and split_part(secret_path, '/', 2) = %(own_service)s
+    order by occurred_at desc, stream_entry_id desc
+    limit %(own_limit)s
+),
+recent as (
+    select 'recent' as list, null::int as total, *
+    from vault_audit.audit_events
+    where (event_type = 'read_access' and provenance = %(admin_provenance)s
+           and operation = any(%(lookup_operations)s)) is not true
+    order by occurred_at desc, stream_entry_id desc
+    limit %(recent_limit)s
+)
+select list, total, stream_entry_id, occurred_at, event_type, operation, secret_path, prefix,
+       version, actor, provenance
+from (select * from own union all select * from recent) as listed
+order by list, occurred_at desc, stream_entry_id desc
 """

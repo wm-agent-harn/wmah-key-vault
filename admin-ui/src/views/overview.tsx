@@ -1,14 +1,28 @@
-import { useQuery, type UseQueryResult } from "@tanstack/react-query"
+import * as React from "react"
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query"
 import { TriangleAlertIcon } from "lucide-react"
 
-import { LatestReplicated } from "@/components/audit-histogram"
+import { ActivityChart } from "@/components/activity-chart"
+import { LatestReplicated, stepLabel } from "@/components/audit-histogram"
 import { ErrorAlert } from "@/components/error-alert"
+import { EventList } from "@/components/event-list"
 import { PageHeader, RefreshButton } from "@/components/page-header"
+import {
+  CustomPeriodForm,
+  PeriodButtons,
+  usePeriod,
+} from "@/components/period-picker"
 import { Sparkline } from "@/components/sparkline"
 import { Status, type StatusKind } from "@/components/status"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -25,19 +39,28 @@ import {
 } from "@/components/ui/table"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import type { AuditBuckets, MasterKeySource, Overview } from "@/lib/api-types"
-import { presetOf, resolvePreset } from "@/lib/audit-range"
+import {
+  describeWindow,
+  histogramBucketSeconds,
+  presetOf,
+  rangeLabel,
+  resolveWindow,
+  type AuditRange,
+  type AuditWindow,
+} from "@/lib/audit-range"
 import {
   ACCESS_RETENTION_DAYS,
   DISPLAY_TIME_ZONE_TAG,
   LEDGER_SERIES_PRESET,
+  OVERVIEW_DEFAULT_PRESET,
+  OVERVIEW_PRESETS,
   OVERVIEW_WINDOW_HOURS,
 } from "@/lib/constants"
-import { formatTimestamp } from "@/lib/format"
 import { LEDGER_ROWS, ledgerVerdict, type LedgerRow } from "@/lib/ledger"
 import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
-import { routeHref, secretRefFromPath } from "@/lib/route"
-import { useApi } from "@/session"
+import { routeHref } from "@/lib/route"
+import { useApi, useSession } from "@/session"
 
 const KEY_SOURCE_LABEL: Record<MasterKeySource, string> = {
   file: "파일 (플랫폼 credential)",
@@ -52,7 +75,9 @@ const KEY_SOURCE_STATUS: Record<MasterKeySource, StatusKind> = {
   disabled: "warning",
 }
 
-function InventoryFigures({ inventory }: { inventory: Overview["inventory"] }) {
+// What Redis holds now, not a count rebuilt from the audit log, and the key it is read with.
+function Figures({ data }: { data: Overview }) {
+  const { inventory, master_key_source: keySource } = data
   const figures = [
     { kpi: "secrets", value: inventory.secrets, label: "경로" },
     { kpi: "services", value: inventory.services, label: "서비스" },
@@ -65,43 +90,103 @@ function InventoryFigures({ inventory }: { inventory: Overview["inventory"] }) {
     { kpi: "own-secrets", value: inventory.own_secrets, label: "자기 시크릿" },
   ]
   return (
-    <dl
-      data-testid="inventory-figures"
-      className="flex flex-wrap gap-x-8 gap-y-3"
-    >
-      {figures.map((figure) => (
-        // The label is first for a screen reader, under the number on screen.
-        <div key={figure.kpi} className="flex flex-col-reverse">
-          <dt className="text-xs text-muted-foreground">{figure.label}</dt>
-          <dd
-            className="text-2xl font-semibold tabular-nums"
-            data-kpi={figure.kpi}
-          >
-            {figure.value}
-          </dd>
-        </div>
-      ))}
-    </dl>
+    <Card size="sm">
+      <CardContent>
+        <dl
+          data-testid="overview-figures"
+          className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3 xl:grid-cols-6"
+        >
+          {figures.map((figure) => (
+            // The label is first for a screen reader, under the number on screen.
+            <div key={figure.kpi} className="flex flex-col-reverse">
+              <dt className="text-xs text-muted-foreground">{figure.label}</dt>
+              <dd
+                className="text-2xl font-semibold tabular-nums"
+                data-kpi={figure.kpi}
+              >
+                {figure.value}
+              </dd>
+            </div>
+          ))}
+          <div className="flex flex-col-reverse">
+            <dt className="text-xs text-muted-foreground">
+              마스터 키 · {KEY_SOURCE_LABEL[keySource]}
+            </dt>
+            <dd className="flex min-h-8 items-center">
+              <Status kind={KEY_SOURCE_STATUS[keySource]}>
+                <span
+                  className="font-mono text-base"
+                  data-kpi="master-key-source"
+                >
+                  {keySource}
+                </span>
+              </Status>
+            </dd>
+          </div>
+        </dl>
+      </CardContent>
+    </Card>
   )
 }
 
 // The ledger's sparklines: the whole audit projection over this preset, in its steps.
 const SERIES_PRESET = presetOf(LEDGER_SERIES_PRESET)
 
-type Series = UseQueryResult<AuditBuckets>
+// One read of a period: the window it was resolved to then, when that was, and the counts —
+// null when the window is not drawn (histogramBucketSeconds), and nothing was asked.
+type PeriodCounts = {
+  window: AuditWindow
+  readAt: number
+  counts: AuditBuckets | null
+}
+
+/**
+ * Every event counted per bucket of a period: PostgreSQL only. Read once per period, like
+ * the rest of the overview, then on 새로고침. Two callers on one period are one read.
+ */
+function usePeriodCounts(range: AuditRange): UseQueryResult<PeriodCounts> {
+  const api = useApi()
+  const limits = useSession().audit_limits
+  return useQuery({
+    queryKey: queryKeys.overviewCounts(range),
+    queryFn: async (): Promise<PeriodCounts> => {
+      // The window is resolved when the read is made, never while rendering.
+      const readAt = Date.now()
+      const window = resolveWindow(range, readAt)
+      const step = histogramBucketSeconds(window, limits)
+      const { since, until } = window
+      const counts =
+        step === null
+          ? null
+          : await api.auditBuckets(
+              { ...EMPTY_AUDIT_FILTERS, since, until },
+              step
+            )
+      return { window, readAt, counts }
+    },
+    staleTime: Infinity,
+    gcTime: Infinity,
+    // As the audit histogram does: the last period's counts stay, marked, until the new
+    // ones land.
+    placeholderData: keepPreviousData,
+  })
+}
+
+type Series = UseQueryResult<PeriodCounts>
 
 function SeriesCell({ row, series }: { row: LedgerRow; series: Series }) {
   const count = row.series
-  if (count === undefined || !series.isSuccess) {
+  const counts = series.data?.counts ?? null
+  if (count === undefined || counts === null) {
     return <span className="text-muted-foreground">—</span>
   }
-  const values = series.data.buckets.map((bucket) => bucket[count])
+  const values = counts.buckets.map((bucket) => bucket[count])
   return (
     <span className="inline-flex items-center justify-end gap-2">
       <Sparkline
         values={values}
         spanLabel={SERIES_PRESET.label}
-        stepSeconds={series.data.bucket_seconds}
+        stepSeconds={counts.bucket_seconds}
       />
       <span data-testid={`series-${row.id}`} className="min-w-8">
         {values.reduce((sum, value) => sum + value, 0)}
@@ -236,11 +321,13 @@ function ReadsByProvenance({
 
 function OwnSecretWrites({
   writes,
+  readAt,
 }: {
   writes: Overview["own_secret_writes"]
+  readAt: number
 }) {
   return (
-    <Card data-testid="own-secret-writes">
+    <Card size="sm" data-testid="own-secret-writes">
       <CardHeader>
         <CardTitle>
           <Status kind="warning">
@@ -253,7 +340,7 @@ function OwnSecretWrites({
         </CardTitle>
         <CardDescription>
           관리 앱 자신의 시크릿(*/wmah-vault-admin/*) 변경 — 앱이 재시작할 때
-          로그인·연결 설정이 바뀝니다.
+          로그인·연결 설정이 바뀝니다. 시각 {DISPLAY_TIME_ZONE_TAG}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -262,83 +349,147 @@ function OwnSecretWrites({
             기록된 변경이 없습니다.
           </p>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>시각 {DISPLAY_TIME_ZONE_TAG}</TableHead>
-                <TableHead>이벤트</TableHead>
-                <TableHead>경로</TableHead>
-                <TableHead>버전</TableHead>
-                <TableHead>actor</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {writes.recent.map((row) => (
-                <TableRow
-                  key={`${row.occurred_at}-${row.secret_path}-${row.version}`}
-                  data-own-secret="true"
-                >
-                  <TableCell>{formatTimestamp(row.occurred_at)}</TableCell>
-                  <TableCell>{row.event_type}</TableCell>
-                  <TableCell className="font-mono">
-                    <a
-                      className="underline-offset-4 hover:underline"
-                      href={routeHref({
-                        name: "secret",
-                        secret: secretRefFromPath(row.secret_path),
-                      })}
-                    >
-                      {row.secret_path}
-                    </a>
-                  </TableCell>
-                  <TableCell className="font-mono">
-                    {row.version ?? "—"}
-                  </TableCell>
-                  <TableCell>{row.actor ?? "—"}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <EventList
+            readAt={readAt}
+            linkPaths
+            events={writes.recent.map((row) => ({
+              ...row,
+              key: `${row.occurred_at}-${row.secret_path}-${row.version}`,
+              operation: null,
+              path: row.secret_path,
+              prefix: null,
+            }))}
+          />
         )}
       </CardContent>
     </Card>
   )
 }
 
-function OverviewBody({ data, series }: { data: Overview; series: Series }) {
+function RecentEvents({
+  events,
+  readAt,
+}: {
+  events: Overview["recent_events"]
+  readAt: number
+}) {
+  return (
+    <Card size="sm" data-testid="recent-events">
+      <CardHeader>
+        <CardTitle>최근 감사 이벤트</CardTitle>
+        <CardDescription>
+          관리 앱이 화면을 그리려고 한 목록·조회는 뺐습니다. 시각{" "}
+          {DISPLAY_TIME_ZONE_TAG}
+        </CardDescription>
+        <CardAction>
+          <a
+            className="text-sm text-link underline underline-offset-4"
+            href={routeHref({ name: "audit" })}
+          >
+            감사에서 보기
+          </a>
+        </CardAction>
+      </CardHeader>
+      <CardContent>
+        {events.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            기록된 이벤트가 없습니다.
+          </p>
+        ) : (
+          <EventList
+            readAt={readAt}
+            events={events.map((event) => ({
+              ...event,
+              key: event.stream_entry_id,
+              path: event.secret_path,
+              version: null,
+            }))}
+          />
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+/** 읽기와 변경 for the period chosen in the header. */
+function Activity({ activity, series }: { activity: Series; series: Series }) {
+  const limits = useSession().audit_limits
+  const { data } = activity
+  // Where no chart is drawn (none was asked for, or its read failed) the freshness line
+  // stays: the ledger's 7일 read carries the same latest replicated event (runbook: 신선도).
+  const freshness =
+    data?.counts == null && !activity.isPending
+      ? (series.data?.counts ?? null)
+      : null
+  const enter = useEnterAfterLoad(activity.isPending)
+  return (
+    <Card size="sm" data-testid="activity">
+      <CardHeader>
+        <CardTitle>읽기와 변경</CardTitle>
+        <CardDescription>
+          {data === undefined
+            ? "모든 경로의 읽기와 변경"
+            : `${rangeLabel(data.window.range)} · ${describeWindow(data.window)}${
+                data.counts === null
+                  ? ""
+                  : ` · 막대 하나 ${stepLabel(data.counts.bucket_seconds)}`
+              }`}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {activity.isPending && <Skeleton className="h-56 w-full" />}
+        {activity.isError && <ErrorAlert error={activity.error} />}
+        {data !== undefined && (
+          <div {...enter}>
+            {data.counts === null ? (
+              <p data-testid="activity-hidden" className="text-sm">
+                since 가 비어 있거나 기간이 {limits.bucket_min_seconds}초보다
+                짧아 그래프를 그리지 않습니다.
+              </p>
+            ) : (
+              <ActivityChart
+                data={data.counts}
+                readAt={data.readAt}
+                stale={activity.isPlaceholderData}
+              />
+            )}
+          </div>
+        )}
+        {freshness !== null && (
+          <LatestReplicated at={freshness.latest_event_at} />
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function OverviewBody({
+  data,
+  readAt,
+  series,
+  activity,
+}: {
+  data: Overview
+  readAt: number
+  series: Series
+  activity: Series
+}) {
   return (
     <div className="flex flex-col gap-4">
-      <p className="flex flex-wrap items-center gap-2 text-sm">
-        <Status kind={KEY_SOURCE_STATUS[data.master_key_source]}>
-          마스터 키
-        </Status>
-        <span className="font-mono" data-kpi="master-key-source">
-          {data.master_key_source}
-        </span>
-        <span className="text-muted-foreground">
-          {KEY_SOURCE_LABEL[data.master_key_source]}
-        </span>
-      </p>
+      <Figures data={data} />
 
-      <Card size="sm">
-        <CardHeader>
-          <CardTitle>인벤토리</CardTitle>
-          <CardDescription>
-            Redis 인벤토리 기준 — 감사 로그 재구성이 아님
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <InventoryFigures inventory={data.inventory} />
-        </CardContent>
-      </Card>
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <Activity activity={activity} series={series} />
+        <RecentEvents events={data.recent_events} readAt={readAt} />
+      </div>
 
       <Card size="sm">
         <CardHeader>
           <CardTitle>점검 원장</CardTitle>
           <CardDescription>
-            판정은 최근 {OVERVIEW_WINDOW_HOURS}시간 수치로 내립니다.{" "}
-            {SERIES_PRESET.label} 칸은 {SERIES_PRESET.label} 추이와 그 합계,
-            전체는 PostgreSQL 감사 투영에 남은 모든 행입니다.
+            판정은 선택한 기간과 관계없이 최근 {OVERVIEW_WINDOW_HOURS}시간
+            수치로 내립니다. {SERIES_PRESET.label} 칸은 {SERIES_PRESET.label}{" "}
+            추이와 그 합계, 전체는 PostgreSQL 감사 투영에 남은 모든 행입니다.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
@@ -352,29 +503,38 @@ function OverviewBody({ data, series }: { data: Overview; series: Series }) {
             복제한 행이 더해질 수 있습니다. 링크가 없는 행은 감사 검색에 같은
             조건이 없습니다.
           </p>
-          {series.isError && <ErrorAlert error={series.error} />}
-          {series.isSuccess && (
-            <LatestReplicated at={series.data.latest_event_at} />
+          {/* On one period the chart above is the same read, and says so already. */}
+          {series.isError && series.error !== activity.error && (
+            <ErrorAlert error={series.error} />
           )}
         </CardContent>
       </Card>
 
-      <OwnSecretWrites writes={data.own_secret_writes} />
-
-      <Card size="sm">
-        <CardHeader>
-          <CardTitle>출처별 읽기 접근 (전체)</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ReadsByProvenance rows={data.read_access_by_provenance} />
-        </CardContent>
-      </Card>
+      <div className="grid items-start gap-4 xl:grid-cols-2">
+        <OwnSecretWrites writes={data.own_secret_writes} readAt={readAt} />
+        <Card size="sm">
+          <CardHeader>
+            <CardTitle>출처별 읽기 접근 (전체)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ReadsByProvenance rows={data.read_access_by_provenance} />
+          </CardContent>
+        </Card>
+      </div>
     </div>
   )
 }
 
+const LEDGER_RANGE: AuditRange = { kind: "preset", id: LEDGER_SERIES_PRESET }
+
 export function OverviewView() {
   const api = useApi()
+  const queryClient = useQueryClient()
+  const [range, setRange] = React.useState<AuditRange>({
+    kind: "preset",
+    id: OVERVIEW_DEFAULT_PRESET,
+  })
+  const period = usePeriod(range, setRange)
   // Read once per session, then on 새로고침 or after a change made here (lib/query.ts).
   const overview = useQuery({
     queryKey: queryKeys.overview,
@@ -382,37 +542,46 @@ export function OverviewView() {
     staleTime: Infinity,
     gcTime: Infinity,
   })
-  // The ledger's sparklines: PostgreSQL only, read with the overview and on its 새로고침.
-  // The window is resolved when the read is made, never while rendering.
-  const series = useQuery({
-    queryKey: queryKeys.overviewSeries,
-    queryFn: () =>
-      api.auditBuckets(
-        {
-          ...EMPTY_AUDIT_FILTERS,
-          ...resolvePreset(LEDGER_SERIES_PRESET, Date.now()),
-        },
-        SERIES_PRESET.stepSeconds
-      ),
-    staleTime: Infinity,
-    gcTime: Infinity,
-  })
+  // The ledger's sparklines, whatever the period, and the chart's: read with the overview
+  // and on its 새로고침, adding nothing to the vault's audit stream.
+  const series = usePeriodCounts(LEDGER_RANGE)
+  const activity = usePeriodCounts(range)
   const enter = useEnterAfterLoad(overview.isPending)
+
+  function refresh() {
+    // A period read before and not on show would come back older than 마지막 읽음 says.
+    queryClient.removeQueries({
+      queryKey: queryKeys.overviewCounts(),
+      type: "inactive",
+    })
+    void queryClient.refetchQueries({
+      queryKey: queryKeys.overview,
+      type: "active",
+    })
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
         title="개요"
         description="다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
       >
+        <PeriodButtons period={period} presets={OVERVIEW_PRESETS} />
         <RefreshButton
-          onRefresh={() => {
-            void overview.refetch()
-            void series.refetch()
-          }}
-          fetching={overview.isFetching || series.isFetching}
+          onRefresh={refresh}
+          fetching={
+            overview.isFetching || series.isFetching || activity.isFetching
+          }
           readAt={overview.dataUpdatedAt}
         />
       </PageHeader>
+      {period.customOpen && (
+        <Card size="sm">
+          <CardContent>
+            <CustomPeriodForm period={period} />
+          </CardContent>
+        </Card>
+      )}
       {overview.isPending && <Skeleton className="h-48 w-full" />}
       {overview.isError && <ErrorAlert error={overview.error} />}
       {overview.isSuccess && overview.data.master_key_source === "disabled" && (
@@ -428,7 +597,12 @@ export function OverviewView() {
       {overview.isSuccess && (
         // The body's container fades in, never a graph in it.
         <div {...enter}>
-          <OverviewBody data={overview.data} series={series} />
+          <OverviewBody
+            data={overview.data}
+            readAt={overview.dataUpdatedAt}
+            series={series}
+            activity={activity}
+          />
         </div>
       )}
     </div>
