@@ -864,6 +864,7 @@ def create_app(
             "audit_window": recorded["window"],
             "read_access_by_provenance": recorded["read_access_by_provenance"],
             "own_secret_writes": recorded["own_secret_writes"],
+            "recent_events": recorded["recent_events"],
         }
 
     if config.ui_dist is not None:

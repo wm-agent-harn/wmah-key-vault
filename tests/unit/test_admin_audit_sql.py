@@ -78,7 +78,7 @@ def test_every_statement_is_a_select() -> None:
         "_LATEST_EVENT_SQL",
         "_OVERVIEW_COUNTS_SQL",
         "_PROVENANCE_TOP_SQL",
-        "_OWN_SECRET_WRITES_SQL",
+        "_EVENT_LISTS_SQL",
         "_STATEMENT_TIMEOUT_SQL",
     } <= constants.keys()
     for name, text in constants.items():

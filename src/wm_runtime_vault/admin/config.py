@@ -123,6 +123,9 @@ AUDIT_PAGE_DEFAULT_LIMIT = 50
 AUDIT_PAGE_MAX_LIMIT = 200
 OWN_SECRET_RECENT_LIMIT = 20
 PROVENANCE_TOP_LIMIT = 4
+RECENT_EVENTS_LIMIT = 6
+# The lookups this app makes to draw its own screens (read_access operations).
+ADMIN_LOOKUP_OPERATIONS = ("list", "inspect")
 # The window behind every "(24h)" figure: [counted_at - 24h, counted_at), counted_at being
 # PostgreSQL's now() cut to the second and served with the figures (/overview
 # audit_counted_at, audit_window). ops-console's vault read-model counts from

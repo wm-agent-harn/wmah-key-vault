@@ -50,13 +50,16 @@ from tests.integration._docker_lane import (  # noqa: E402
 )
 from wm_runtime_vault.admin.app import create_app  # noqa: E402
 from wm_runtime_vault.admin.audit_pg import (  # noqa: E402
+    _EVENT_LISTS_SQL,
     _OVERVIEW_COUNTS_SQL,
     AuditBucketsQuery,
     AuditFilters,
     AuditReader,
 )
 from wm_runtime_vault.admin.config import (  # noqa: E402
+    ADMIN_LOOKUP_OPERATIONS,
     ADMIN_PROVENANCE,
+    ADMIN_SERVICE_SEGMENT,
     API_PREFIX,
     AUDIT_BUCKET_MIN_SECONDS,
     AUDIT_BUCKETS_MAX,
@@ -65,7 +68,9 @@ from wm_runtime_vault.admin.config import (  # noqa: E402
     DATABASE_URL_ENV,
     DEFAULT_AUDIT_STATEMENT_TIMEOUT_MS,
     OVERVIEW_WINDOW_HOURS,
+    OWN_SECRET_RECENT_LIMIT,
     PG_STATEMENT_TIMEOUT_MAX_MS,
+    RECENT_EVENTS_LIMIT,
 )
 
 POSTGRES_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_POSTGRES_IMAGE", "postgres:17")
@@ -361,6 +366,21 @@ def test_overview_counts_secrets_from_redis_and_ports_the_audit_kpis(
     assert [(w["secret_path"], w["actor"], w["event_type"]) for w in own["recent"]] == [
         (OWN, "bob", "secret_write")
     ]
+    # The newest first, 5-0 (this app's own list) left out; the CLI's list, 4-0, stays, and
+    # so do this app's reveal and changes.
+    assert [event["stream_entry_id"] for event in body["recent_events"]] == [
+        "8-0", "7-0", "6-0", "4-0", "3-0", "2-0",
+    ]
+    assert body["recent_events"][3] == {
+        "stream_entry_id": "4-0",
+        "event_type": "read_access",
+        "operation": "list",
+        "occurred_at": body["recent_events"][3]["occurred_at"],
+        "secret_path": None,
+        "prefix": "prod/wmah-data",
+        "actor": None,
+        "provenance": None,
+    }
     # The Redis half is an inventory read like any other: one list, one inspect per path.
     new = redis_backend.entries()[before:]
     assert [e["operation"] for e in new] == ["list", "inspect", "inspect", "inspect"]
@@ -558,7 +578,9 @@ BUCKET_WINDOWS = [
 NON_TIME_FILTERS = [
     params for params, _ in SEARCH_FILTER_CASES if not {"since", "until"} & params.keys()
 ]
-BUCKET_COUNTS = ("events", "denied", "decrypt_failures", "read_access", "keyless")
+BUCKET_COUNTS = (
+    "events", "denied", "decrypt_failures", "read_access", "keyless", "reads", "changes",
+)
 
 
 def _buckets(client: AdminClient, route: str = BUCKETS, **params: Any) -> dict[str, Any]:
@@ -626,18 +648,18 @@ def test_audit_buckets_split_and_zero_fill(
     # Contiguous starts from since, each one present whether or not a row falls in it.
     starts = [datetime.fromisoformat(bucket["start"]) for bucket in body["buckets"]]
     assert starts == [since + index * step for index in range(10)]
-    # (events, denied, decrypt_failures, read_access, keyless) per bar; a start is inclusive.
+    # BUCKET_COUNTS per bar; a start is inclusive.
     assert [tuple(bucket[name] for name in BUCKET_COUNTS) for bucket in body["buckets"]] == [
-        (0, 0, 0, 0, 0),
-        (2, 0, 0, 0, 0),  # 2-0 and 1-0, at TIE
-        (1, 0, 1, 0, 0),  # this test's decrypt failure
-        (0, 0, 0, 0, 0),
-        (1, 0, 0, 1, 0),  # 3-0, a keyed reveal
-        (1, 0, 0, 1, 1),  # 4-0, the CLI's keyless list (provenance NULL)
-        (1, 0, 0, 1, 0),  # 5-0, this app's keyless list — not counted as keyless
-        (1, 0, 0, 1, 0),  # 6-0
-        (1, 1, 0, 0, 0),  # 7-0, permission_denied
-        (1, 0, 0, 0, 0),  # 8-0
+        (0, 0, 0, 0, 0, 0, 0),
+        (2, 0, 0, 0, 0, 0, 2),  # 2-0 and 1-0, at TIE
+        (1, 0, 1, 0, 0, 0, 0),  # this test's decrypt failure, no read though its operation is
+        (0, 0, 0, 0, 0, 0, 0),
+        (1, 0, 0, 1, 0, 0, 0),  # 3-0, a keyed reveal — no value read by a program
+        (1, 0, 0, 1, 1, 0, 0),  # 4-0, the CLI's keyless list (provenance NULL)
+        (1, 0, 0, 1, 0, 0, 0),  # 5-0, this app's keyless list — not counted as keyless
+        (1, 0, 0, 1, 0, 1, 0),  # 6-0, a value read
+        (1, 1, 0, 0, 0, 0, 0),  # 7-0, permission_denied
+        (1, 0, 0, 0, 0, 0, 1),  # 8-0
     ]
     # The newest row replicated at all, whatever the window: 8-0.
     assert datetime.fromisoformat(body["latest_event_at"]) == ROWS[0][2]
@@ -947,6 +969,105 @@ def test_path_series_sums_to_the_search_counts(
             _delete_rows(connection, SERIES_ROWS)
     # Not vacuous: both counts were compared on rows that exist.
     assert totals["reads"] > 0 and totals["changes"] > 0, totals
+
+
+def test_bucket_reads_and_changes_are_the_path_series_summed(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The overview's chart and the inventory's 7일 활동 name the same two counts.
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            _insert(connection, SERIES_ROWS)
+            with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+                client = AdminClient(base_url).signed_in()
+                buckets = _buckets(client, **SERIES_WINDOW)["buckets"]
+                paths = _buckets(client, PATH_SERIES, **SERIES_WINDOW)["paths"]
+        finally:
+            _delete_rows(connection, SERIES_ROWS)
+    for name, expected in (("reads", [2, 1, 1, 1]), ("changes", [2, 1, 0, 1])):
+        summed = [sum(column) for column in zip(*(series[name] for series in paths))]
+        assert [bucket[name] for bucket in buckets] == summed == expected, name
+
+
+RECENT_AT = NOW + timedelta(hours=1)  # newer than every other row
+RECENT_PATH = "test/recent/EVENT"
+
+
+def _recent_rows(
+    kinds: list[tuple[str, str, str | None, str | None]],
+) -> list[tuple[Any, ...]]:
+    """(id, event type, provenance, operation) as rows a second apart, the first the newest.
+    The secret_* events are lifecycle events, as the sink records them."""
+    return [
+        (
+            entry, action, RECENT_AT - timedelta(seconds=index), RECENT_PATH, None, provenance,
+            operation, None, None, "ok", action.startswith("secret_"), None, None,
+        )
+        for index, (entry, action, provenance, operation) in enumerate(kinds)
+    ]
+
+
+def test_recent_events_leave_out_only_this_apps_own_lookups(audit_db: dict[str, Any]) -> None:
+    own = [
+        (f"recent-own-{index}", "read_access", ADMIN_PROVENANCE, operation)
+        for index, operation in enumerate(("list", "inspect") * RECENT_EVENTS_LIMIT)
+    ]
+    kept = [
+        ("recent-reveal", "read_access", ADMIN_PROVENANCE, "reveal"),
+        ("recent-refusal", "permission_denied", ADMIN_PROVENANCE, "inspect"),
+        # NULL in either column: a condition that is NULL must not drop the row.
+        ("recent-cli-list", "read_access", None, "list"),
+        ("recent-no-operation", "read_access", ADMIN_PROVENANCE, None),
+        ("recent-runner", "read_access", "batch_bootstrap", "inspect"),
+        ("recent-write", "secret_write", ADMIN_PROVENANCE, None),
+        ("recent-seventh", "read_access", "batch_bootstrap", "read"),
+    ]
+    assert len(kept) == RECENT_EVENTS_LIMIT + 1
+    rows = _recent_rows(own + kept)
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            _insert(connection, rows)
+            body = asyncio.run(AuditReader(audit_db["dsn"]).overview())
+        finally:
+            _delete_rows(connection, rows)
+    assert [event["stream_entry_id"] for event in body["recent_events"]] == [
+        entry for entry, *_ in kept[:RECENT_EVENTS_LIMIT]
+    ]
+
+
+def test_the_event_lists_of_an_empty_table_are_empty(audit_db: dict[str, Any]) -> None:
+    # The statement: emptied inside a transaction that is rolled back, as the counts test
+    # above. overview(): on a copy of the migrated database that holds no row at all, which
+    # the reader can only see committed — the own writes' total then falls back to 0.
+    params = {
+        "own_service": ADMIN_SERVICE_SEGMENT,
+        "own_limit": OWN_SECRET_RECENT_LIMIT,
+        "admin_provenance": ADMIN_PROVENANCE,
+        "lookup_operations": list(ADMIN_LOOKUP_OPERATIONS),
+        "recent_limit": RECENT_EVENTS_LIMIT,
+    }
+    with psycopg.connect(audit_db["dsn"], row_factory=psycopg.rows.dict_row) as connection:
+        try:
+            connection.execute("delete from vault_audit.audit_events")
+            rows = connection.execute(_EVENT_LISTS_SQL, params).fetchall()
+        finally:
+            connection.rollback()
+    assert rows == []
+
+    empty = f"{DATABASE}_empty"
+    maintenance = audit_db["superuser_dsn"].rsplit("/", 1)[0] + "/postgres"
+    with psycopg.connect(maintenance, autocommit=True) as connection:
+        connection.execute(f"create database {empty} template {DATABASE}")
+    try:
+        dsn = audit_db["dsn"].rsplit("/", 1)[0] + f"/{empty}"
+        with psycopg.connect(dsn, autocommit=True) as connection:
+            connection.execute("delete from vault_audit.audit_events")
+        body = asyncio.run(AuditReader(dsn).overview())
+    finally:
+        with psycopg.connect(maintenance, autocommit=True) as connection:
+            connection.execute(f"drop database if exists {empty} with (force)")
+    assert body["own_secret_writes"] == {"total": 0, "recent": []}
+    assert body["recent_events"] == []
 
 
 DST_READ_PATH = "test/dst/SERIES"
