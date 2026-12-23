@@ -304,7 +304,9 @@ test.describe("list reads are kept for the session", () => {
     const since = Date.now()
     await go(page, "인벤토리")
     await expect(row).toBeVisible()
-    await expect(row).toContainText(`활성 ${inactive.version}`)
+    // 활성, without the version's ID: the inventory leaves it to the secret's page (#126).
+    await expect(row.locator('[data-status="active"]')).toHaveText("활성")
+    await expect(row).not.toContainText(inactive.version)
     await settle(page)
     expect(pathSeriesReads(traffic, since)).toBe(1)
     await go(page, "개요")
@@ -323,7 +325,9 @@ test.describe("list reads are kept for the session", () => {
     await enterInventory(page)
     await expandGroupOf(page, toSwitchOff)
     const row = page.locator(`tr[data-path="${toSwitchOff}"]`)
-    await expect(row).toContainText(`활성 ${active.version}`)
+    // 활성, without the version's ID: the inventory leaves it to the secret's page (#126).
+    await expect(row.locator('[data-status="active"]')).toHaveText("활성")
+    await expect(row).not.toContainText(active.version)
 
     await row.getByRole("link").click()
     await page.getByRole("button", { name: "끄기", exact: true }).click()

@@ -50,7 +50,8 @@ export type SizerActivity =
 export type InventorySizer = {
   // 경로: what PathText draws.
   paths: string[]
-  // 상태: the active badge, and the own-secret badge beside it in the same wrapping line.
+  // 상태: the active badge, drawn without the version's ID, and the own-secret badge beside
+  // it in the same wrapping line.
   statuses: { activeVersion: string | null; ownSecret: boolean }[]
   activity: SizerActivity[]
   versionCounts: number[]
@@ -103,15 +104,15 @@ export function inventorySizer(
       })
   return {
     paths: [...new Set(secrets.map((secret) => widthShape(secret.path)))],
+    // The badge is as wide for every active version (views/inventory.tsx draws no ID), so
+    // only whether there is one, and the own-secret badge, set the line's width.
     statuses: oneOfEach(
       secrets.map((secret) => ({
-        activeVersion:
-          secret.active_version === null
-            ? null
-            : widthShape(secret.active_version),
+        activeVersion: secret.active_version,
         ownSecret: secret.own_secret,
       })),
-      (status) => JSON.stringify([status.activeVersion, status.ownSecret])
+      (status) =>
+        JSON.stringify([status.activeVersion !== null, status.ownSecret])
     ),
     // 「7일 읽힘 없음」 is drawn on a path with no read, so a 0 is a width of its own.
     activity: oneOfEach(activityLines, (line) => {
