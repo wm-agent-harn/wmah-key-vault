@@ -60,8 +60,8 @@ describe("widthShape", () => {
   })
 
   it("tells apart what Chromium wraps differently: '-' before a letter, before a digit", () => {
-    // a-b may wrap after the '-', _-1 may not: a minus sign.
-    expect(widthShape("x/a-b")).not.toBe(widthShape("x/a-1"))
+    // _-b may wrap after the '-', _-1 may not: a minus sign.
+    expect(widthShape("x/_-b")).not.toBe(widthShape("x/_-1"))
     expect(widthShape("x/_-1")).toBe("a/_-0")
   })
 
