@@ -26,6 +26,10 @@ export const ADMIN_PROVENANCE = "admin_ui"
 // The service segment of the app's own secrets (`<env>/wmah-vault-admin/<NAME>`): a write
 // there takes effect when the app restarts.
 export const OWN_SERVICE_SEGMENT = "wmah-vault-admin"
+// The overview's latest events: how many, and the lookups this app makes to draw its own
+// screens, which that list leaves out (RECENT_EVENTS_LIMIT, ADMIN_LOOKUP_OPERATIONS).
+export const RECENT_EVENTS_LIMIT = 6
+export const ADMIN_LOOKUP_OPERATIONS = ["list", "inspect"] as const
 
 export const REVEAL_REASON_MAX_LENGTH = 500
 export const AUDIT_PAGE_MAX_LIMIT = 200
@@ -92,6 +96,10 @@ export const CUSTOM_BUCKETS_MAX = 48
 
 // The window behind the overview ledger's sparklines, read in that preset's steps.
 export const LEDGER_SERIES_PRESET: AuditPresetId = "7d"
+// The periods the overview's 읽기와 변경 offers besides 직접 지정, and the one it opens on: the
+// ledger's, so the two are one read.
+export const OVERVIEW_PRESETS: readonly AuditPresetId[] = ["24h", "7d"]
+export const OVERVIEW_DEFAULT_PRESET: AuditPresetId = LEDGER_SERIES_PRESET
 
 // The inventory's 7일 활동 spark (components/activity-spark.tsx; values
 // from its dataviz pass), in SVG user units, which are CSS px at 1×: a 1-unit bar keeps

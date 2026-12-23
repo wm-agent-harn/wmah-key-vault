@@ -409,7 +409,7 @@ test.describe("overview", () => {
     await expect(own.locator('[data-kpi="own-secret-writes"]')).toHaveText(
       String(SEED_EXPECTED.ownSecretWrites)
     )
-    await expect(own.locator('tr[data-own-secret="true"]')).toHaveCount(
+    await expect(own.locator("li[data-event]")).toHaveCount(
       SEED_EXPECTED.ownSecretWrites
     )
     await expect(own).toContainText(SEED_PATHS.own)

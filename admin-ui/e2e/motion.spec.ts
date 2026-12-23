@@ -1038,7 +1038,7 @@ test.describe("motion", () => {
     ).toBe(0)
   })
 
-  test("under reduced motion nothing runs in any frame: a route change, a group toggle, a skeleton's release, a held 새로고침, dialogs, a toast after a write and an audit condition change", async ({
+  test("under reduced motion nothing runs in any frame: an overview period change, a route change, a group toggle, a skeleton's release, a held 새로고침, dialogs, a toast after a write and an audit condition change", async ({
     page,
     lane,
   }) => {
@@ -1055,6 +1055,26 @@ test.describe("motion", () => {
     await watchStillness(page)
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     await expect(page.locator(READY.overview)).toBeVisible()
+    await transitionsSettled(page)
+
+    // The chart's last period stays, marked, while another one is read: held here.
+    await stillPhase(page, "overview period change")
+    const counts = await holdReads(
+      page,
+      (url) => url.pathname === AUDIT_BUCKETS_PATH
+    )
+    await page
+      .getByRole("group", { name: "기간" })
+      .getByRole("button", { name: "24시간", exact: true })
+      .click()
+    await expect(page.getByTestId("activity-stale")).toHaveText(
+      STALE_STATUS_TEXT
+    )
+    await sampleHeld(page, "overview period change")
+    await counts.release()
+    await expect(page.getByTestId("activity-chart")).not.toHaveAttribute(
+      "aria-busy"
+    )
 
     await stillPhase(page, "route change")
     await menuLink(page, "인벤토리").click()
@@ -1136,6 +1156,7 @@ test.describe("motion", () => {
 
     const log = await stillLog(page)
     for (const phase of [
+      "overview period change",
       "route change",
       "group toggle",
       "skeleton release",
