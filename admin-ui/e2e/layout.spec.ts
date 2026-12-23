@@ -81,7 +81,12 @@ const OWN_SECRET_ROW_MAX_PX = 57
 const LONG_PATH_ROW_MAX_PX = 73
 // A 1600 px window shows the whole inventory table with production-length keys —
 // the inventory's main column at its wide cap less the menu. It is checked on the
-// lane's own keys, before this file writes its long path.
+// lane's own keys, before this file writes its long path. A production-shaped inventory
+// shows whole from 1440 px since the rows draw no version ID (#126, measured 2026-12-23),
+// but the lane's does not: its group keys, e2e-<12 characters>/<service>, run to 35
+// characters against production's 26, and a group row is one line, so 경로 is about 75 px
+// wider (379 against 307 at 1440 with the inventory spec's paths alone, every other column
+// the same) and the table runs 51 px past the region.
 const FIT_WIDTH = 1600
 // The longest group key production has: prod/wmah-llm-auth-gateway, 26 characters (the dev
 // host's longest, measured 2026-12-12, is prod/wmah-observability at 23). A group row is one
@@ -219,6 +224,15 @@ function isFont(
     (font.familyName.startsWith(familyName) ||
       font.postScriptName.startsWith(postScriptName))
   )
+}
+
+/** The cue a named table region draws at `edge` while columns lie past it
+ * (components/ui/table.tsx). */
+function scrollCue(page: Page, region: Locator, edge: "start" | "end") {
+  return page
+    .locator("[data-slot=table-scroll]")
+    .filter({ has: region })
+    .locator(`[data-slot=scroll-cues] > [data-edge=${edge}]`)
 }
 
 /** Distance between two boxes; negative when they overlap on both axes. */
@@ -372,6 +386,9 @@ test.describe("layout", () => {
       `the lane's longest group key, ${longestKey} (${longestKey.length} characters)`
     ).toBeGreaterThanOrEqual(PRODUCTION_KEY_MAX_CHARS)
     expect(await overflow(), `at ${FIT_WIDTH}px`).toBeLessThanOrEqual(0)
+    // With nothing past either edge, neither is shaded.
+    for (const edge of ["start", "end"] as const)
+      await expect(scrollCue(page, region, edge), edge).toBeHidden()
 
     // Far longer than any production path (prod/wmah-llm-auth-gateway/LAG_PROVIDER_API_KEY)
     // and than every other spec's path, so this row and its group's key decide the table's
@@ -507,6 +524,86 @@ test.describe("layout", () => {
     // A wide window shows the whole table, the long path's group included.
     await page.setViewportSize(WIDE_WINDOW)
     await expect.poll(overflow).toBeLessThanOrEqual(0)
+  })
+
+  test("the inventory region shades the edge its hidden columns lie past, and neither once the table fits (#126)", async ({
+    page,
+    lane,
+  }) => {
+    const region = page.getByRole("region", { name: "인벤토리 표" })
+    const overflow = () =>
+      region.evaluate((element) => element.scrollWidth - element.clientWidth)
+    const start = scrollCue(page, region, "start")
+    const end = scrollCue(page, region, "end")
+    const scrollTo = (at: "start" | "middle" | "end") =>
+      region.evaluate((element, at) => {
+        const most = element.scrollWidth - element.clientWidth
+        element.scrollLeft =
+          at === "start" ? 0 : at === "end" ? most : Math.round(most / 2)
+      }, at)
+
+    // After the test above wrote its long path, a desktop window cannot show the whole
+    // table: it runs past the region's right edge.
+    const [desktop] = WIDTHS
+    await page.setViewportSize({ width: desktop, height: HEIGHT })
+    await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    // Both reads settled: the list and its 7일 활동.
+    await expect(page.getByRole("button", { name: "새로고침" })).toBeEnabled()
+    await expect(page.getByTestId("latest-replicated")).toBeVisible()
+    expect(await overflow(), `at ${desktop}px`).toBeGreaterThan(0)
+
+    // At the start, the right edge alone is shaded.
+    await expect(end).toBeVisible()
+    await expect(start).toBeHidden()
+    // Decorative: out of the accessibility tree, never a focus stop, and every pointer
+    // event goes through to the table.
+    await expect(
+      page
+        .locator("[data-slot=table-scroll]")
+        .filter({ has: region })
+        .locator("[data-slot=scroll-cues]")
+    ).toHaveAttribute("aria-hidden", "true")
+    await expect(end).not.toHaveAttribute("tabindex")
+    await expect(end).toHaveCSS("pointer-events", "none")
+    // Drawn over the cells, the header's own background included: just inside the region's
+    // right edge, the header row is what a pointer reaches, and the cue is drawn above it.
+    const stack = await region.evaluate((element) => {
+      const cue = element.parentElement?.querySelector<HTMLElement>(
+        "[data-slot=scroll-cues] > [data-edge=end]"
+      )
+      const head = element.querySelector("thead tr")
+      if (!cue || !head) return null
+      const box = element.getBoundingClientRect()
+      const row = head.getBoundingClientRect()
+      const x = box.right - 4
+      const y = row.top + row.height / 2
+      const reached = document.elementFromPoint(x, y)
+      cue.style.pointerEvents = "auto"
+      const drawnOnTop = document.elementFromPoint(x, y) === cue
+      cue.style.pointerEvents = ""
+      return { header: Boolean(reached?.closest("thead")), drawnOnTop }
+    })
+    expect(stack).toEqual({ header: true, drawnOnTop: true })
+
+    // Scrolled part of the way, both edges; at the end, the left edge alone.
+    await scrollTo("middle")
+    await expect(start).toBeVisible()
+    await expect(end).toBeVisible()
+    await scrollTo("end")
+    await expect(end).toBeHidden()
+    await expect(start).toBeVisible()
+    await scrollTo("start")
+    await expect(start).toBeHidden()
+    await expect(end).toBeVisible()
+
+    // A wide window shows the whole table: neither edge is shaded, from wherever it was
+    // scrolled to.
+    await scrollTo("middle")
+    await expect(start).toBeVisible()
+    await page.setViewportSize(WIDE_WINDOW)
+    await expect.poll(overflow).toBeLessThanOrEqual(0)
+    await expect(start).toBeHidden()
+    await expect(end).toBeHidden()
   })
 
   test("the inventory's columns stand as at entry with every group open and after 모두 접기, at every desktop width", async ({
