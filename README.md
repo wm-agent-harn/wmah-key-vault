@@ -670,7 +670,9 @@ is opened, so a switch or rollback is decided on current versions. There is no f
 polling or retry. Charts read PostgreSQL only (`GET /vault-admin/api/audit/buckets` and the
 audit search), together with their screen's own read — no extra vault reads. The inventory's
 *7일 활동* column does the same through `GET /vault-admin/api/audit/path-series`, which counts
-each path's reads and changes in PostgreSQL. A revealed value
+each path's reads and changes in PostgreSQL. Choosing another period for the overview's chart
+reads PostgreSQL alone, once per period until 새로고침 or a write, activation or switch-off made
+in the UI. A revealed value
 needs a reason, is held in component state only and is dropped after `REVEAL_AUTO_HIDE_SECONDS`
 (`admin-ui/src/lib/constants.ts`, with every other path, timing and limit; animation
 durations are in the CSS instead, such as `--motion-*` in `admin-ui/src/index.css`).
