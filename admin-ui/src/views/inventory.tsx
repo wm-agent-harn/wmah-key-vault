@@ -57,6 +57,7 @@ import {
   type InventoryActivity,
   type InventoryGroup,
 } from "@/lib/inventory-groups"
+import { inventorySizer, type InventorySizer } from "@/lib/inventory-sizer"
 import { useEnterAfterLoad } from "@/lib/motion"
 import { queryKeys } from "@/lib/query"
 import { routeHref, secretRefFromPath } from "@/lib/route"
@@ -76,6 +77,11 @@ const SORT_ICON = {
   descending: ArrowDownIcon,
   ascending: ArrowUpIcon,
 }
+
+// The cells of the columns whose path row cells differ from the default: a path row's and
+// the column sizer's share them, so the sizer measures what a row draws.
+const PATH_CELL = "pl-8 font-mono whitespace-normal"
+const COUNT_CELL = "text-right tabular-nums"
 
 // A long path may break only after a "/", so the table fits a desktop window without
 // splitting a segment; the text (and the link's name) stays the exact path.
@@ -133,33 +139,44 @@ function ActivityLegend() {
   )
 }
 
+/** An empty box as wide and as tall as a spark. */
+function SparkBox() {
+  return (
+    <span
+      aria-hidden="true"
+      className="shrink-0"
+      style={{ width: ACTIVITY_WIDTH, height: ACTIVITY_HEIGHT }}
+    />
+  )
+}
+
 /**
  * A row's 7일 활동: the spark on its level's scale, the totals beside it, and on a
  * path never read in the window 「7일 읽힘 없음」 — only once the series is read, so the
  * toolbar shows the newest replicated event beside it. `—` when the read failed.
  * While it is made, a still placeholder as wide as the spark and its totals, so the
- * column keeps its width when they land.
+ * column keeps its width when they land. In the column sizer (`sizing`) an empty box
+ * stands in for the spark, which is drawn at one size whatever it shows, so `max` is
+ * not read there.
  */
 function ActivityCell({
   activity,
   max,
   level,
   failed,
+  sizing = false,
 }: {
   activity: Activity | undefined
   max: number
   level: ActivityLevel
   failed: boolean
+  sizing?: boolean
 }) {
   if (failed) return <span className="text-muted-foreground">—</span>
   if (activity === undefined) {
     return (
       <span className="inline-flex items-center gap-2 text-muted-foreground">
-        <span
-          aria-hidden="true"
-          className="shrink-0"
-          style={{ width: ACTIVITY_WIDTH, height: ACTIVITY_HEIGHT }}
-        />
+        <SparkBox />
         <span aria-hidden="true" className="text-xs tabular-nums">
           읽기 … · 변경 …
         </span>
@@ -171,12 +188,16 @@ function ActivityCell({
   const reads = sum(activity.reads)
   return (
     <span className="inline-flex items-center gap-2">
-      <ActivitySpark
-        reads={activity.reads}
-        changes={activity.changes}
-        max={max}
-        level={level}
-      />
+      {sizing ? (
+        <SparkBox />
+      ) : (
+        <ActivitySpark
+          reads={activity.reads}
+          changes={activity.changes}
+          max={max}
+          level={level}
+        />
+      )}
       <span data-testid="activity-totals" className="text-xs tabular-nums">
         읽기 {reads} · 변경 {sum(activity.changes)}
       </span>
@@ -205,6 +226,33 @@ function RowReveal({ children }: { children?: React.ReactNode }) {
   )
 }
 
+/** A path's 상태: its active version, and beside it, for the app's own secrets, when a
+ * change applies. */
+function PathStatus({
+  activeVersion,
+  ownSecret,
+}: {
+  activeVersion: string | null
+  ownSecret: boolean
+}) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      <ActiveBadge activeVersion={activeVersion} />
+      {ownSecret && <OwnSecretBadge />}
+    </div>
+  )
+}
+
+/** Who activated a path's active version, under when. */
+function ActivatedBy({ name }: { name: string }) {
+  return (
+    <div className="text-xs text-muted-foreground">
+      <span className="sr-only">활성화한 사람 </span>
+      {name}
+    </div>
+  )
+}
+
 /**
  * A group's row: the key that opens and closes it, how many paths it holds and how many
  * of them have no active version or an old one. One line by design: nothing in it
@@ -213,6 +261,7 @@ function RowReveal({ children }: { children?: React.ReactNode }) {
 function GroupRow({
   group,
   open,
+  drawn,
   readAt,
   activity,
   failed,
@@ -220,6 +269,8 @@ function GroupRow({
 }: {
   group: InventoryGroup
   open: boolean
+  // Whether its path rows are in the DOM.
+  drawn: boolean
   readAt: number
   activity: InventoryActivity | null
   failed: boolean
@@ -240,14 +291,19 @@ function GroupRow({
       <TableCell>
         <div className="flex items-center gap-2">
           {/* A disclosure in a native table, an ordinary Tab stop; its name is the
-              key. The rows it controls stay in the DOM while closed. Its target fills its
+              key. It names the rows it controls while they are in the DOM, from its first
+              open on (InventoryView), so no id it names is missing. Its target fills its
               row's height, not just the key's line. */}
           <button
             type="button"
             aria-expanded={open}
-            aria-controls={group.secrets
-              .map((secret) => pathRowId(secret.path))
-              .join(" ")}
+            aria-controls={
+              drawn
+                ? group.secrets
+                    .map((secret) => pathRowId(secret.path))
+                    .join(" ")
+                : undefined
+            }
             className="relative inline-flex min-h-6 items-center gap-1 font-mono underline-offset-4 outline-none before:absolute before:inset-x-0 before:-inset-y-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onToggle}
           >
@@ -286,6 +342,82 @@ function GroupRow({
       <TableCell />
       <TableCell />
     </TableRow>
+  )
+}
+
+/**
+ * The column sizer: a row never shown (index.css) whose cells are a path row's cells,
+ * each holding, one per line, a value of every width a path row's cell there can take,
+ * from every path in the inventory (lib/inventory-sizer.ts). A cell's narrowest and
+ * widest are then the largest of the path rows' cells there, so the columns are as wide
+ * as with every path row drawn, and drawing a group's rows at its first open moves none.
+ * It is a <tfoot> of its own: in the body it would be the last row, the one every table
+ * draws without a bottom rule, and the body's row queries would find it. Nothing in it
+ * takes focus, and it is out of the accessibility tree.
+ */
+function ColumnSizer({ sizer }: { sizer: InventorySizer }) {
+  return (
+    <tfoot aria-hidden="true">
+      <tr data-column-sizer="">
+        <TableCell className={PATH_CELL}>
+          <RowReveal>
+            {sizer.paths.map((path) => (
+              <div key={path}>
+                <PathText path={path} />
+              </div>
+            ))}
+          </RowReveal>
+        </TableCell>
+        <TableCell>
+          <RowReveal>
+            {sizer.statuses.map((status, index) => (
+              <PathStatus key={index} {...status} />
+            ))}
+          </RowReveal>
+        </TableCell>
+        <TableCell>
+          <RowReveal>
+            {sizer.activity.map((line, index) => (
+              <div key={index}>
+                <ActivityCell
+                  activity={line.kind === "drawn" ? line.activity : undefined}
+                  max={0}
+                  level="path"
+                  failed={line.kind === "failed"}
+                  sizing
+                />
+              </div>
+            ))}
+          </RowReveal>
+        </TableCell>
+        <TableCell className={COUNT_CELL}>
+          <RowReveal>
+            {sizer.versionCounts.map((count) => (
+              <div key={count}>{count}</div>
+            ))}
+          </RowReveal>
+        </TableCell>
+        <TableCell>
+          <RowReveal>
+            {sizer.activatedAt.map((stamp) => (
+              <div key={stamp}>{stamp}</div>
+            ))}
+            {sizer.activatedBy.map((name) => (
+              <ActivatedBy key={name} name={name} />
+            ))}
+          </RowReveal>
+        </TableCell>
+        <TableCell>
+          <RowReveal>
+            {sizer.ages.map((days) => (
+              <div key={days ?? "none"}>
+                <RotationAge days={days} />
+              </div>
+            ))}
+          </RowReveal>
+        </TableCell>
+      </tr>
+    </tfoot>
   )
 }
 
@@ -337,9 +469,38 @@ export function InventoryView() {
     void getComputedStyle(element).opacity
     element.removeAttribute(INSTANT_ATTR)
   }, [expanded])
+
+  // A group's path rows are in the DOM only while it is open, or once its own toggle has
+  // opened it while the screen is up: drawn closed, the rows of hundreds of paths were
+  // most of what entering the screen cost (#116). Kept after a close, they close and open
+  // again over the group-toggle role as before. 모두 펼치기 draws every group's rows and
+  // 모두 접기 drops them all, so after either the rows drawn are the open groups'. The
+  // column sizer keeps drawing them from moving a column.
+  const [mounted, setMounted] = React.useState<ReadonlySet<string>>(
+    () => new Set()
+  )
+  // A group opened for the first time is drawn closed first, so its rows have a closed
+  // style to open from: its toggle draws them, and the effect below, before the frame is
+  // painted, opens the group once a layout read has given them that style.
+  const firstOpen = React.useRef<string | null>(null)
+  React.useLayoutEffect(() => {
+    const key = firstOpen.current
+    if (key === null) return
+    firstOpen.current = null
+    void table.current?.offsetHeight
+    toggle(key)
+  }, [mounted, toggle])
+  const toggleGroup = (key: string, drawn: boolean) => {
+    setMounted((previous) =>
+      previous.has(key) ? previous : new Set(previous).add(key)
+    )
+    if (drawn) toggle(key)
+    else firstOpen.current = key
+  }
   const setAll = (keys: string[]) => {
     table.current?.setAttribute(INSTANT_ATTR, "")
     setExpanded(keys)
+    setMounted(new Set())
   }
 
   return (
@@ -431,19 +592,21 @@ export function InventoryView() {
             <TableBody>
               {groups.map((group) => {
                 const open = expanded.has(group.key)
+                const drawn = open || mounted.has(group.key)
                 return (
                   <React.Fragment key={group.key}>
                     <GroupRow
                       group={group}
                       open={open}
+                      drawn={drawn}
                       readAt={inventory.dataUpdatedAt}
                       activity={activity}
                       failed={series.isError}
-                      onToggle={() => toggle(group.key)}
+                      onToggle={() => toggleGroup(group.key, drawn)}
                     />
-                    {/* Rendered closed too, so they size the columns and opening a group
-                      moves none; closed, they take no height and no focus. */}
-                    {group.secrets.map((secret) => (
+                    {/* Drawn from the group's first open on; closed, they take no height
+                      and no focus. */}
+                    {(drawn ? group.secrets : []).map((secret) => (
                       <TableRow
                         key={secret.path}
                         id={pathRowId(secret.path)}
@@ -454,7 +617,7 @@ export function InventoryView() {
                         data-collapsed={!open}
                       >
                         {/* Indented to where the key starts, past its chevron. */}
-                        <TableCell className="pl-8 font-mono whitespace-normal">
+                        <TableCell className={PATH_CELL}>
                           <RowReveal>
                             <a
                               className="underline-offset-4 hover:underline"
@@ -469,12 +632,10 @@ export function InventoryView() {
                         </TableCell>
                         <TableCell>
                           <RowReveal>
-                            <div className="flex flex-wrap gap-1">
-                              <ActiveBadge
-                                activeVersion={secret.active_version}
-                              />
-                              {secret.own_secret && <OwnSecretBadge />}
-                            </div>
+                            <PathStatus
+                              activeVersion={secret.active_version}
+                              ownSecret={secret.own_secret}
+                            />
                           </RowReveal>
                         </TableCell>
                         <TableCell>
@@ -487,7 +648,7 @@ export function InventoryView() {
                             />
                           </RowReveal>
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell className={COUNT_CELL}>
                           <RowReveal>{secret.versions.length}</RowReveal>
                         </TableCell>
                         <TableCell>
@@ -496,10 +657,7 @@ export function InventoryView() {
                               column fewer keeps the age column on a desktop screen. */}
                             {formatTimestamp(secret.activated_at)}
                             {secret.activated_by !== null && (
-                              <div className="text-xs text-muted-foreground">
-                                <span className="sr-only">활성화한 사람 </span>
-                                {secret.activated_by}
-                              </div>
+                              <ActivatedBy name={secret.activated_by} />
                             )}
                           </RowReveal>
                         </TableCell>
@@ -520,6 +678,14 @@ export function InventoryView() {
                 )
               })}
             </TableBody>
+            <ColumnSizer
+              sizer={inventorySizer(
+                inventory.data.secrets,
+                activity?.paths,
+                series.isError,
+                inventory.dataUpdatedAt
+              )}
+            />
           </Table>
         </div>
       )}

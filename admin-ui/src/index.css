@@ -308,9 +308,10 @@
    their opacity and bottom border, their cells' padding and height, and each cell's
    row-reveal wrapper, a one-row grid from 0fr to 1fr whose content is clipped with room
    for a focus ring. visibility turns visible as an open starts and collapse as a close
-   ends, so a closed row takes no height, no focus and no place in the accessibility tree,
-   yet still sizes the columns: opening a group moves no column. The group row's own
-   colours and its chevron follow the same role. */
+   ends, so a closed row takes no height, no focus and no place in the accessibility tree.
+   A group's rows are drawn at its first open, closed, then opened (views/inventory.tsx),
+   so that open grows them too; the column sizer below keeps it from moving a column. The
+   group row's own colours and its chevron follow the same role. */
 tr[data-group],
 tr[data-group-of],
 tr[data-group-of] > td,
@@ -355,6 +356,20 @@ tr[data-collapsed="true"] [data-slot="row-reveal"] {
    row is the last one drawn and, like the last row of every table, has no bottom rule. */
 tr[data-group][data-expanded="false"]:not(:has(~ tr[data-group])) {
   border-bottom-width: 0;
+}
+/* The inventory's column sizer (views/inventory.tsx) is never shown: no height, no border,
+   no focus and no place in the accessibility tree. A row with visibility: collapse still
+   sizes the columns, which is all it is there for. */
+tr[data-column-sizer] {
+  visibility: collapse;
+  border-width: 0;
+}
+tr[data-column-sizer] > td {
+  padding-block: 0;
+  height: 0;
+}
+tr[data-column-sizer] [data-slot="row-reveal"] {
+  grid-template-rows: 0fr;
 }
 /* 모두 펼치기 and 모두 접기 (views/inventory.tsx) are instant: every row at once is more
    work than a frame allows at a real inventory's size. */

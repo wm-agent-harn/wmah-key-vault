@@ -205,7 +205,7 @@ test.describe("inventory", () => {
     })
   }
 
-  test("groups every path under its env/service, each group collapsed at first", async ({
+  test("groups every path under its env/service, each group collapsed at first, its rows drawn from its first open", async ({
     page,
     lane,
     stream,
@@ -215,64 +215,72 @@ test.describe("inventory", () => {
     await expect(page.getByTestId("inventory-count")).toHaveText(
       String(paths.length)
     )
-    const shown = await page.evaluate(() => {
-      const rows = [
-        ...document.querySelectorAll<HTMLTableRowElement>("tr[data-path]"),
-      ]
-      return {
-        groups: [
-          ...document.querySelectorAll<HTMLTableRowElement>("tr[data-group]"),
-        ].map((group) => {
-          const toggle = group.querySelector("button[aria-expanded]")
-          const ids = (toggle?.getAttribute("aria-controls") ?? "")
-            .split(" ")
-            .filter((id) => id !== "")
-          return {
-            key: group.dataset.group ?? "",
-            expanded: toggle?.getAttribute("aria-expanded") ?? null,
-            // What aria-controls names, resolved; null for an id with no element.
-            controls: ids.map(
-              (id) => document.getElementById(id)?.dataset.path ?? null
-            ),
-            rows: rows
-              .filter((row) => row.dataset.groupOf === group.dataset.group)
-              .map((row) => row.dataset.path ?? ""),
-          }
-        }),
-        paths: rows.map((row) => row.dataset.path ?? ""),
-        visibility: [
-          ...new Set(rows.map((row) => getComputedStyle(row).visibility)),
-        ],
-        height: rows.reduce(
-          (sum, row) => sum + row.getBoundingClientRect().height,
-          0
-        ),
-        // A closed row's link takes no focus.
-        focusable: rows.filter((row) => {
-          const link = row.querySelector("a")
-          link?.focus()
-          return link !== null && document.activeElement === link
-        }).length,
-      }
-    })
-    // One row per env/service, every path in the DOM under its group's row.
-    expect(shown.groups.map((group) => group.key).sort()).toEqual(
+    const key = groupKeyOf(active)
+    const toggle = page.locator(`tr[data-group="${key}"] button[aria-expanded]`)
+    /** Every group row, what its toggle says and names, and the path rows drawn. */
+    const groupsShown = () =>
+      page.evaluate(() => {
+        const rows = [
+          ...document.querySelectorAll<HTMLTableRowElement>("tr[data-path]"),
+        ]
+        return {
+          groups: [
+            ...document.querySelectorAll<HTMLTableRowElement>("tr[data-group]"),
+          ].map((group) => {
+            const toggle = group.querySelector("button[aria-expanded]")
+            const named = toggle?.getAttribute("aria-controls") ?? null
+            return {
+              key: group.dataset.group ?? "",
+              expanded: toggle?.getAttribute("aria-expanded") ?? null,
+              // What aria-controls names, resolved (null for an id with no element);
+              // null without the attribute.
+              controls:
+                named === null
+                  ? null
+                  : named
+                      .split(" ")
+                      .filter((id) => id !== "")
+                      .map(
+                        (id) =>
+                          document.getElementById(id)?.dataset.path ?? null
+                      ),
+              rows: rows
+                .filter((row) => row.dataset.groupOf === group.dataset.group)
+                .map((row) => row.dataset.path ?? ""),
+            }
+          }),
+          paths: rows.map((row) => row.dataset.path ?? ""),
+        }
+      })
+
+    // Before any group is opened, no path row is drawn and no toggle names a row.
+    const first = await groupsShown()
+    expect(first.groups.map((group) => group.key).sort()).toEqual(
       [...new Set(paths.map(groupKeyOf))].sort()
     )
-    expect([...shown.paths].sort()).toEqual([...paths].sort())
-    for (const group of shown.groups) {
+    expect(first.paths).toEqual([])
+    for (const group of first.groups) {
       expect(group.expanded, group.key).toBe("false")
-      expect(group.rows.length, group.key).toBeGreaterThan(0)
-      for (const path of group.rows) expect(groupKeyOf(path)).toBe(group.key)
-      expect(group.controls, group.key).toEqual(group.rows)
+      expect(group.controls, group.key).toBeNull()
     }
-    // Collapsed: not on screen, no height, no focus.
-    expect(shown.visibility).toEqual(["collapse"])
-    expect(shown.height).toBeLessThan(1)
-    expect(shown.focusable).toBe(0)
+
+    // Its first open draws the group's rows, which its toggle then names; no other
+    // group's.
+    await expandGroupOf(page, active)
+    const opened = await groupsShown()
+    for (const group of opened.groups) {
+      if (group.key === key) {
+        expect(group.expanded).toBe("true")
+        expect(group.rows).toContain(active)
+        for (const path of group.rows) expect(groupKeyOf(path)).toBe(key)
+        expect(group.controls).toEqual(group.rows)
+      } else {
+        expect(group.rows, group.key).toEqual([])
+        expect(group.controls, group.key).toBeNull()
+      }
+    }
 
     // Opening a group shows every cell its rows had before groups.
-    await expandGroupOf(page, active)
     const row = page.locator(`tr[data-path="${active}"]`)
     await expect(row.getByRole("link", { name: active })).toBeVisible()
     const cells = row.locator("td")
@@ -282,6 +290,68 @@ test.describe("inventory", () => {
     // Activated today: the age bar is drawn empty, beside its day count.
     await expect(row.getByTestId("rotation-age-bar")).toBeAttached()
     await expect(row).toContainText("0일")
+
+    // Closed by its toggle, its rows stay drawn and named, collapsed: not on screen, no
+    // height, no focus.
+    await toggle.click()
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    const groupRows = page.locator(`tr[data-group-of="${key}"]`)
+    await expect
+      .poll(() =>
+        groupRows.evaluateAll(
+          (rows) =>
+            rows
+              .flatMap((row) => row.getAnimations({ subtree: true }))
+              .filter((animation) => animation.playState === "running").length
+        )
+      )
+      .toBe(0)
+    const closed = await groupsShown()
+    const closedGroup = closed.groups.find((group) => group.key === key)
+    expect(closedGroup?.rows).toEqual(
+      opened.groups.find((group) => group.key === key)?.rows
+    )
+    expect(closedGroup?.controls).toEqual(closedGroup?.rows)
+    const onScreen = await groupRows.evaluateAll((rows) => ({
+      visibility: [
+        ...new Set(rows.map((row) => getComputedStyle(row).visibility)),
+      ],
+      height: rows.reduce(
+        (sum, row) => sum + row.getBoundingClientRect().height,
+        0
+      ),
+      // A closed row's link takes no focus.
+      focusable: rows.filter((row) => {
+        const link = row.querySelector("a")
+        link?.focus()
+        return link !== null && document.activeElement === link
+      }).length,
+    }))
+    expect(onScreen.visibility).toEqual(["collapse"])
+    expect(onScreen.height).toBeLessThan(1)
+    expect(onScreen.focusable).toBe(0)
+
+    // 모두 펼치기: every path in the DOM under its group's row, each toggle naming its
+    // group's rows.
+    await expandAllGroups(page)
+    const all = await groupsShown()
+    expect([...all.paths].sort()).toEqual([...paths].sort())
+    for (const group of all.groups) {
+      expect(group.expanded, group.key).toBe("true")
+      expect(group.rows.length, group.key).toBeGreaterThan(0)
+      for (const path of group.rows) expect(groupKeyOf(path)).toBe(group.key)
+      expect(group.controls, group.key).toEqual(group.rows)
+    }
+
+    // 모두 접기 drops every drawn row, and no toggle names one again.
+    await page.getByRole("button", { name: "모두 접기" }).click()
+    await expect(
+      page.locator('tr[data-group][data-expanded="true"]')
+    ).toHaveCount(0)
+    const none = await groupsShown()
+    expect(none.paths).toEqual([])
+    for (const group of none.groups)
+      expect(group.controls, group.key).toBeNull()
   })
 
   test("an opened group stays open through the session, and the next sign-in starts collapsed", async ({

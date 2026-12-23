@@ -771,7 +771,7 @@ test.describe("motion", () => {
     expect(bottom).toBeCloseTo(leaving.bottom - leaving.windowHeight, 1)
   })
 
-  test("one group opens and closes over the group-toggle role, and 모두 펼치기 and 모두 접기 start no transition", async ({
+  test("one group opens and closes over the group-toggle role, its first open too, and 모두 펼치기 and 모두 접기 start no transition", async ({
     page,
     lane,
   }) => {
@@ -810,6 +810,9 @@ test.describe("motion", () => {
       "grid-template-rows",
     ]
 
+    // Its first open: its rows are not drawn before it.
+    await expect(rows).toHaveCount(0)
+
     // Every clock held, so each transition waits at its start until it is seeked.
     let thaw = await freezeAnimations(page)
     await toggle.click()
@@ -841,6 +844,23 @@ test.describe("motion", () => {
     expect(closed.reduce((sum, height) => sum + height, 0)).toBeLessThan(1)
     await expect(rows.first()).toHaveCSS("visibility", "collapse")
 
+    // Opened again, the rows its first open drew grow over the same role.
+    thaw = await freezeAnimations(page)
+    await toggle.click()
+    const reopening = await transitionsOf(moved)
+    expect(reopening.map((item) => item.property)).toEqual(
+      expect.arrayContaining(animated)
+    )
+    for (const item of reopening)
+      expect(item.duration, `open again: ${item.property}`).toBe(toggleMs)
+    expect(await seekTransitions(moved, 0.5)).toBe(reopening.length)
+    const [halfAgain] = await heights()
+    await finishTransitions(moved)
+    const [fullAgain] = await heights()
+    expect(halfAgain).toBeGreaterThan(0)
+    expect(halfAgain).toBeLessThan(fullAgain)
+    await thaw()
+
     // 모두 펼치기 and 모두 접기: every row at once, no transition at all.
     thaw = await freezeAnimations(page)
     for (const name of ["모두 펼치기", "모두 접기"]) {
@@ -848,6 +868,8 @@ test.describe("motion", () => {
       expect(await animationsIn(), name).toBe(0)
     }
     await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    // 모두 접기 dropped its rows, so the open below is a first open again.
+    await expect(rows).toHaveCount(0)
 
     // Under reduced motion one group's toggle is instant too.
     await page.emulateMedia({ reducedMotion: "reduce" })
