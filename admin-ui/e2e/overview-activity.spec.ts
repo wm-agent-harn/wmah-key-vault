@@ -1,4 +1,4 @@
-import type { Page, Request } from "@playwright/test"
+import type { Locator, Page, Request } from "@playwright/test"
 
 import {
   ADMIN_LOOKUP_OPERATIONS,
@@ -13,12 +13,16 @@ import {
 import { expectAccessible } from "./accessibility.ts"
 import { expect, pgExec, pgRows, settle, signIn, test } from "./fixtures.ts"
 import { kstInputValue, kstTimestamp } from "./kst.ts"
+import { AUDIT_STATEMENT_TIMEOUT_MS } from "./lane.ts"
 
 // The overview's 읽기와 변경 and 최근 감사 이벤트: every figure against PostgreSQL's own, and
 // a change of period that reads PostgreSQL alone.
 
 const MS_PER_SECOND = 1000
 const MS_PER_MINUTE = 60 * MS_PER_SECOND
+// Every read waiting on the held audit table is cancelled by PostgreSQL after one statement
+// timeout; as long again for the rest of the request.
+const REFUSED_WITHIN_MS = 2 * AUDIT_STATEMENT_TIMEOUT_MS
 
 function pathOf(request: { url: string | (() => string) }): string {
   return new URL(typeof request.url === "string" ? request.url : request.url())
@@ -131,6 +135,18 @@ async function expectChart(page: Page, window: ReturnType<typeof bounds>) {
     await expect(
       chart.locator(`[data-column] [data-segment="${mark}"]`)
     ).toHaveCount(counted.filter((bucket) => bucket[mark] > 0).length)
+}
+
+/** The freshness line in `card` names `newest`, in KST and as its instant. */
+async function expectLatestReplicated(card: Locator, newest: string) {
+  const latest = card.getByTestId("latest-replicated")
+  await expect(latest).toBeVisible()
+  await expect(latest).toContainText(
+    `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
+  )
+  expect(
+    Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
+  ).toBe(Date.parse(newest))
 }
 
 test.describe("overview activity", () => {
@@ -351,17 +367,45 @@ test.describe("overview activity", () => {
     const card = page.getByTestId("activity")
     await expect(card.getByTestId("activity-hidden")).toBeVisible()
     await expect(card.getByTestId("activity-chart")).toHaveCount(0)
-    const latest = card.getByTestId("latest-replicated")
-    await expect(latest).toBeVisible()
     const [newest] = pgRows(
       "select to_json(max(occurred_at)) #>> '{}' from vault_audit.audit_events"
     )
-    await expect(latest).toContainText(
-      `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
+    await expectLatestReplicated(card, newest)
+  })
+
+  test("with the chart's read refused, the latest replicated event is still shown", async ({
+    page,
+    lane,
+    auditLock,
+  }) => {
+    // Waiting out the backend's statement timeout is most of this test.
+    test.slow()
+    const first = page.waitForRequest(isBuckets)
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    await expectChartWindow(page, bounds(await first))
+    await expect(page.getByTestId("series-keyless")).toBeVisible()
+    // Read before the hold: a PostgreSQL read under it would stall this process.
+    const [newest] = pgRows(
+      "select to_json(max(occurred_at)) #>> '{}' from vault_audit.audit_events"
     )
-    expect(
-      Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
-    ).toBe(Date.parse(newest))
+    await auditLock.hold()
+    const refused = page.waitForResponse(
+      (response) => pathOf(response) === AUDIT_BUCKETS_PATH,
+      { timeout: REFUSED_WITHIN_MS }
+    )
+    await periodButton(page, presetOf("24h").label).click()
+    const response = await refused
+    expect(response.status()).toBe(503)
+    expect((await response.json()).error).toBe("audit_query_timeout")
+    const card = page.getByTestId("activity")
+    await expect(
+      card.locator('[data-error-code="audit_query_timeout"]')
+    ).toBeVisible()
+    await expect(card.getByTestId("activity-chart")).toHaveCount(0)
+    await expectLatestReplicated(card, newest)
+    // The ledger's 7일 read stays as it was drawn.
+    await expect(page.getByTestId("series-keyless")).toBeVisible()
+    await auditLock.release()
   })
 
   test("the latest events leave out what this app looked up to draw itself", async ({
