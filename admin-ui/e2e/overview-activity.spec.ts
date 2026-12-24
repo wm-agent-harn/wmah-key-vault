@@ -29,8 +29,11 @@ function isBuckets(request: Request): boolean {
   return pathOf(request) === AUDIT_BUCKETS_PATH
 }
 
-function bounds(request: Request) {
-  const params = new URL(request.url()).searchParams
+// From the browser's request, or from the one Traffic recorded.
+function bounds(request: { url: string | (() => string) }) {
+  const params = new URL(
+    typeof request.url === "string" ? request.url : request.url()
+  ).searchParams
   return {
     since: params.get("since") ?? "",
     until: params.get("until") ?? "",
@@ -70,8 +73,11 @@ function countedBuckets(window: ReturnType<typeof bounds>): Bucket[] {
 const total = (buckets: Bucket[], count: "reads" | "changes") =>
   buckets.reduce((sum, bucket) => sum + bucket[count], 0)
 
-/** The chart shows `window` and exactly PostgreSQL's counts over it: totals, marks, table. */
-async function expectChart(page: Page, window: ReturnType<typeof bounds>) {
+/** The chart shows `window`, no longer marked busy. */
+async function expectChartWindow(
+  page: Page,
+  window: ReturnType<typeof bounds>
+) {
   const chart = page.getByTestId("activity-chart")
   // The same instants, compared as times: the request says .000Z, the answer Z.
   await expect
@@ -84,6 +90,12 @@ async function expectChart(page: Page, window: ReturnType<typeof bounds>) {
     )
     .toEqual([Date.parse(window.since), Date.parse(window.until)])
   await expect(chart).not.toHaveAttribute("aria-busy")
+}
+
+/** The chart shows `window` and exactly PostgreSQL's counts over it: totals, marks, table. */
+async function expectChart(page: Page, window: ReturnType<typeof bounds>) {
+  await expectChartWindow(page, window)
+  const chart = page.getByTestId("activity-chart")
   const counted = countedBuckets(window)
   // The seed's reads and writes are in every period checked here, so zeros cannot pass.
   expect(total(counted, "reads")).toBeGreaterThan(0)
@@ -186,6 +198,34 @@ test.describe("overview activity", () => {
     expect(traffic.apiRequests(refreshed).map(pathOf).sort()).toEqual(
       [AUDIT_BUCKETS_PATH, AUDIT_BUCKETS_PATH, OVERVIEW_PATH].sort()
     )
+  })
+
+  test("after 새로고침, a period read before is read once again when chosen", async ({
+    page,
+    lane,
+    traffic,
+  }) => {
+    const first = page.waitForRequest(isBuckets)
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    const weekly = bounds(await first)
+    await expectChartWindow(page, weekly)
+    const day = presetOf("24h")
+    const second = page.waitForRequest(isBuckets)
+    await periodButton(page, day.label).click()
+    await expectChartWindow(page, bounds(await second))
+    // Back on 7일, read once already: 24시간 is read and not on show.
+    await periodButton(page, presetOf(OVERVIEW_DEFAULT_PRESET).label).click()
+    await expectChartWindow(page, weekly)
+
+    // 새로고침 drops it, so 24시간 is read once again, and that read is drawn.
+    await page.getByRole("button", { name: "새로고침" }).click()
+    await settle(page)
+    const since = Date.now()
+    await periodButton(page, day.label).click()
+    await settle(page)
+    const reads = traffic.apiRequests(since)
+    expect(reads.map(pathOf)).toEqual([AUDIT_BUCKETS_PATH])
+    await expectChartWindow(page, bounds(reads[0]))
   })
 
   test("the arrows read the chart bucket by bucket", async ({ page, lane }) => {
