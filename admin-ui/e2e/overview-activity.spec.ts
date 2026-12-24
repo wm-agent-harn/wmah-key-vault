@@ -14,6 +14,7 @@ import { expectAccessible } from "./accessibility.ts"
 import { expect, pgExec, pgRows, settle, signIn, test } from "./fixtures.ts"
 import { kstInputValue, kstTimestamp } from "./kst.ts"
 import { AUDIT_STATEMENT_TIMEOUT_MS } from "./lane.ts"
+import { expectPageFits, HEIGHT, WIDTHS } from "./viewport.ts"
 
 // The overview's 읽기와 변경 and 최근 감사 이벤트: every figure against PostgreSQL's own, and
 // a change of period that reads PostgreSQL alone.
@@ -476,6 +477,38 @@ test.describe("overview activity", () => {
         page,
         `overview with all of it open (${colorScheme})`
       )
+    })
+  }
+
+  // layout.spec.ts checks the light first open at every width; here, both schemes and the
+  // other periods, each once its read is drawn.
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`the overview fits ${WIDTHS[0]} px at first open, on 24시간 and on 직접 지정 (${colorScheme})`, async ({
+      page,
+      lane,
+    }) => {
+      await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT })
+      await page.emulateMedia({ colorScheme })
+      const first = page.waitForRequest(isBuckets)
+      await signIn(page, lane.keyedUrl, "alice", "#/overview")
+      await expectChartWindow(page, bounds(await first))
+      await expectPageFits(page, `overview first open (${colorScheme})`)
+
+      const second = page.waitForRequest(isBuckets)
+      await periodButton(page, presetOf("24h").label).click()
+      await expectChartWindow(page, bounds(await second))
+      await expectPageFits(page, `overview on 24시간 (${colorScheme})`)
+
+      // 직접 지정: 12 hours, typed in KST.
+      const until = Math.floor(Date.now() / MS_PER_MINUTE) * MS_PER_MINUTE
+      const from = until - 12 * 60 * MS_PER_MINUTE
+      await periodButton(page, "직접 지정").click()
+      await page.getByLabel("since").fill(kstInputValue(from))
+      await page.getByLabel("until").fill(kstInputValue(until))
+      const third = page.waitForRequest(isBuckets)
+      await page.getByRole("button", { name: "기간 적용" }).click()
+      await expectChartWindow(page, bounds(await third))
+      await expectPageFits(page, `overview on 직접 지정 (${colorScheme})`)
     })
   }
 })
