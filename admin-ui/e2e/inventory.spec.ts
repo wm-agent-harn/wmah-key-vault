@@ -562,11 +562,12 @@ test.describe("inventory", () => {
   }) => {
     // Waiting out the backend's statement timeout is most of this test.
     test.slow()
+    await signIn(page, lane.keyedUrl, "alice", "#/write")
     await auditLock.hold()
     const refused = page.waitForResponse(isPathSeries, {
       timeout: HELD_SERIES_REFUSED_WITHIN_MS,
     })
-    await signIn(page, lane.keyedUrl, "alice", "#/inventory")
+    await page.getByRole("link", { name: "인벤토리", exact: true }).click()
     // The table is Redis's: it is drawn while the series waits on the lock.
     await expect(page.getByTestId("inventory-count")).toBeVisible()
     const response = await refused
