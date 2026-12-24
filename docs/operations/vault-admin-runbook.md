@@ -557,7 +557,9 @@ Security Hub SecretsManager.4 의 기본값이다. 표시일 뿐이다: 회전�
 「최근 감사 이벤트」는 가장 새 이벤트 6건이다(`GET /vault-admin/api/overview` 의 `recent_events`,
 `admin/audit_pg.py` `_EVENT_LISTS_SQL`). 관리 앱이 화면을 그리려고 남긴 `operation=list`·`operation=inspect` 는
 뺀다. 넣으면 개요를 열 때마다 그 행들이 목록을 채운다. 관리 앱에서 한 평문 보기·쓰기·전환과 거부된 요청, CLI 의
-목록·조회는 그대로 나온다. 뺀 행까지 보려면 감사 화면에서 찾는다.
+목록·조회는 그대로 나온다. 뺀 행까지 보려면 감사 화면에서 찾는다. `occurred_at` 이 같은 행끼리는 `stream_entry_id`
+문자열의 역순으로 놓여 기록된 순서라는 보장이 없고(wmah-data `R__comments.sql` 의 `stream_entry_id` 주석), 감사
+화면도 같은 순서다.
 
 ### 인벤토리 「7일 활동」 — 어느 경로가 실제로 읽히나
 
