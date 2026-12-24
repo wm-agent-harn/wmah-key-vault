@@ -30,6 +30,9 @@ import { AUDIT_STATEMENT_TIMEOUT_MS, OPERATORS } from "./lane.ts"
 const active = uniquePath("wmah-inventory", "ACTIVE")
 const inactive = uniquePath("wmah-inventory", "NO_ACTIVE")
 const own = uniquePath(OWN_SERVICE_SEGMENT, "WMAH_VAULT_ADMIN_DATABASE_URL")
+// The version the write of `active` made active, as the vault names it: the secret's page
+// shows it, the inventory's row does not (#126).
+let activeVersion = ""
 
 // The 7일 활동 status a path never read in the window carries.
 const UNREAD = "7일 읽힘 없음"
@@ -120,7 +123,8 @@ async function activityOf(page: Page): Promise<Record<string, ActivityShown>> {
 test.describe("inventory", () => {
   test.beforeAll(async ({ lane }) => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
-    await apiWrite(bob, active, uniqueValue("active"), true)
+    activeVersion = (await apiWrite(bob, active, uniqueValue("active"), true))
+      .version
     await apiWrite(bob, inactive, uniqueValue("inactive"), false)
     await apiWrite(bob, own, uniqueValue("own"), true)
     await bob.context.dispose()
@@ -139,9 +143,11 @@ test.describe("inventory", () => {
     )
 
     for (const path of [active, inactive, own]) await expandGroupOf(page, path)
-    await expect(page.locator(`tr[data-path="${active}"]`)).toContainText(
-      "활성"
-    )
+    // 활성 alone: the version's ID, 25 characters, is left to the secret's page (#126).
+    const activeRow = page.locator(`tr[data-path="${active}"]`)
+    await expect(activeRow.locator('[data-status="active"]')).toHaveText("활성")
+    expect(activeVersion).toMatch(/^rv_\d{8}T\d{12}Z$/)
+    await expect(activeRow).not.toContainText(activeVersion)
     await expect(page.locator(`tr[data-path="${inactive}"]`)).toContainText(
       "활성 버전 없음"
     )
@@ -161,6 +167,13 @@ test.describe("inventory", () => {
         .sort()
     ).toEqual([...paths].sort())
     for (const event of events) expectAdminEvent(event, "alice")
+
+    // The path's own page names its active version in full, under the path.
+    await activeRow.getByRole("link", { name: active }).click()
+    await expect(page.getByRole("heading", { name: active })).toBeVisible()
+    await expect(page.locator('h1 + p [data-status="active"]')).toHaveText(
+      `활성 ${activeVersion}`
+    )
   })
 
   for (const shortcut of ["Control+K", "Meta+K"]) {

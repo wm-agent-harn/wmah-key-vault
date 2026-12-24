@@ -60,8 +60,8 @@ describe("widthShape", () => {
   })
 
   it("tells apart what Chromium wraps differently: '-' before a letter, before a digit", () => {
-    // a-b may wrap after the '-', _-1 may not: a minus sign.
-    expect(widthShape("x/a-b")).not.toBe(widthShape("x/a-1"))
+    // _-b may wrap after the '-', _-1 may not: a minus sign.
+    expect(widthShape("x/_-b")).not.toBe(widthShape("x/_-1"))
     expect(widthShape("x/_-1")).toBe("a/_-0")
   })
 
@@ -94,20 +94,25 @@ describe("inventorySizer", () => {
     ])
   })
 
-  it("keeps one status line per active badge width and own-secret badge", () => {
+  it("keeps one status line per active badge and own-secret badge, whatever the version's ID", () => {
+    // The badge draws no ID: a short one and the vault's own 25 characters share a line.
     const secrets = [
       secret("e/s/A", { active_version: "rv_1" }),
-      secret("e/s/B", { active_version: "rv_2" }),
-      secret("e/s/C", { active_version: "rv_12" }),
+      secret("e/s/B", { active_version: "rv_20261223T203738269428Z" }),
+      secret("e/s/C", { active_version: null }),
       secret("e/s/D", { active_version: null }),
-      secret("e/s/E", { active_version: null }),
-      secret("e/s/F", { active_version: "rv_3", own_secret: true }),
+      secret("e/s/E", { active_version: "rv_3", own_secret: true }),
+      secret("e/s/F", {
+        active_version: "rv_20261223T203738269428Z",
+        own_secret: true,
+      }),
+      secret("e/s/G", { active_version: null, own_secret: true }),
     ]
     expect(sizer(secrets).statuses).toEqual([
-      { activeVersion: "aa_0", ownSecret: false },
-      { activeVersion: "aa_00", ownSecret: false },
+      { activeVersion: "rv_1", ownSecret: false },
       { activeVersion: null, ownSecret: false },
-      { activeVersion: "aa_0", ownSecret: true },
+      { activeVersion: "rv_3", ownSecret: true },
+      { activeVersion: null, ownSecret: true },
     ])
   })
 

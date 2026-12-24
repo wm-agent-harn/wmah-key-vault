@@ -226,8 +226,8 @@ function RowReveal({ children }: { children?: React.ReactNode }) {
   )
 }
 
-/** A path's 상태: its active version, and beside it, for the app's own secrets, when a
- * change applies. */
+/** A path's 상태: whether it has an active version, its ID left to the secret's page
+ * (ActiveBadge), and beside it, for the app's own secrets, when a change applies. */
 function PathStatus({
   activeVersion,
   ownSecret,
@@ -237,7 +237,7 @@ function PathStatus({
 }) {
   return (
     <div className="flex flex-wrap gap-1">
-      <ActiveBadge activeVersion={activeVersion} />
+      <ActiveBadge activeVersion={activeVersion} showVersion={false} />
       {ownSecret && <OwnSecretBadge />}
     </div>
   )

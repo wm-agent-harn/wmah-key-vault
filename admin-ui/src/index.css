@@ -217,6 +217,13 @@
   [data-slot="table-container"]:not([data-slot="card"] *) {
     @apply card-surface;
   }
+  /* The frame of a region's scroll cues (components/ui/table.tsx), over a region drawn as
+     a card: card-surface's border width, transparent, and its corners, so a cue is clipped
+     inside the region's border and never shades the border or the canvas past a corner. */
+  [data-slot="scroll-cues"]:not([data-slot="card"] *) {
+    border: 1px solid transparent;
+    border-radius: var(--radius-xl);
+  }
 }
 
 @layer base {
