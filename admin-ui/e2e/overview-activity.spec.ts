@@ -235,10 +235,18 @@ test.describe("overview activity", () => {
     await expectChartWindow(page, weekly)
 
     // 새로고침 drops it, so 24시간 is read once again, and that read is drawn.
+    const refreshed = Date.now()
     await page.getByRole("button", { name: "새로고침" }).click()
-    await settle(page)
-    const since = Date.now()
+    // It reads the overview and 7일, the one period on show; 24시간 is only dropped.
+    await expect
+      .poll(() => traffic.apiRequests(refreshed).map(pathOf).sort())
+      .toEqual([AUDIT_BUCKETS_PATH, OVERVIEW_PATH].sort())
+    const since =
+      Math.max(...traffic.apiRequests(refreshed).map(({ at }) => at)) + 1
     await periodButton(page, day.label).click()
+    await expect
+      .poll(() => traffic.apiRequests(since).map(pathOf))
+      .toEqual([AUDIT_BUCKETS_PATH])
     await settle(page)
     const reads = traffic.apiRequests(since)
     expect(reads.map(pathOf)).toEqual([AUDIT_BUCKETS_PATH])
