@@ -45,6 +45,7 @@ describe("axisMax", () => {
 describe("bucketLabels", () => {
   it("names each KST day of a week at its first bucket", () => {
     // 06:00 KST on the 10th: that day's first bucket is before the window, so it has no name.
+    // The 17th starts 2 buckets from the end, too near for its name to fit (test below).
     const starts = startsFrom("2026-12-10T06:00:00+09:00", 6, 29)
     const labels = bucketLabels(starts, 21600)
     expect(labels.map((label) => label.text)).toEqual([
@@ -54,7 +55,6 @@ describe("bucketLabels", () => {
       "12. 14.",
       "12. 15.",
       "12. 16.",
-      "12. 17.",
     ])
     for (const { index } of labels)
       expect(formatTimestamp(starts[index])).toMatch(/ 00:00:00$/)
@@ -98,8 +98,18 @@ describe("bucketLabels", () => {
       labels.forEach(({ index }, at) => {
         if (at > 0)
           expect(index - labels[at - 1].index).toBeGreaterThanOrEqual(gap)
-        expect(count - index).toBeGreaterThanOrEqual(gap / 2)
+        expect(count - index).toBeGreaterThanOrEqual(gap)
       })
     }
+  })
+
+  it("leaves out a day that starts too near the window's end for its name to fit", () => {
+    // A week of 29 buckets whose last day starts 2 buckets from the end: at 400 px its
+    // name ran past the card (it happens every day from 06:00 to 12:00 KST).
+    const starts = startsFrom("2026-12-17T06:00:00+09:00", 6, 29)
+    expect(formatTimestamp(starts[27])).toBe("2026. 12. 24. 00:00:00")
+    const labels = bucketLabels(starts, 21600)
+    expect(labels.map((label) => label.text)).not.toContain("12. 24.")
+    expect(labels.at(-1)).toEqual({ index: 23, text: "12. 23." })
   })
 })

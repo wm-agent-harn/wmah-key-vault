@@ -51,8 +51,9 @@ export function bucketLabels(
       : index % gap === 0
     const last = labels.at(-1)
     if (!named || (last !== undefined && index - last.index < gap)) return
-    // A label starts at its bucket's left edge: one too near the end would run past it.
-    if (starts.length - index < gap / 2) return
+    // A label starts at its bucket's left edge and takes up to `gap` buckets, which is why
+    // labels are `gap` apart: one with fewer buckets than that after it would run past the end.
+    if (starts.length - index < gap) return
     labels.push({
       index,
       text: byDay
