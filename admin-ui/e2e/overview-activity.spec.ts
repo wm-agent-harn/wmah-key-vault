@@ -1,4 +1,4 @@
-import type { Page, Request } from "@playwright/test"
+import type { Locator, Page, Request } from "@playwright/test"
 
 import {
   ADMIN_LOOKUP_OPERATIONS,
@@ -13,12 +13,17 @@ import {
 import { expectAccessible } from "./accessibility.ts"
 import { expect, pgExec, pgRows, settle, signIn, test } from "./fixtures.ts"
 import { kstInputValue, kstTimestamp } from "./kst.ts"
+import { AUDIT_STATEMENT_TIMEOUT_MS } from "./lane.ts"
+import { expectPageFits, HEIGHT, WIDTHS } from "./viewport.ts"
 
 // The overview's 읽기와 변경 and 최근 감사 이벤트: every figure against PostgreSQL's own, and
 // a change of period that reads PostgreSQL alone.
 
 const MS_PER_SECOND = 1000
 const MS_PER_MINUTE = 60 * MS_PER_SECOND
+// Every read waiting on the held audit table is cancelled by PostgreSQL after one statement
+// timeout; as long again for the rest of the request.
+const REFUSED_WITHIN_MS = 2 * AUDIT_STATEMENT_TIMEOUT_MS
 
 function pathOf(request: { url: string | (() => string) }): string {
   return new URL(typeof request.url === "string" ? request.url : request.url())
@@ -29,8 +34,11 @@ function isBuckets(request: Request): boolean {
   return pathOf(request) === AUDIT_BUCKETS_PATH
 }
 
-function bounds(request: Request) {
-  const params = new URL(request.url()).searchParams
+// From the browser's request, or from the one Traffic recorded.
+function bounds(request: { url: string | (() => string) }) {
+  const params = new URL(
+    typeof request.url === "string" ? request.url : request.url()
+  ).searchParams
   return {
     since: params.get("since") ?? "",
     until: params.get("until") ?? "",
@@ -70,8 +78,11 @@ function countedBuckets(window: ReturnType<typeof bounds>): Bucket[] {
 const total = (buckets: Bucket[], count: "reads" | "changes") =>
   buckets.reduce((sum, bucket) => sum + bucket[count], 0)
 
-/** The chart shows `window` and exactly PostgreSQL's counts over it: totals, marks, table. */
-async function expectChart(page: Page, window: ReturnType<typeof bounds>) {
+/** The chart shows `window`, no longer marked busy. */
+async function expectChartWindow(
+  page: Page,
+  window: ReturnType<typeof bounds>
+) {
   const chart = page.getByTestId("activity-chart")
   // The same instants, compared as times: the request says .000Z, the answer Z.
   await expect
@@ -84,6 +95,12 @@ async function expectChart(page: Page, window: ReturnType<typeof bounds>) {
     )
     .toEqual([Date.parse(window.since), Date.parse(window.until)])
   await expect(chart).not.toHaveAttribute("aria-busy")
+}
+
+/** The chart shows `window` and exactly PostgreSQL's counts over it: totals, marks, table. */
+async function expectChart(page: Page, window: ReturnType<typeof bounds>) {
+  await expectChartWindow(page, window)
+  const chart = page.getByTestId("activity-chart")
   const counted = countedBuckets(window)
   // The seed's reads and writes are in every period checked here, so zeros cannot pass.
   expect(total(counted, "reads")).toBeGreaterThan(0)
@@ -119,6 +136,18 @@ async function expectChart(page: Page, window: ReturnType<typeof bounds>) {
     await expect(
       chart.locator(`[data-column] [data-segment="${mark}"]`)
     ).toHaveCount(counted.filter((bucket) => bucket[mark] > 0).length)
+}
+
+/** The freshness line in `card` names `newest`, in KST and as its instant. */
+async function expectLatestReplicated(card: Locator, newest: string) {
+  const latest = card.getByTestId("latest-replicated")
+  await expect(latest).toBeVisible()
+  await expect(latest).toContainText(
+    `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
+  )
+  expect(
+    Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
+  ).toBe(Date.parse(newest))
 }
 
 test.describe("overview activity", () => {
@@ -186,6 +215,42 @@ test.describe("overview activity", () => {
     expect(traffic.apiRequests(refreshed).map(pathOf).sort()).toEqual(
       [AUDIT_BUCKETS_PATH, AUDIT_BUCKETS_PATH, OVERVIEW_PATH].sort()
     )
+  })
+
+  test("after 새로고침, a period read before is read once again when chosen", async ({
+    page,
+    lane,
+    traffic,
+  }) => {
+    const first = page.waitForRequest(isBuckets)
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    const weekly = bounds(await first)
+    await expectChartWindow(page, weekly)
+    const day = presetOf("24h")
+    const second = page.waitForRequest(isBuckets)
+    await periodButton(page, day.label).click()
+    await expectChartWindow(page, bounds(await second))
+    // Back on 7일, read once already: 24시간 is read and not on show.
+    await periodButton(page, presetOf(OVERVIEW_DEFAULT_PRESET).label).click()
+    await expectChartWindow(page, weekly)
+
+    // 새로고침 drops it, so 24시간 is read once again, and that read is drawn.
+    const refreshed = Date.now()
+    await page.getByRole("button", { name: "새로고침" }).click()
+    // It reads the overview and 7일, the one period on show; 24시간 is only dropped.
+    await expect
+      .poll(() => traffic.apiRequests(refreshed).map(pathOf).sort())
+      .toEqual([AUDIT_BUCKETS_PATH, OVERVIEW_PATH].sort())
+    const since =
+      Math.max(...traffic.apiRequests(refreshed).map(({ at }) => at)) + 1
+    await periodButton(page, day.label).click()
+    await expect
+      .poll(() => traffic.apiRequests(since).map(pathOf))
+      .toEqual([AUDIT_BUCKETS_PATH])
+    await settle(page)
+    const reads = traffic.apiRequests(since)
+    expect(reads.map(pathOf)).toEqual([AUDIT_BUCKETS_PATH])
+    await expectChartWindow(page, bounds(reads[0]))
   })
 
   test("the arrows read the chart bucket by bucket", async ({ page, lane }) => {
@@ -311,17 +376,45 @@ test.describe("overview activity", () => {
     const card = page.getByTestId("activity")
     await expect(card.getByTestId("activity-hidden")).toBeVisible()
     await expect(card.getByTestId("activity-chart")).toHaveCount(0)
-    const latest = card.getByTestId("latest-replicated")
-    await expect(latest).toBeVisible()
     const [newest] = pgRows(
       "select to_json(max(occurred_at)) #>> '{}' from vault_audit.audit_events"
     )
-    await expect(latest).toContainText(
-      `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
+    await expectLatestReplicated(card, newest)
+  })
+
+  test("with the chart's read refused, the latest replicated event is still shown", async ({
+    page,
+    lane,
+    auditLock,
+  }) => {
+    // Waiting out the backend's statement timeout is most of this test.
+    test.slow()
+    const first = page.waitForRequest(isBuckets)
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    await expectChartWindow(page, bounds(await first))
+    await expect(page.getByTestId("series-keyless")).toBeVisible()
+    // Read before the hold: a PostgreSQL read under it would stall this process.
+    const [newest] = pgRows(
+      "select to_json(max(occurred_at)) #>> '{}' from vault_audit.audit_events"
     )
-    expect(
-      Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
-    ).toBe(Date.parse(newest))
+    await auditLock.hold()
+    const refused = page.waitForResponse(
+      (response) => pathOf(response) === AUDIT_BUCKETS_PATH,
+      { timeout: REFUSED_WITHIN_MS }
+    )
+    await periodButton(page, presetOf("24h").label).click()
+    const response = await refused
+    expect(response.status()).toBe(503)
+    expect((await response.json()).error).toBe("audit_query_timeout")
+    const card = page.getByTestId("activity")
+    await expect(
+      card.locator('[data-error-code="audit_query_timeout"]')
+    ).toBeVisible()
+    await expect(card.getByTestId("activity-chart")).toHaveCount(0)
+    await expectLatestReplicated(card, newest)
+    // The ledger's 7일 read stays as it was drawn.
+    await expect(page.getByTestId("series-keyless")).toBeVisible()
+    await auditLock.release()
   })
 
   test("the latest events leave out what this app looked up to draw itself", async ({
@@ -392,6 +485,38 @@ test.describe("overview activity", () => {
         page,
         `overview with all of it open (${colorScheme})`
       )
+    })
+  }
+
+  // layout.spec.ts checks the light first open at every width; here, both schemes and the
+  // other periods, each once its read is drawn.
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`the overview fits ${WIDTHS[0]} px at first open, on 24시간 and on 직접 지정 (${colorScheme})`, async ({
+      page,
+      lane,
+    }) => {
+      await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT })
+      await page.emulateMedia({ colorScheme })
+      const first = page.waitForRequest(isBuckets)
+      await signIn(page, lane.keyedUrl, "alice", "#/overview")
+      await expectChartWindow(page, bounds(await first))
+      await expectPageFits(page, `overview first open (${colorScheme})`)
+
+      const second = page.waitForRequest(isBuckets)
+      await periodButton(page, presetOf("24h").label).click()
+      await expectChartWindow(page, bounds(await second))
+      await expectPageFits(page, `overview on 24시간 (${colorScheme})`)
+
+      // 직접 지정: 12 hours, typed in KST.
+      const until = Math.floor(Date.now() / MS_PER_MINUTE) * MS_PER_MINUTE
+      const from = until - 12 * 60 * MS_PER_MINUTE
+      await periodButton(page, "직접 지정").click()
+      await page.getByLabel("since").fill(kstInputValue(from))
+      await page.getByLabel("until").fill(kstInputValue(until))
+      const third = page.waitForRequest(isBuckets)
+      await page.getByRole("button", { name: "기간 적용" }).click()
+      await expectChartWindow(page, bounds(await third))
+      await expectPageFits(page, `overview on 직접 지정 (${colorScheme})`)
     })
   }
 })

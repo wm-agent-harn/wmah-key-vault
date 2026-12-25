@@ -201,11 +201,12 @@ function Ledger({ data, series }: { data: Overview; series: Series }) {
       <TableHeader>
         <TableRow>
           <TableHead>항목</TableHead>
-          <TableHead className="text-right">
+          {/* The two long heads may wrap, so a 720 px window still shows 판정 (#129). */}
+          <TableHead className="text-right whitespace-normal">
             최근 {OVERVIEW_WINDOW_HOURS}시간
           </TableHead>
           <TableHead className="text-right">{SERIES_PRESET.label}</TableHead>
-          <TableHead className="text-right">
+          <TableHead className="text-right whitespace-normal">
             전체{" "}
             <span className="font-normal text-muted-foreground">
               (access 행은 {ACCESS_RETENTION_DAYS}일 보존)

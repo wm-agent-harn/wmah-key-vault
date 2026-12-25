@@ -357,6 +357,68 @@ test.describe("layout", () => {
     await expect.poll(overflow).toBeGreaterThan(0)
   })
 
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`the ledger shows its 판정 column at ${WIDTHS[1]} px (${colorScheme})`, async ({
+      page,
+      lane,
+    }) => {
+      await page.setViewportSize({ width: WIDTHS[1], height: HEIGHT })
+      await page.emulateMedia({ colorScheme })
+      await signIn(page, lane.keyedUrl, "alice", "#/overview")
+      await expect(page.getByTestId("series-keyless")).toBeVisible()
+      const region = page.getByRole("region", { name: "점검 원장 표" })
+      // The page scrolls down only: bringing a cell into view could scroll the region
+      // sideways and show a column the window does not.
+      await region.evaluate((element) => {
+        const box = element.getBoundingClientRect()
+        window.scrollTo(
+          0,
+          window.scrollY + box.top + box.height / 2 - window.innerHeight / 2
+        )
+      })
+      expect(await region.evaluate((element) => element.scrollLeft)).toBe(0)
+
+      const cells = await region.evaluate((element) => {
+        const box = element.getBoundingClientRect()
+        return [
+          element.querySelector("thead th:last-child"),
+          ...element.querySelectorAll("tbody tr > td:last-child"),
+        ].map((cell) => {
+          const own = cell!.getBoundingClientRect()
+          const hit = document.elementFromPoint(
+            own.left + own.width / 2,
+            own.top + own.height / 2
+          )
+          return {
+            text: cell!.textContent,
+            inRegion:
+              own.left >= box.left &&
+              own.right <= box.right &&
+              own.top >= box.top &&
+              own.bottom <= box.bottom,
+            inWindow:
+              own.left >= 0 &&
+              own.right <= window.innerWidth &&
+              own.top >= 0 &&
+              own.bottom <= window.innerHeight,
+            hit: hit !== null && cell!.contains(hit),
+          }
+        })
+      })
+      const rows = await region.locator("tbody tr").count()
+      expect(rows).toBeGreaterThan(0)
+      expect(cells, "판정 and one verdict per row").toHaveLength(rows + 1)
+      expect(cells[0].text).toBe("판정")
+      for (const cell of cells)
+        expect(cell, `${cell.text} wholly in view`).toEqual({
+          text: cell.text,
+          inRegion: true,
+          inWindow: true,
+          hit: true,
+        })
+    })
+  }
+
   test("the inventory table scrolls inside its own region, never the page, and no row grows", async ({
     page,
     lane,

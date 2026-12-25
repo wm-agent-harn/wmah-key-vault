@@ -1035,6 +1035,52 @@ def test_recent_events_leave_out_only_this_apps_own_lookups(audit_db: dict[str, 
     ]
 
 
+# Ids of one Redis stream millisecond (`<ms>-<seq>`, the ms of wmah-data R__comments.sql's
+# example). The seqs cross 9 → 10, where text order and stream order part: as text "…-10"
+# sorts before "…-9", though the stream added 10 after 9.
+TIE_IDS_MS = 1752561234567
+TIE_SEQS = range(5, 12)
+
+
+def test_recent_events_and_the_search_list_rows_that_share_a_time_by_stream_entry_id_text(
+    audit_db: dict[str, Any],
+) -> None:
+    # The order is kept, not chosen (kv#129): rows that share an occurred_at follow
+    # stream_entry_id as text, not the order the stream recorded them in. The runbook says so,
+    # and the search's keyset cursor compares the same (occurred_at, stream_entry_id).
+    ids = [f"{TIE_IDS_MS}-{seq}" for seq in TIE_SEQS]
+    assert len(ids) == RECENT_EVENTS_LIMIT + 1
+    text_order = sorted(ids, reverse=True)
+    stream_order = sorted(ids, key=lambda entry: tuple(map(int, entry.split("-"))), reverse=True)
+    # Not vacuous: the two orders keep different rows as the newest RECENT_EVENTS_LIMIT (the list
+    # then sorts what it kept, so only which rows are kept can tell the orders apart).
+    assert set(text_order[:RECENT_EVENTS_LIMIT]) != set(stream_order[:RECENT_EVENTS_LIMIT])
+    rows = [
+        (
+            entry, "read_access", RECENT_AT, RECENT_PATH, "v1", "batch_bootstrap", "read", None,
+            None, "ok", False, True, None,
+        )
+        for entry in ids
+    ]
+    reader = AuditReader(audit_db["dsn"])
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            _insert(connection, rows)
+            body = asyncio.run(reader.overview())
+            listed = asyncio.run(
+                reader.search(
+                    AuditFilters(
+                        limit=len(rows), since=RECENT_AT, until=RECENT_AT + timedelta(seconds=1)
+                    )
+                )
+            )["items"]
+        finally:
+            _delete_rows(connection, rows)
+    recent = [event["stream_entry_id"] for event in body["recent_events"]]
+    assert recent == text_order[:RECENT_EVENTS_LIMIT], "recent"
+    assert [item["stream_entry_id"] for item in listed] == text_order, "search"
+
+
 def test_the_event_lists_of_an_empty_table_are_empty(audit_db: dict[str, Any]) -> None:
     # The statement: emptied inside a transaction that is rolled back, as the counts test
     # above. overview(): on a copy of the migrated database that holds no row at all, which
