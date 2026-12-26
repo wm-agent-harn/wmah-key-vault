@@ -257,6 +257,23 @@ async function gapBetween(a: Locator, b: Locator): Promise<number> {
   )
 }
 
+/** Waits until no animation of the document runs, as accessibility.ts:11-15 does: a box
+ * read mid-animation (a dialog zooming in) is the animation's, not the layout's. */
+async function waitForAnimations(page: Page) {
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .every((animation) => animation.playState !== "running")
+  )
+}
+
+/** A locator's box in the window. */
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox()
+  if (box === null) throw new Error("not laid out")
+  return box
+}
+
 test.describe("layout", () => {
   test.beforeAll(async ({ lane }) => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
@@ -1139,6 +1156,48 @@ test.describe("layout", () => {
         .filter({ hasText: `${pending.version} 활성화됨` })
     ).toBeVisible()
     await expectCorners(["toast"])
+  })
+
+  test("the overview's 읽기와 변경 takes the body's width at xl, with 최근 감사 이벤트 on a row of its own (#135)", async ({
+    page,
+    lane,
+  }) => {
+    const desktop = { width: WIDTHS[0], height: HEIGHT }
+    await page.setViewportSize(desktop)
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    const activity = page.getByTestId("activity")
+    const recent = page.getByTestId("recent-events")
+    const ledger = page
+      .locator("[data-slot=card]")
+      .filter({ has: page.getByRole("region", { name: "점검 원장 표" }) })
+    // Measured with every read drawn: the chart, the latest events and the ledger.
+    await expect(activity.getByTestId("activity-plot")).toBeVisible()
+    await expect(recent.locator("li[data-event]").first()).toBeVisible()
+    await expect(page.getByTestId("series-keyless")).toBeVisible()
+    // 1280 px is where xl begins; at 1920 a two-column grid brought back from 2xl on would
+    // set the chart beside the card after it again.
+    for (const viewport of [desktop, WIDE_WINDOW]) {
+      await page.setViewportSize(viewport)
+      await waitForAnimations(page)
+      const chart = await boxOf(activity)
+      const events = await boxOf(recent)
+      const verdicts = await boxOf(ledger)
+      const at = `at ${viewport.width}px`
+      expect(chart.width, `읽기와 변경 as wide as the ledger ${at}`).toBe(
+        verdicts.width
+      )
+      expect(events.width, `최근 감사 이벤트 as wide as the ledger ${at}`).toBe(
+        verdicts.width
+      )
+      expect(
+        verdicts.y,
+        `the ledger under 읽기와 변경 ${at}`
+      ).toBeGreaterThanOrEqual(chart.y + chart.height)
+      expect(
+        events.y,
+        `최근 감사 이벤트 under the ledger ${at}`
+      ).toBeGreaterThanOrEqual(verdicts.y + verdicts.height)
+    }
   })
 })
 
