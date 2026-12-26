@@ -102,10 +102,15 @@ const STACKED_COLUMNS = [
   `활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
 ]
 
-// The inventory alone lifts the main column's cap, to Tailwind's --breakpoint-2xl
-// (96rem); every other screen keeps max-w-6xl (--container-6xl, 72rem) —
-// node_modules/tailwindcss/theme.css:331 and :344, at the 16 px root font size.
+// The menu's three places (the overview, the inventory and the audit screen) lift the main
+// column's cap, to Tailwind's --breakpoint-2xl (96rem); a secret's pages and the write form
+// keep max-w-6xl (--container-6xl, 72rem) — node_modules/tailwindcss/theme.css:331 and
+// :344, at the 16 px root font size (#126, #135).
 const MAIN_MAX_WIDTH_PX = { wide: 1536, default: 1152 } as const
+// The screens that take the wide column.
+const WIDE_SCREEN_NAMES: readonly string[] = ["overview", "inventory", "audit"]
+// The menu column beside the main one from 768 px on (md:w-56).
+const MENU_PX = 224
 // Wider than the wide cap plus the 224 px menu column (md:w-56), so the window hides
 // neither cap.
 const WIDE_WINDOW = { width: 1920, height: 1080 }
@@ -317,24 +322,33 @@ test.describe("layout", () => {
     })
   }
 
-  test("only the inventory widens the main column", async ({ page, lane }) => {
+  test("the menu's places widen the main column; a secret's pages and the write form keep the default", async ({
+    page,
+    lane,
+  }) => {
     await page.setViewportSize(WIDE_WINDOW)
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     const main = page.getByRole("main")
-    for (const screen of SCREENS) {
-      await goTo(page, screen.hash)
-      await expect(page.locator(screen.ready).first()).toBeVisible()
-      const expected =
-        screen.name === "inventory"
+    // Past both caps, then between them: at 1440 the default column is capped, a wide one
+    // is not.
+    for (const viewport of [WIDE_WINDOW, { width: 1440, height: HEIGHT }]) {
+      await page.setViewportSize(viewport)
+      for (const screen of SCREENS) {
+        await goTo(page, screen.hash)
+        await expect(page.locator(screen.ready).first()).toBeVisible()
+        const cap = WIDE_SCREEN_NAMES.includes(screen.name)
           ? MAIN_MAX_WIDTH_PX.wide
           : MAIN_MAX_WIDTH_PX.default
-      const box = await main.evaluate((element) => ({
-        maxWidth: getComputedStyle(element).maxWidth,
-        width: element.getBoundingClientRect().width,
-      }))
-      expect(box.maxWidth, screen.name).toBe(`${expected}px`)
-      // The cap, not the window, sets the column's width.
-      expect(box.width, screen.name).toBe(expected)
+        const scope = `${screen.name} at ${viewport.width}px`
+        const box = await main.evaluate((element) => ({
+          maxWidth: getComputedStyle(element).maxWidth,
+          width: element.getBoundingClientRect().width,
+        }))
+        expect(box.maxWidth, scope).toBe(`${cap}px`)
+        // The cap or, where the window is narrower, the window less the menu sets the
+        // column's width.
+        expect(box.width, scope).toBe(Math.min(viewport.width - MENU_PX, cap))
+      }
     }
   })
 

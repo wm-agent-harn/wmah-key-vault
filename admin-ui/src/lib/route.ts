@@ -133,10 +133,19 @@ export function routeHref(route: Route): string {
 /** How wide the main column may grow on a route's screen. */
 export type MainWidth = "default" | "wide"
 
-/** The inventory alone is wide: its table needs more than the default column holds;
- * every other screen keeps the default. */
+/** The menu's three places are wide: the overview's dashboard, the inventory's table, which
+ * needs more than the default column holds (#126), and the audit screen's, whose paths,
+ * prefixes and version IDs run long (#135). Moving between them keeps the column's width.
+ * A secret's pages and the write form, read and filled in from top to bottom, keep the
+ * default. */
+const WIDE_SCREENS: ReadonlySet<Route["name"]> = new Set([
+  "overview",
+  "inventory",
+  "audit",
+])
+
 export function mainWidthFor(route: Route): MainWidth {
-  return route.name === "inventory" ? "wide" : "default"
+  return WIDE_SCREENS.has(route.name) ? "wide" : "default"
 }
 
 export function secretRefFromPath(path: string): SecretRef {

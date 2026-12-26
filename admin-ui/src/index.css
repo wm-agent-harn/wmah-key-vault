@@ -21,10 +21,11 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* The inventory's main column (components/app-shell.tsx): Tailwind's
-   --breakpoint-2xl, 96rem (node_modules/tailwindcss/theme.css:331), so a 1600–1920 px
-   window has room for the whole inventory table and the column stops growing past
-   1536 px. Every other screen keeps max-w-6xl. */
+/* The wide main column of the menu's three places, the overview, the inventory and the
+   audit screen (components/app-shell.tsx, lib/route.ts): Tailwind's --breakpoint-2xl,
+   96rem (node_modules/tailwindcss/theme.css:331), so a 1600–1920 px window has room for
+   the whole inventory table and the column stops growing past 1536 px. A secret's pages
+   and the write form keep max-w-6xl. */
 @theme {
   --container-main-wide: 96rem;
 }
