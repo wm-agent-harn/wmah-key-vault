@@ -3,6 +3,7 @@ import type { Locator, Page } from "@playwright/test"
 import {
   DISPLAY_TIME_ZONE_LABEL,
   OWN_SERVICE_SEGMENT,
+  PALETTE_SEARCH_LABEL,
 } from "../src/lib/constants.ts"
 import {
   apiSignIn,
@@ -1100,6 +1101,9 @@ test.describe("layout", () => {
     const off = page.getByRole("alertdialog", { name: "경로 끄기" })
     await expect(off).toBeVisible()
     await expectCorners(["alert-dialog-content"])
+    // The path search alone is wider (#135): 경로 끄기 keeps sm:max-w-sm, 24rem.
+    await waitForAnimations(page)
+    expect((await boxOf(off)).width).toBe(384)
     await off.getByRole("button", { name: "취소" }).click()
     await expect(off).toBeHidden()
 
@@ -1197,6 +1201,70 @@ test.describe("layout", () => {
         events.y,
         `최근 감사 이벤트 under the ledger ${at}`
       ).toBeGreaterThanOrEqual(verdicts.y + verdicts.height)
+    }
+  })
+
+  test("the path search is 640 px wide on a desktop, centred in a narrow window, and shows production-length paths whole (#135)", async ({
+    page,
+    lane,
+  }) => {
+    // Production's longest paths (wmah-infra's manifests, 2026-12-25): an ordinary one,
+    // prod/wmah-prefect/PREFECT_SERVER_ENCRYPTION_KEY (47 characters), and an own secret,
+    // prod/wmah-vault-admin/WMAH_VAULT_ADMIN_SESSION_KEY (50), which a 자기 시크릿 badge
+    // narrows. The seed's longest path (47, an own secret's shape) is shorter still. The
+    // lane's env is longer than prod, so each name is cut to make the path exactly as long.
+    // Last in this describe, so the inventory test above measures the lane's own groups
+    // before these join them.
+    const exactPath = (service: string, name: string, length: number) => {
+      const prefix = uniquePath(service, "")
+      return prefix + name.slice(0, length - prefix.length)
+    }
+    const general = exactPath(
+      "wmah-prefect",
+      "PREFECT_SERVER_ENCRYPTION_KEY",
+      47
+    )
+    const own = exactPath(
+      OWN_SERVICE_SEGMENT,
+      "WMAH_VAULT_ADMIN_SESSION_KEY",
+      50
+    )
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, general, uniqueValue("search-general"), true)
+    await apiWrite(bob, own, uniqueValue("search-own"), true)
+    await bob.context.dispose()
+
+    await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT })
+    // The write screen reads no inventory: the path search reads it itself.
+    await signIn(page, lane.keyedUrl, "alice", "#/write")
+    await expect(page.locator("#write-value")).toBeVisible()
+    await page.keyboard.press("Control+K")
+    const dialog = page.getByRole("dialog", { name: "경로 검색" })
+    const search = dialog.getByRole("combobox", { name: PALETTE_SEARCH_LABEL })
+    await expect(search).toBeFocused()
+    for (const text of [general, own]) {
+      await search.fill(text)
+      const row = dialog.getByRole("option").filter({ hasText: text })
+      await expect(row).toBeVisible()
+      const hidden = await row
+        .locator(".truncate")
+        .evaluate((element) => element.scrollWidth - element.clientWidth)
+      expect(
+        hidden,
+        `${text}, ${text.length} characters, cut`
+      ).toBeLessThanOrEqual(0)
+    }
+
+    // 40rem, or the window less 16 px a side; centred either way. The desktop, the tablet,
+    // the phone, and a window just wider than sm (40rem) but narrower than 640 + 32 px.
+    for (const width of [...WIDTHS, 656]) {
+      await page.setViewportSize({ width, height: HEIGHT })
+      // The dialog zooms in: its box is read once that is over.
+      await waitForAnimations(page)
+      const box = await boxOf(dialog)
+      const expected = Math.min(640, width - 32)
+      expect(box.width, `its width at ${width}px`).toBe(expected)
+      expect(box.x, `its left edge at ${width}px`).toBe((width - expected) / 2)
     }
   })
 })

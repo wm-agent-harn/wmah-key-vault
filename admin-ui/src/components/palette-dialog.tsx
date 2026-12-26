@@ -71,8 +71,11 @@ export function PaletteDialog({
 
   return (
     <Dialog open={open} onOpenChange={change}>
+      {/* 40rem on a desktop holds production's longest paths whole, an own secret's beside
+          its 자기 시크릿 badge; a window narrower than 672 px keeps 16 px a side, as the
+          shared max-w-[calc(100%-2rem)] does (#135). */}
       <DialogContent
-        className="top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0"
+        className="top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0 sm:max-w-[min(40rem,calc(100%-2rem))]"
         showCloseButton={false}
       >
         <DialogHeader className="sr-only">
