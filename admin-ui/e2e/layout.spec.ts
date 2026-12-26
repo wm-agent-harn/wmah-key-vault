@@ -112,6 +112,10 @@ const WIDE_WINDOW = { width: 1920, height: 1080 }
 // The desktop widths the inventory's columns are checked at: the table scrolls in its
 // region, shows whole, and stands in a window wider than the main column's cap.
 const INVENTORY_COLUMN_WIDTHS = [WIDTHS[0], FIT_WIDTH, WIDE_WINDOW.width]
+// The fit test's windows: past both caps of the main column (1920) and between them (1440:
+// the default column is capped there, a wide one is not), then the desktop, the tablet and
+// the phone (#135).
+const FIT_WIDTHS = [1920, 1440, ...WIDTHS] as const
 
 const path = uniquePath("wmah-layout")
 
@@ -285,21 +289,33 @@ test.describe("layout", () => {
       .toBe(true)
   })
 
-  test("no screen is wider than the window", async ({ page, lane }) => {
-    await signIn(page, lane.keyedUrl, "alice", "#/overview")
-    for (const width of WIDTHS) {
-      await page.setViewportSize({ width, height: HEIGHT })
-      for (const screen of SCREENS) {
-        await goTo(page, screen.hash)
-        await expect(page.locator(screen.ready).first()).toBeVisible()
-        // Every screen that shows read data says when it was read.
-        if (screen.name !== "write") {
-          await expect(page.getByTestId("last-read").first()).toBeVisible()
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`no screen is wider than the window (${colorScheme})`, async ({
+      page,
+      lane,
+    }) => {
+      await page.emulateMedia({ colorScheme })
+      await signIn(page, lane.keyedUrl, "alice", "#/overview")
+      await expect(page.locator("html")).toHaveClass(
+        new RegExp(`\\b${colorScheme}\\b`)
+      )
+      for (const width of FIT_WIDTHS) {
+        await page.setViewportSize({ width, height: HEIGHT })
+        for (const screen of SCREENS) {
+          await goTo(page, screen.hash)
+          await expect(page.locator(screen.ready).first()).toBeVisible()
+          // Every screen that shows read data says when it was read.
+          if (screen.name !== "write") {
+            await expect(page.getByTestId("last-read").first()).toBeVisible()
+          }
+          await expectPageFits(
+            page,
+            `${screen.name} at ${width}px (${colorScheme})`
+          )
         }
-        await expectPageFits(page, `${screen.name} at ${width}px`)
       }
-    }
-  })
+    })
+  }
 
   test("only the inventory widens the main column", async ({ page, lane }) => {
     await page.setViewportSize(WIDE_WINDOW)

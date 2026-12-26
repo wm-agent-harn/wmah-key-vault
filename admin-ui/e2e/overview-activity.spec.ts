@@ -488,8 +488,8 @@ test.describe("overview activity", () => {
     })
   }
 
-  // layout.spec.ts checks the light first open at every width; here, both schemes and the
-  // other periods, each once its read is drawn.
+  // layout.spec.ts checks every screen at every width in both schemes at first open; here,
+  // the overview's other periods, each once its read is drawn.
   for (const colorScheme of ["light", "dark"] as const) {
     test(`the overview fits ${WIDTHS[0]} px at first open, on 24시간 and on 직접 지정 (${colorScheme})`, async ({
       page,
