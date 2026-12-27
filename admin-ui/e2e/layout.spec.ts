@@ -285,7 +285,7 @@ test.describe("layout", () => {
     await bob.context.dispose()
   })
 
-  test("Hangul text is IBM Plex Sans KR and the key prefix IBM Plex Mono", async ({
+  test("Hangul text is Pretendard and the key prefix IBM Plex Mono", async ({
     page,
     lane,
   }) => {
@@ -296,8 +296,8 @@ test.describe("layout", () => {
       .poll(async () =>
         isFont(
           await dominantFont(page, "main h1"),
-          "IBM Plex Sans KR",
-          "IBMPlexSansKR"
+          "Pretendard",
+          "PretendardVariable"
         )
       )
       .toBe(true)

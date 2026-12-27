@@ -51,11 +51,13 @@ export const DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES = 197_000
  * 2026-12-17. Splitting a chunk off lowers the first load and raises this a little. */
 export const DIST_JS_GZIP_MAX_BYTES = 203_000
 
-/** Every CSS file: 227938 B at bd28882 (2026-12-08). */
+/** Every CSS file: 227938 B at bd28882 (2026-12-08); 136569 B once the app draws in
+ * Pretendard (#135, 2026-12-27), its 92 @font-face rules in place of Plex Sans KR's 282. */
 export const DIST_CSS_MAX_BYTES = 235_000
 
 /** Every file written to outDir, fonts and public/ copies included: 4435741 B at bd28882
- * (2026-12-08). */
+ * (2026-12-08); 3827909 B in 110 files with Pretendard (#135, 2026-12-27), whose 92 woff2
+ * files replace Plex Sans KR's 282. */
 export const DIST_TOTAL_MAX_BYTES = 4_569_000
 
 /** A file the build wrote, as the rules read it. */
