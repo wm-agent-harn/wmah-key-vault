@@ -318,8 +318,8 @@ describe("source rules", () => {
     const label = "DISPLAY_TIME_ZONE_LABEL"
     // Each input names the zone it is read in inside its own parentheses.
     const allowed = [
-      "since (이후, {DISPLAY_TIME_ZONE_LABEL})",
-      "until (이전, {DISPLAY_TIME_ZONE_LABEL})",
+      "시작 ({DISPLAY_TIME_ZONE_LABEL})",
+      "끝 ({DISPLAY_TIME_ZONE_LABEL}, 미포함)",
     ]
     const filters = "/src/components/period-picker.tsx"
     const found = Object.entries(SOURCES)

@@ -13,7 +13,7 @@ import {
   DISPLAY_TIME_ZONE_TAG,
   type AuditPresetId,
 } from "@/lib/constants"
-import { displayZoneOffsetMs, formatTimestamp } from "@/lib/format"
+import { displayZoneOffsetMs, formatSpan } from "@/lib/format"
 
 export type AuditRange =
   | { kind: "preset"; id: AuditPresetId }
@@ -192,12 +192,11 @@ export function rangeLabel(range: AuditRange): string {
 
 /** The window's bounds as the screen states them, in KST. */
 export function describeWindow(window: AuditWindow): string {
-  const since = window.since ? formatTimestamp(window.since) : "처음부터"
   const resolvedUntil =
     window.range.kind === "custom" && window.range.untilLocal === ""
       ? " (적용 시각 기준)"
       : ""
-  return `${since} ~ ${formatTimestamp(window.until)}${resolvedUntil} ${DISPLAY_TIME_ZONE_TAG}`
+  return `${formatSpan(window.since || null, window.until)}${resolvedUntil} ${DISPLAY_TIME_ZONE_TAG}`
 }
 
 // The search conditions besides the window, in the order the chips show them.

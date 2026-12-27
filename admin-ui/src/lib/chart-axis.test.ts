@@ -75,12 +75,12 @@ describe("bucketLabels", () => {
     const starts = startsFrom("2026-12-10T06:00:00+09:00", 6, 29)
     const labels = bucketLabels(starts, 21600)
     expect(labels.map((label) => label.text)).toEqual([
-      "12. 11.",
-      "12. 12.",
-      "12. 13.",
-      "12. 14.",
-      "12. 15.",
-      "12. 16.",
+      "12.11",
+      "12.12",
+      "12.13",
+      "12.14",
+      "12.15",
+      "12.16",
     ])
     for (const { index } of labels)
       expect(formatTimestamp(starts[index])).toMatch(/ 00:00:00$/)
@@ -89,7 +89,7 @@ describe("bucketLabels", () => {
   it("names a day that no bucket starts at midnight of, at its first bucket", () => {
     const starts = startsFrom("2026-12-10T10:00:00+09:00", 6, 28)
     const labels = bucketLabels(starts, 21600)
-    expect(labels[0].text).toBe("12. 11.")
+    expect(labels[0].text).toBe("12.11")
     expect(formatTimestamp(starts[labels[0].index])).toBe(
       "2026. 12. 11. 04:00:00"
     )
@@ -135,7 +135,7 @@ describe("bucketLabels", () => {
     const starts = startsFrom("2026-12-17T06:00:00+09:00", 6, 29)
     expect(formatTimestamp(starts[27])).toBe("2026. 12. 24. 00:00:00")
     const labels = bucketLabels(starts, 21600)
-    expect(labels.map((label) => label.text)).not.toContain("12. 24.")
-    expect(labels.at(-1)).toEqual({ index: 23, text: "12. 23." })
+    expect(labels.map((label) => label.text)).not.toContain("12.24")
+    expect(labels.at(-1)).toEqual({ index: 23, text: "12.23" })
   })
 })

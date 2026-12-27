@@ -1130,7 +1130,7 @@ test.describe("layout", () => {
 
     await goTo(page, "#/audit")
     await page.getByRole("button", { name: "필터 추가" }).click()
-    await page.getByRole("combobox", { name: "result (outcome)" }).click()
+    await page.getByRole("combobox", { name: "result", exact: true }).click()
     await expect(page.getByRole("option", { name: "전체" })).toBeVisible()
     await expectCorners(["select-trigger", "select-content", "select-item"])
     await page.keyboard.press("Escape")

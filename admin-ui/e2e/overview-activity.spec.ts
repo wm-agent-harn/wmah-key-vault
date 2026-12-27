@@ -12,7 +12,12 @@ import {
 } from "../src/lib/constants.ts"
 import { expectAccessible } from "./accessibility.ts"
 import { expect, pgExec, pgRows, settle, signIn, test } from "./fixtures.ts"
-import { kstInputValue, kstTimestamp } from "./kst.ts"
+import {
+  CUSTOM_SINCE_LABEL,
+  CUSTOM_UNTIL_LABEL,
+  kstInputValue,
+  kstTimestamp,
+} from "./kst.ts"
 import { AUDIT_STATEMENT_TIMEOUT_MS } from "./lane.ts"
 import { expectPageFits, HEIGHT, WIDTHS } from "./viewport.ts"
 
@@ -253,7 +258,7 @@ async function expectLatestReplicated(card: Locator, newest: string) {
   const latest = card.getByTestId("latest-replicated")
   await expect(latest).toBeVisible()
   await expect(latest).toContainText(
-    `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
+    `마지막 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
   )
   expect(
     Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
@@ -303,8 +308,8 @@ test.describe("overview activity", () => {
     const until = Math.floor(Date.now() / MS_PER_MINUTE) * MS_PER_MINUTE
     const from = until - 12 * 60 * MS_PER_MINUTE
     await periodButton(page, "직접 지정").click()
-    await page.getByLabel("since").fill(kstInputValue(from))
-    await page.getByLabel("until").fill(kstInputValue(until))
+    await page.getByLabel(CUSTOM_SINCE_LABEL).fill(kstInputValue(from))
+    await page.getByLabel(CUSTOM_UNTIL_LABEL).fill(kstInputValue(until))
     const third = page.waitForRequest(isBuckets)
     await page.getByRole("button", { name: "기간 적용" }).click()
     const custom = bounds(await third)
@@ -483,25 +488,25 @@ test.describe("overview activity", () => {
       await signIn(page, lane.keyedUrl, "alice", screen)
       await periodButton(page, "직접 지정").click()
       const form = page.getByRole("form", { name: "직접 지정 기간" })
-      const until = page.getByLabel("until")
+      const until = page.getByLabel(CUSTOM_UNTIL_LABEL)
       const apply = form.getByRole("button", { name: "기간 적용" })
       const widths = () =>
         Promise.all(
-          [page.getByLabel("since"), until].map(
+          [page.getByLabel(CUSTOM_SINCE_LABEL), until].map(
             async (field) => (await field.boundingBox())!.width
           )
         )
       const before = await widths()
       // Five digits of year: the browser keeps it, the range check refuses it.
-      await page.getByLabel("since").fill("20261-01-01T00:00")
+      await page.getByLabel(CUSTOM_SINCE_LABEL).fill("20261-01-01T00:00")
       await apply.click()
       await expect(form.getByRole("alert")).toHaveCount(1)
-      await expect(page.getByLabel("since")).toHaveAttribute(
+      await expect(page.getByLabel(CUSTOM_SINCE_LABEL)).toHaveAttribute(
         "aria-invalid",
         "true"
       )
       const [since, other, button] = await Promise.all(
-        [page.getByLabel("since"), until, apply].map(
+        [page.getByLabel(CUSTOM_SINCE_LABEL), until, apply].map(
           async (control) => (await control.boundingBox())!
         )
       )
@@ -662,8 +667,8 @@ test.describe("overview activity", () => {
       const until = Math.floor(Date.now() / MS_PER_MINUTE) * MS_PER_MINUTE
       const from = until - 12 * 60 * MS_PER_MINUTE
       await periodButton(page, "직접 지정").click()
-      await page.getByLabel("since").fill(kstInputValue(from))
-      await page.getByLabel("until").fill(kstInputValue(until))
+      await page.getByLabel(CUSTOM_SINCE_LABEL).fill(kstInputValue(from))
+      await page.getByLabel(CUSTOM_UNTIL_LABEL).fill(kstInputValue(until))
       const third = page.waitForRequest(isBuckets)
       await page.getByRole("button", { name: "기간 적용" }).click()
       await expectChartWindow(page, bounds(await third))
@@ -721,8 +726,8 @@ test.describe("overview activity", () => {
     const until = Math.floor(Date.now() / MS_PER_MINUTE) * MS_PER_MINUTE
     const from = until - 12 * 60 * MS_PER_MINUTE
     await periodButton(page, "직접 지정").click()
-    await page.getByLabel("since").fill(kstInputValue(from))
-    await page.getByLabel("until").fill(kstInputValue(until))
+    await page.getByLabel(CUSTOM_SINCE_LABEL).fill(kstInputValue(from))
+    await page.getByLabel(CUSTOM_UNTIL_LABEL).fill(kstInputValue(until))
     const third = page.waitForRequest(isBuckets)
     await page.getByRole("button", { name: "기간 적용" }).click()
     await expectChartWindow(page, bounds(await third))

@@ -63,9 +63,9 @@ import { routeHref } from "@/lib/route"
 import { useApi, useSession } from "@/session"
 
 const KEY_SOURCE_LABEL: Record<MasterKeySource, string> = {
-  file: "파일 (플랫폼 credential)",
+  file: "파일",
   dev: "dev 키",
-  disabled: "없음 — 조회 전용",
+  disabled: "조회 전용",
 }
 
 // Running without the opt-in is the deployment's choice, not an attack: a warning (A14).
@@ -206,7 +206,7 @@ function Ledger({ data, series }: { data: Overview; series: Series }) {
           <TableHead className="text-right whitespace-normal">
             전체{" "}
             <span className="font-normal text-muted-foreground">
-              (access 행은 {ACCESS_RETENTION_DAYS}일 보존)
+              (접근 {ACCESS_RETENTION_DAYS}일)
             </span>
           </TableHead>
           <TableHead>판정</TableHead>
@@ -225,11 +225,11 @@ function Ledger({ data, series }: { data: Overview; series: Series }) {
                 {row.label}
                 {row.id === "audit-total" && (
                   <span className="ml-2 text-xs text-muted-foreground">
-                    lifecycle{" "}
+                    변경{" "}
                     <span className="tabular-nums" data-kpi="lifecycle">
                       {data.audit.lifecycle}
                     </span>{" "}
-                    · access{" "}
+                    · 접근{" "}
                     <span className="tabular-nums" data-kpi="access">
                       {data.audit.access}
                     </span>
@@ -255,9 +255,11 @@ function Ledger({ data, series }: { data: Overview; series: Series }) {
                     <span data-kpi={row.recent.kpi}>
                       {data.audit[row.recent.count]}
                     </span>
+                    {/* The name keeps the action searched for, which the label on
+                        screen leaves out. */}
                     <span className="sr-only">
-                      건, {row.label} 최근 {OVERVIEW_WINDOW_HOURS}시간 —
-                      감사에서 보기
+                      건, {row.label} ({row.searchAction}) 최근{" "}
+                      {OVERVIEW_WINDOW_HOURS}시간 — 감사에서 보기
                     </span>
                   </a>
                 )}
@@ -287,11 +289,7 @@ function ReadsByProvenance({
   rows: Overview["read_access_by_provenance"]
 }) {
   if (rows.length === 0) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        기록된 읽기 접근이 없습니다.
-      </p>
-    )
+    return <p className="text-sm text-muted-foreground">읽기 접근 없음</p>
   }
   const most = Math.max(...rows.map((row) => row.events))
   return (
@@ -301,9 +299,7 @@ function ReadsByProvenance({
           key={row.provenance ?? "(none)"}
           className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-3"
         >
-          <span className="truncate font-mono">
-            {row.provenance ?? "(없음 — CLI)"}
-          </span>
+          <span className="truncate font-mono">{row.provenance ?? "CLI"}</span>
           <span aria-hidden="true" className="h-3 bg-muted">
             <span
               className="block h-full bg-chart-1"
@@ -334,15 +330,12 @@ function OwnSecretWrites({
           </Status>
         </CardTitle>
         <CardDescription>
-          관리 앱 자신의 시크릿(*/wmah-vault-admin/*) 변경 — 앱이 재시작할 때
-          로그인·연결 설정이 바뀝니다. 시각 {DISPLAY_TIME_ZONE_TAG}
+          재시작 때 적용 · 시각 {DISPLAY_TIME_ZONE_TAG}
         </CardDescription>
       </CardHeader>
       <CardContent>
         {writes.recent.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            기록된 변경이 없습니다.
-          </p>
+          <p className="text-sm text-muted-foreground">변경 없음</p>
         ) : (
           <EventList
             readAt={readAt}
@@ -373,8 +366,7 @@ function RecentEvents({
       <CardHeader>
         <CardTitle>최근 감사 이벤트</CardTitle>
         <CardDescription>
-          관리 앱이 화면을 그리려고 한 목록·조회는 뺐습니다. 시각{" "}
-          {DISPLAY_TIME_ZONE_TAG}
+          관리 앱 목록·조회 제외 · 시각 {DISPLAY_TIME_ZONE_TAG}
         </CardDescription>
         <CardAction>
           <a
@@ -387,9 +379,7 @@ function RecentEvents({
       </CardHeader>
       <CardContent>
         {events.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            기록된 이벤트가 없습니다.
-          </p>
+          <p className="text-sm text-muted-foreground">이벤트 없음</p>
         ) : (
           <EventList
             readAt={readAt}
@@ -423,7 +413,7 @@ function Activity({ activity, series }: { activity: Series; series: Series }) {
         <CardTitle>읽기와 변경</CardTitle>
         <CardDescription>
           {data === undefined
-            ? "모든 경로의 읽기와 변경"
+            ? "전체 경로"
             : `${rangeLabel(data.window.range)} · ${describeWindow(data.window)}${
                 data.counts === null
                   ? ""
@@ -438,8 +428,7 @@ function Activity({ activity, series }: { activity: Series; series: Series }) {
           <div {...enter}>
             {data.counts === null ? (
               <p data-testid="activity-hidden" className="text-sm">
-                since 가 비어 있거나 기간이 {limits.bucket_min_seconds}초보다
-                짧아 그래프를 그리지 않습니다.
+                그래프 없음 (시작 없음 또는 {limits.bucket_min_seconds}초 미만)
               </p>
             ) : (
               <ActivityChart
@@ -481,22 +470,11 @@ function OverviewBody({
         <CardHeader>
           <CardTitle>점검 원장</CardTitle>
           <CardDescription>
-            판정은 선택한 기간과 관계없이 최근 {OVERVIEW_WINDOW_HOURS}시간
-            수치로 내립니다. {SERIES_PRESET.label} 칸은 {SERIES_PRESET.label}{" "}
-            추이와 그 합계, 전체는 PostgreSQL 감사 투영에 남은 모든 행입니다.
+            판정 기준: 최근 {OVERVIEW_WINDOW_HOURS}시간
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <Ledger data={data} series={series} />
-          <p
-            data-testid="ledger-link-caption"
-            className="text-sm text-muted-foreground"
-          >
-            최근 {OVERVIEW_WINDOW_HOURS}시간 링크는 같은 창(집계 시각 기준{" "}
-            {OVERVIEW_WINDOW_HOURS}시간)으로 감사를 엽니다. sink 가 나중에
-            복제한 행이 더해질 수 있습니다. 링크가 없는 행은 감사 검색에 같은
-            조건이 없습니다.
-          </p>
           {/* On one period the chart above is the same read, and says so already. */}
           {series.isError && series.error !== activity.error && (
             <ErrorAlert error={series.error} />
@@ -558,10 +536,7 @@ export function OverviewView() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader
-        title="개요"
-        description="다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
-      >
+      <PageHeader title="개요">
         <PeriodButtons period={period} presets={OVERVIEW_PRESETS} />
         <RefreshButton
           onRefresh={refresh}
@@ -583,10 +558,9 @@ export function OverviewView() {
       {overview.isSuccess && overview.data.master_key_source === "disabled" && (
         <Alert variant="warning" data-testid="master-key-optin">
           <TriangleAlertIcon />
-          <AlertTitle>마스터 키 opt-in 없음</AlertTitle>
+          <AlertTitle>마스터 키 없음</AlertTitle>
           <AlertDescription>
-            이 배포에서는 쓰기·활성 전환·끄기·평문 보기가 꺼져 있습니다. 조회는
-            계속 됩니다.
+            쓰기·활성 전환·끄기·평문 보기 꺼짐. 조회는 계속 됩니다.
           </AlertDescription>
         </Alert>
       )}

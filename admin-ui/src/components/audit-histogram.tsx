@@ -95,11 +95,10 @@ export function LatestReplicated({ at }: { at: string | null }) {
       className="text-sm text-muted-foreground"
     >
       {at === null ? (
-        "복제된 이벤트 없음"
+        "마지막 이벤트 없음"
       ) : (
         <>
-          가장 최근 복제된 이벤트{" "}
-          <time dateTime={at}>{formatTimestamp(at)}</time>{" "}
+          마지막 이벤트 <time dateTime={at}>{formatTimestamp(at)}</time>{" "}
           {DISPLAY_TIME_ZONE_TAG}
         </>
       )}
@@ -115,7 +114,7 @@ function Legend() {
     >
       <li className="flex items-center gap-1.5">
         <span aria-hidden="true" className={`size-3 ${SUCCESS_FILL}`} />
-        성공 — 실패가 아닌 모든 이벤트
+        성공
       </li>
       <li className="flex items-center gap-1.5">
         <span
@@ -123,7 +122,7 @@ function Legend() {
           className={`size-3 ${FAILURE_FILL}`}
           style={FAILURE_HATCH}
         />
-        실패 — permission_denied · decrypt_failure (빗금)
+        실패 (빗금)
       </li>
     </ul>
   )
@@ -311,8 +310,8 @@ function Chart({
       {boundaryMs !== null && (
         <p data-testid="retention-boundary" className="text-sm">
           점선 {formatTimestamp(new Date(boundaryMs).toISOString())}{" "}
-          {DISPLAY_TIME_ZONE_TAG} — 이 앞은 평문 보기·lifecycle 행만 남음
-          (access {ACCESS_RETENTION_DAYS}일 보존)
+          {DISPLAY_TIME_ZONE_TAG} 이전: 평문 보기·변경만 (접근{" "}
+          {ACCESS_RETENTION_DAYS}일 보존)
         </p>
       )}
       <LatestReplicated at={data.latest_event_at} />
@@ -376,16 +375,15 @@ export function AuditHistogram({
         </CardTitle>
         <CardDescription>
           {step === null
-            ? "표와 같은 기간·조건의 건수 분포"
+            ? "표와 같은 기간·조건"
             : // The width of the bars on show: a placeholder's are the last search's.
-              `표와 같은 기간·조건 · 막대 하나 ${stepLabel(query.data?.bucket_seconds ?? step)} · 막대를 누르면 그 구간만 봅니다`}
+              `표와 같은 기간·조건 · ${stepLabel(query.data?.bucket_seconds ?? step)} 단위 · 막대를 누르면 그 구간만`}
         </CardDescription>
       </CardHeader>
       <CardContent>
         {step === null ? (
           <p data-testid="histogram-hidden" className="text-sm">
-            since 가 비어 있거나 기간이 {limits.bucket_min_seconds}초보다 짧아
-            분포를 그리지 않습니다. 표는 그대로 검색합니다.
+            분포 없음 (시작 없음 또는 {limits.bucket_min_seconds}초 미만)
           </p>
         ) : (
           <>

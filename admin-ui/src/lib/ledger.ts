@@ -2,7 +2,7 @@
 // with its recent and all-time figure and a verdict on the recent one.
 
 import type { AuditBucket, Overview } from "@/lib/api-types"
-import { ADMIN_PROVENANCE, OVERVIEW_WINDOW_HOURS } from "@/lib/constants"
+import { OVERVIEW_WINDOW_HOURS } from "@/lib/constants"
 
 type AuditCounts = Overview["audit"]
 
@@ -35,7 +35,7 @@ export type LedgerRow = {
 export const LEDGER_ROWS: readonly LedgerRow[] = [
   {
     id: "keyless",
-    label: `키 없는 접근 (${ADMIN_PROVENANCE} 제외)`,
+    label: "키 없는 접근 (관리 앱 제외)",
     role: "watch",
     recent: { count: "keyless_24h", kpi: "keyless" },
     total: { count: "keyless", kpi: "keyless-total" },
@@ -43,7 +43,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
   },
   {
     id: "denied",
-    label: "권한 거부 (permission_denied)",
+    label: "권한 거부",
     role: "watch",
     recent: { count: "denied_24h", kpi: "denied-24h" },
     total: { count: "denied", kpi: "denied" },
@@ -52,7 +52,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
   },
   {
     id: "decrypt-failures",
-    label: "복호화 실패 (decrypt_failure)",
+    label: "복호화 실패",
     role: "watch",
     recent: { count: "decrypt_failures_24h", kpi: "decrypt-failures-24h" },
     total: { count: "decrypt_failures", kpi: "decrypt-failures" },
@@ -61,7 +61,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
   },
   {
     id: "read-access",
-    label: "읽기 접근 (read_access)",
+    label: "읽기 접근",
     role: "context",
     recent: { count: "read_access_24h", kpi: "read-access" },
     total: { count: "read_access", kpi: "read-access-total" },
@@ -84,7 +84,7 @@ export const LEDGER_ROWS: readonly LedgerRow[] = [
   },
   {
     id: "keyless-admin-ui",
-    label: `${ADMIN_PROVENANCE} 키 없는 조회 (별도)`,
+    label: "관리 앱 키 없는 조회 (별도)",
     role: "noise",
     recent: { count: "keyless_admin_ui_24h", kpi: "keyless-admin-ui" },
     total: { count: "keyless_admin_ui", kpi: "keyless-admin-ui-total" },

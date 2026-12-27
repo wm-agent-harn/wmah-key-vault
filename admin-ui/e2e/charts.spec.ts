@@ -32,7 +32,12 @@ import {
   type Group,
   type Written,
 } from "./fixtures.ts"
-import { kstClock, kstInputValue, kstTimestamp } from "./kst.ts"
+import {
+  CUSTOM_SINCE_LABEL,
+  kstClock,
+  kstInputValue,
+  kstTimestamp,
+} from "./kst.ts"
 
 // The charts (#107) are read from PostgreSQL only: every figure on them is checked against
 // PostgreSQL's own count, and the vault stream is checked to move by exactly the screen's
@@ -186,7 +191,7 @@ test.describe("audit histogram", () => {
       "select to_json(max(occurred_at)) #>> '{}' from vault_audit.audit_events"
     )
     await expect(latest).toContainText(
-      `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
+      `마지막 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
     )
     expect(
       Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
@@ -205,12 +210,12 @@ test.describe("audit histogram", () => {
       .getByRole("group", { name: "기간" })
       .getByRole("button", { name: "직접 지정" })
       .click()
-    await page.getByLabel("since").fill(since)
+    await page.getByLabel(CUSTOM_SINCE_LABEL).fill(since)
     const counted = page.waitForRequest(isBuckets)
     await page.getByRole("button", { name: "기간 적용" }).click()
     await counted
     await expect(page.getByTestId("retention-boundary")).toContainText(
-      `${DISPLAY_TIME_ZONE_TAG} — 이 앞은 평문 보기·lifecycle 행만 남음 (access ${ACCESS_RETENTION_DAYS}일 보존)`
+      `${DISPLAY_TIME_ZONE_TAG} 이전: 평문 보기·변경만 (접근 ${ACCESS_RETENTION_DAYS}일 보존)`
     )
   })
 
