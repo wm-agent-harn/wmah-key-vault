@@ -479,10 +479,9 @@ function OverviewBody({
     <div className="flex flex-col gap-4">
       <Figures data={data} />
 
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <Activity activity={activity} series={series} />
-        <RecentEvents events={data.recent_events} readAt={readAt} />
-      </div>
+      {/* 읽기와 변경 takes the body's width, and 최근 감사 이벤트 a row of its own under the
+          ledger, so the ledger's 판정 comes right after the chart (#135). */}
+      <Activity activity={activity} series={series} />
 
       <Card size="sm">
         <CardHeader>
@@ -510,6 +509,8 @@ function OverviewBody({
           )}
         </CardContent>
       </Card>
+
+      <RecentEvents events={data.recent_events} readAt={readAt} />
 
       <div className="grid items-start gap-4 xl:grid-cols-2">
         <OwnSecretWrites writes={data.own_secret_writes} readAt={readAt} />

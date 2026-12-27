@@ -49,10 +49,12 @@ describe("routes", () => {
   })
 
   it.each(routes)(
-    "widens the main column on the inventory alone: %j",
+    "widens the main column on the menu's places: the overview, the inventory and the audit screen: %j",
     (route) => {
       expect(mainWidthFor(route)).toBe(
-        route.name === "inventory" ? "wide" : "default"
+        ["overview", "inventory", "audit"].includes(route.name)
+          ? "wide"
+          : "default"
       )
     }
   )

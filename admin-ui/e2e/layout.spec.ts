@@ -3,6 +3,7 @@ import type { Locator, Page } from "@playwright/test"
 import {
   DISPLAY_TIME_ZONE_LABEL,
   OWN_SERVICE_SEGMENT,
+  PALETTE_SEARCH_LABEL,
 } from "../src/lib/constants.ts"
 import {
   apiSignIn,
@@ -102,16 +103,25 @@ const STACKED_COLUMNS = [
   `활성화 시각 (${DISPLAY_TIME_ZONE_LABEL})`,
 ]
 
-// The inventory alone lifts the main column's cap, to Tailwind's --breakpoint-2xl
-// (96rem); every other screen keeps max-w-6xl (--container-6xl, 72rem) —
-// node_modules/tailwindcss/theme.css:331 and :344, at the 16 px root font size.
+// The menu's three places (the overview, the inventory and the audit screen) lift the main
+// column's cap, to Tailwind's --breakpoint-2xl (96rem); a secret's pages and the write form
+// keep max-w-6xl (--container-6xl, 72rem) — node_modules/tailwindcss/theme.css:331 and
+// :344, at the 16 px root font size (#126, #135).
 const MAIN_MAX_WIDTH_PX = { wide: 1536, default: 1152 } as const
+// The screens that take the wide column.
+const WIDE_SCREEN_NAMES: readonly string[] = ["overview", "inventory", "audit"]
+// The menu column beside the main one from 768 px on (md:w-56).
+const MENU_PX = 224
 // Wider than the wide cap plus the 224 px menu column (md:w-56), so the window hides
 // neither cap.
 const WIDE_WINDOW = { width: 1920, height: 1080 }
 // The desktop widths the inventory's columns are checked at: the table scrolls in its
 // region, shows whole, and stands in a window wider than the main column's cap.
 const INVENTORY_COLUMN_WIDTHS = [WIDTHS[0], FIT_WIDTH, WIDE_WINDOW.width]
+// The fit test's windows: past both caps of the main column (1920) and between them (1440:
+// the default column is capped there, a wide one is not), then the desktop, the tablet and
+// the phone (#135).
+const FIT_WIDTHS = [1920, 1440, ...WIDTHS] as const
 
 const path = uniquePath("wmah-layout")
 
@@ -248,6 +258,23 @@ async function gapBetween(a: Locator, b: Locator): Promise<number> {
   )
 }
 
+/** Waits until no animation of the document runs, as accessibility.ts:11-15 does: a box
+ * read mid-animation (a dialog zooming in) is the animation's, not the layout's. */
+async function waitForAnimations(page: Page) {
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .every((animation) => animation.playState !== "running")
+  )
+}
+
+/** A locator's box in the window. */
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox()
+  if (box === null) throw new Error("not laid out")
+  return box
+}
+
 test.describe("layout", () => {
   test.beforeAll(async ({ lane }) => {
     const bob = await apiSignIn(lane.keyedUrl, "bob")
@@ -285,40 +312,61 @@ test.describe("layout", () => {
       .toBe(true)
   })
 
-  test("no screen is wider than the window", async ({ page, lane }) => {
-    await signIn(page, lane.keyedUrl, "alice", "#/overview")
-    for (const width of WIDTHS) {
-      await page.setViewportSize({ width, height: HEIGHT })
-      for (const screen of SCREENS) {
-        await goTo(page, screen.hash)
-        await expect(page.locator(screen.ready).first()).toBeVisible()
-        // Every screen that shows read data says when it was read.
-        if (screen.name !== "write") {
-          await expect(page.getByTestId("last-read").first()).toBeVisible()
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`no screen is wider than the window (${colorScheme})`, async ({
+      page,
+      lane,
+    }) => {
+      await page.emulateMedia({ colorScheme })
+      await signIn(page, lane.keyedUrl, "alice", "#/overview")
+      await expect(page.locator("html")).toHaveClass(
+        new RegExp(`\\b${colorScheme}\\b`)
+      )
+      for (const width of FIT_WIDTHS) {
+        await page.setViewportSize({ width, height: HEIGHT })
+        for (const screen of SCREENS) {
+          await goTo(page, screen.hash)
+          await expect(page.locator(screen.ready).first()).toBeVisible()
+          // Every screen that shows read data says when it was read.
+          if (screen.name !== "write") {
+            await expect(page.getByTestId("last-read").first()).toBeVisible()
+          }
+          await expectPageFits(
+            page,
+            `${screen.name} at ${width}px (${colorScheme})`
+          )
         }
-        await expectPageFits(page, `${screen.name} at ${width}px`)
       }
-    }
-  })
+    })
+  }
 
-  test("only the inventory widens the main column", async ({ page, lane }) => {
+  test("the menu's places widen the main column; a secret's pages and the write form keep the default", async ({
+    page,
+    lane,
+  }) => {
     await page.setViewportSize(WIDE_WINDOW)
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     const main = page.getByRole("main")
-    for (const screen of SCREENS) {
-      await goTo(page, screen.hash)
-      await expect(page.locator(screen.ready).first()).toBeVisible()
-      const expected =
-        screen.name === "inventory"
+    // Past both caps, then between them: at 1440 the default column is capped, a wide one
+    // is not.
+    for (const viewport of [WIDE_WINDOW, { width: 1440, height: HEIGHT }]) {
+      await page.setViewportSize(viewport)
+      for (const screen of SCREENS) {
+        await goTo(page, screen.hash)
+        await expect(page.locator(screen.ready).first()).toBeVisible()
+        const cap = WIDE_SCREEN_NAMES.includes(screen.name)
           ? MAIN_MAX_WIDTH_PX.wide
           : MAIN_MAX_WIDTH_PX.default
-      const box = await main.evaluate((element) => ({
-        maxWidth: getComputedStyle(element).maxWidth,
-        width: element.getBoundingClientRect().width,
-      }))
-      expect(box.maxWidth, screen.name).toBe(`${expected}px`)
-      // The cap, not the window, sets the column's width.
-      expect(box.width, screen.name).toBe(expected)
+        const scope = `${screen.name} at ${viewport.width}px`
+        const box = await main.evaluate((element) => ({
+          maxWidth: getComputedStyle(element).maxWidth,
+          width: element.getBoundingClientRect().width,
+        }))
+        expect(box.maxWidth, scope).toBe(`${cap}px`)
+        // The cap or, where the window is narrower, the window less the menu sets the
+        // column's width.
+        expect(box.width, scope).toBe(Math.min(viewport.width - MENU_PX, cap))
+      }
     }
   })
 
@@ -1053,6 +1101,9 @@ test.describe("layout", () => {
     const off = page.getByRole("alertdialog", { name: "경로 끄기" })
     await expect(off).toBeVisible()
     await expectCorners(["alert-dialog-content"])
+    // The path search alone is wider (#135): 경로 끄기 keeps sm:max-w-sm, 24rem.
+    await waitForAnimations(page)
+    expect((await boxOf(off)).width).toBe(384)
     await off.getByRole("button", { name: "취소" }).click()
     await expect(off).toBeHidden()
 
@@ -1109,6 +1160,112 @@ test.describe("layout", () => {
         .filter({ hasText: `${pending.version} 활성화됨` })
     ).toBeVisible()
     await expectCorners(["toast"])
+  })
+
+  test("the overview's 읽기와 변경 takes the body's width at xl, with 최근 감사 이벤트 on a row of its own (#135)", async ({
+    page,
+    lane,
+  }) => {
+    const desktop = { width: WIDTHS[0], height: HEIGHT }
+    await page.setViewportSize(desktop)
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    const activity = page.getByTestId("activity")
+    const recent = page.getByTestId("recent-events")
+    const ledger = page
+      .locator("[data-slot=card]")
+      .filter({ has: page.getByRole("region", { name: "점검 원장 표" }) })
+    // Measured with every read drawn: the chart, the latest events and the ledger.
+    await expect(activity.getByTestId("activity-plot")).toBeVisible()
+    await expect(recent.locator("li[data-event]").first()).toBeVisible()
+    await expect(page.getByTestId("series-keyless")).toBeVisible()
+    // 1280 px is where xl begins; at 1920 a two-column grid brought back from 2xl on would
+    // set the chart beside the card after it again.
+    for (const viewport of [desktop, WIDE_WINDOW]) {
+      await page.setViewportSize(viewport)
+      await waitForAnimations(page)
+      const chart = await boxOf(activity)
+      const events = await boxOf(recent)
+      const verdicts = await boxOf(ledger)
+      const at = `at ${viewport.width}px`
+      expect(chart.width, `읽기와 변경 as wide as the ledger ${at}`).toBe(
+        verdicts.width
+      )
+      expect(events.width, `최근 감사 이벤트 as wide as the ledger ${at}`).toBe(
+        verdicts.width
+      )
+      expect(
+        verdicts.y,
+        `the ledger under 읽기와 변경 ${at}`
+      ).toBeGreaterThanOrEqual(chart.y + chart.height)
+      expect(
+        events.y,
+        `최근 감사 이벤트 under the ledger ${at}`
+      ).toBeGreaterThanOrEqual(verdicts.y + verdicts.height)
+    }
+  })
+
+  test("the path search is 640 px wide on a desktop, centred in a narrow window, and shows production-length paths whole (#135)", async ({
+    page,
+    lane,
+  }) => {
+    // Production's longest paths (wmah-infra's manifests, 2026-12-25): an ordinary one,
+    // prod/wmah-prefect/PREFECT_SERVER_ENCRYPTION_KEY (47 characters), and an own secret,
+    // prod/wmah-vault-admin/WMAH_VAULT_ADMIN_SESSION_KEY (50), which a 자기 시크릿 badge
+    // narrows. The seed's longest path (47, an own secret's shape) is shorter still. The
+    // lane's env is longer than prod, so each name is cut to make the path exactly as long.
+    // Last in this describe, so the inventory test above measures the lane's own groups
+    // before these join them.
+    const exactPath = (service: string, name: string, length: number) => {
+      const prefix = uniquePath(service, "")
+      return prefix + name.slice(0, length - prefix.length)
+    }
+    const general = exactPath(
+      "wmah-prefect",
+      "PREFECT_SERVER_ENCRYPTION_KEY",
+      47
+    )
+    const own = exactPath(
+      OWN_SERVICE_SEGMENT,
+      "WMAH_VAULT_ADMIN_SESSION_KEY",
+      50
+    )
+    const bob = await apiSignIn(lane.keyedUrl, "bob")
+    await apiWrite(bob, general, uniqueValue("search-general"), true)
+    await apiWrite(bob, own, uniqueValue("search-own"), true)
+    await bob.context.dispose()
+
+    await page.setViewportSize({ width: WIDTHS[0], height: HEIGHT })
+    // The write screen reads no inventory: the path search reads it itself.
+    await signIn(page, lane.keyedUrl, "alice", "#/write")
+    await expect(page.locator("#write-value")).toBeVisible()
+    await page.keyboard.press("Control+K")
+    const dialog = page.getByRole("dialog", { name: "경로 검색" })
+    const search = dialog.getByRole("combobox", { name: PALETTE_SEARCH_LABEL })
+    await expect(search).toBeFocused()
+    for (const text of [general, own]) {
+      await search.fill(text)
+      const row = dialog.getByRole("option").filter({ hasText: text })
+      await expect(row).toBeVisible()
+      const hidden = await row
+        .locator(".truncate")
+        .evaluate((element) => element.scrollWidth - element.clientWidth)
+      expect(
+        hidden,
+        `${text}, ${text.length} characters, cut`
+      ).toBeLessThanOrEqual(0)
+    }
+
+    // 40rem, or the window less 16 px a side; centred either way. The desktop, the tablet,
+    // the phone, and a window just wider than sm (40rem) but narrower than 640 + 32 px.
+    for (const width of [...WIDTHS, 656]) {
+      await page.setViewportSize({ width, height: HEIGHT })
+      // The dialog zooms in: its box is read once that is over.
+      await waitForAnimations(page)
+      const box = await boxOf(dialog)
+      const expected = Math.min(640, width - 32)
+      expect(box.width, `its width at ${width}px`).toBe(expected)
+      expect(box.x, `its left edge at ${width}px`).toBe((width - expected) / 2)
+    }
   })
 })
 
