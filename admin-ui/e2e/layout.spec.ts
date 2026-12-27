@@ -1201,6 +1201,14 @@ test.describe("layout", () => {
         events.y,
         `최근 감사 이벤트 under the ledger ${at}`
       ).toBeGreaterThanOrEqual(verdicts.y + verdicts.height)
+      // Right under it, no card between: the body's cards set no CSS order, so the DOM's
+      // order is the order on screen.
+      expect(
+        await ledger.evaluate((card) =>
+          card.nextElementSibling?.getAttribute("data-testid")
+        ),
+        `최근 감사 이벤트 right after the ledger ${at}`
+      ).toBe("recent-events")
     }
   })
 
