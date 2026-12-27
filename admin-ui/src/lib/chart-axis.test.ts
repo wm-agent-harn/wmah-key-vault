@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest"
 
-import { axisMax, axisTicks, bucketLabels } from "@/lib/chart-axis"
+import {
+  axisMax,
+  axisTicks,
+  bucketLabels,
+  linePath,
+  linePoints,
+} from "@/lib/chart-axis"
 import { formatTimestamp } from "@/lib/format"
 
 const HOUR_MS = 3_600_000
@@ -39,6 +45,26 @@ describe("axisMax", () => {
       expect(ticks.at(-1)).toBe(end)
       expect(ticks.every(Number.isInteger), String(end)).toBe(true)
     }
+  })
+})
+
+describe("linePoints and linePath", () => {
+  it("sets each count at its bucket's middle, down from the axis' end, and joins them in order", () => {
+    // One bucket: a point and nothing to join.
+    expect(linePoints([3], 4)).toEqual([[0.5, 1]])
+    expect(linePath(linePoints([3], 4))).toBe("M0.5,1")
+    // Several: 0 on the axis' line, the end at the drawing's top.
+    const points = linePoints([0, 2, 4, 1], 4)
+    expect(points).toEqual([
+      [0.5, 4],
+      [1.5, 2],
+      [2.5, 0],
+      [3.5, 3],
+    ])
+    expect(linePath(points)).toBe("M0.5,4L1.5,2L2.5,0L3.5,3")
+    // No bucket: no point, and no path at all.
+    expect(linePoints([], 4)).toEqual([])
+    expect(linePath([])).toBe("")
   })
 })
 

@@ -21,6 +21,26 @@ export function axisTicks(end: number): number[] {
   return end % 2 === 0 ? [0, end / 2, end] : [0, end]
 }
 
+export type LinePoint = [x: number, y: number]
+
+/**
+ * Each bucket's count as a point of a drawing one unit wide a bucket and `end` high: at the
+ * bucket's middle, measured down from the axis' end, as an SVG's y is.
+ */
+export function linePoints(
+  values: readonly number[],
+  end: number
+): LinePoint[] {
+  return values.map((value, index) => [index + 0.5, end - value])
+}
+
+/** The points joined in order, as an SVG path; nothing for no points. */
+export function linePath(points: readonly LinePoint[]): string {
+  return points
+    .map(([x, y], index) => `${index === 0 ? "M" : "L"}${x},${y}`)
+    .join("")
+}
+
 export type BucketLabel = { index: number; text: string }
 
 // A window this long is labelled by its days, a shorter one by the clock.

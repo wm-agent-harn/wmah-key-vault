@@ -139,7 +139,7 @@ const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
   {
     file: "/src/components/activity-chart.tsx",
     fill: "bg-chart-1",
-    reason: "a bucket's reads",
+    reason: "the reads line's key and its dots",
   },
   {
     file: "/src/components/activity-chart.tsx",

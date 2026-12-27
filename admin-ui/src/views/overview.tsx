@@ -433,7 +433,7 @@ function Activity({ activity, series }: { activity: Series; series: Series }) {
             : `${rangeLabel(data.window.range)} · ${describeWindow(data.window)}${
                 data.counts === null
                   ? ""
-                  : ` · 막대 하나 ${stepLabel(data.counts.bucket_seconds)}`
+                  : ` · ${stepLabel(data.counts.bucket_seconds)} 단위`
               }`}
         </CardDescription>
       </CardHeader>
