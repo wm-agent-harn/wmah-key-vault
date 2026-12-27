@@ -909,9 +909,7 @@ test.describe("motion", () => {
           .or(page.getByTestId("version-history-empty"))
       ).toBeVisible()
       await expect(
-        page
-          .getByTestId("secret-recent-audit")
-          .or(page.getByText("기록이 없습니다."))
+        page.getByTestId("secret-recent-audit").or(page.getByText("기록 없음"))
       ).toBeVisible()
       await transitionsSettled(page)
       // Fades and any late shift have run their course.

@@ -71,9 +71,7 @@ export function ActivateDialog({
       )
       toast.add({
         title: `${result.version} 활성화됨`,
-        description: result.restart_required
-          ? "관리 앱 자신의 시크릿 — 재시작 후 적용됩니다."
-          : undefined,
+        description: result.restart_required ? "재시작 후 적용" : undefined,
         type: "success",
       })
       setPending(false)
@@ -126,12 +124,11 @@ export function ActivateDialog({
                 secrets say so in the warning below. */}
             {shown !== null && !shown.ownSecret && (
               <span className="mt-2 block" data-testid="activate-applies">
-                이 경로를 읽는 소비자는 다음에 기동할 때부터{" "}
-                <span className="font-mono">{shown.target}</span> 버전을
-                받습니다. 이미 실행 중인 프로세스와 manifest 에서{" "}
-                <span className="font-mono">version:</span> 또는{" "}
+                다음 기동부터 <span className="font-mono">{shown.target}</span>{" "}
+                버전을 받습니다. 실행 중인 프로세스와{" "}
+                <span className="font-mono">version:</span>·
                 <span className="font-mono">selector:</span> 로 고정한 바인딩은
-                바뀌지 않습니다.
+                그대로입니다.
               </span>
             )}
           </AlertDialogDescription>

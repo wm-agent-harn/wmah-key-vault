@@ -80,9 +80,7 @@ test.describe("accessibility", () => {
 
       await page.goto(appUrl(lane.keyedUrl, `#/secrets/${path}`))
       await expect(
-        page
-          .getByTestId("secret-recent-audit")
-          .or(page.getByText("기록이 없습니다."))
+        page.getByTestId("secret-recent-audit").or(page.getByText("기록 없음"))
       ).toBeVisible()
       await expect(
         page

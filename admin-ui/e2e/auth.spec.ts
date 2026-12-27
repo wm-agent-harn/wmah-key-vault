@@ -143,7 +143,7 @@ test("after a lost session, the next operator sees nothing read under the previo
 test("signing out ends the session in this browser", async ({ page, lane }) => {
   await signIn(page, lane.keyedUrl, "alice")
   await page.getByRole("button", { name: "로그아웃" }).click()
-  await expect(page.getByText("로그아웃했습니다")).toBeVisible()
+  await expect(page.getByText("로그아웃됨")).toBeVisible()
   await page.reload()
   await expect(page.getByRole("button", { name: "로그인" })).toBeVisible()
 })

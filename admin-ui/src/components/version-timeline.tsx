@@ -208,8 +208,7 @@ export function VersionTimeline({
           활성 전환 이력
         </CardTitle>
         <CardDescription>
-          PostgreSQL 감사 투영의 활성 전환·끄기 행 · 줄마다 버전, 빗금은 꺼짐,
-          화살표 표시는 롤백 · 시각 {DISPLAY_TIME_ZONE_TAG}
+          빗금 꺼짐 · 화살표 롤백 · 시각 {DISPLAY_TIME_ZONE_TAG}
         </CardDescription>
         <CardAction>
           <RefreshButton
@@ -224,7 +223,7 @@ export function VersionTimeline({
         {read.isError && <ErrorAlert error={read.error} />}
         {history !== null && history.entries.length === 0 && (
           <p {...enter} data-testid="version-history-empty" className="text-sm">
-            기록된 활성 전환이 없습니다 — 투영 첫 기록 이전 이력 없음.
+            기록된 활성 전환 없음 · 감사 기록 시작 전 전환은 표시되지 않음
           </p>
         )}
         {history !== null &&
@@ -238,8 +237,8 @@ export function VersionTimeline({
               <HistoryList entries={history.entries} />
               <p className="text-xs text-muted-foreground">
                 {history.truncated
-                  ? `동작마다 최근 ${VERSION_HISTORY_MAX_PAGES * AUDIT_PAGE_MAX_LIMIT}건까지만 읽었습니다 — 그 앞은 감사 화면에서 path 와 action 으로 봅니다.`
-                  : "투영 첫 기록 이전 이력 없음 — 감사 파이프라인 전의 전환은 보이지 않습니다."}
+                  ? `동작마다 최근 ${VERSION_HISTORY_MAX_PAGES * AUDIT_PAGE_MAX_LIMIT}건 · 그 앞은 감사에서 path·action으로`
+                  : "감사 기록 시작 전 전환은 표시되지 않음"}
               </p>
             </div>
           )}

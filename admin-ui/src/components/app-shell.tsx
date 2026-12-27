@@ -74,7 +74,7 @@ export function AppShell({
             <span
               className="text-xs text-muted-foreground"
               data-testid="key-prefix"
-              title="Redis key prefix"
+              title="키 prefix"
             >
               prefix <span className="font-mono">{session.key_prefix}</span>
             </span>

@@ -63,9 +63,7 @@ export function PaletteContent({
             <ErrorAlert error={inventory.error} />
           </div>
         )}
-        {inventory.isSuccess && (
-          <CommandEmpty>일치하는 경로가 없습니다.</CommandEmpty>
-        )}
+        {inventory.isSuccess && <CommandEmpty>일치하는 경로 없음</CommandEmpty>}
         {inventory.isSuccess && (
           <CommandGroup heading="시크릿">
             {inventory.data.secrets.map((secret) => (

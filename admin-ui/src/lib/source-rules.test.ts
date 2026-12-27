@@ -1,3 +1,4 @@
+import ts from "typescript"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -218,6 +219,73 @@ const BACKGROUND_PROPERTIES_ALLOWED = [
 // Times on screen are absolute (마지막 읽음 HH:MM:SS); nothing ages a time in words.
 const RELATIVE_TIME = ["RelativeTimeFormat", "방금", "분 전", "시간 전", " ago"]
 
+// The screen names what an operator acts on, not how the vault and its audit are built:
+// none of these words is on screen, case as written.
+const IMPLEMENTATION_WORDS = [
+  "감사 투영",
+  "투영",
+  "감사 스트림",
+  "access 행",
+  "복제",
+  "keyset",
+  "sink",
+  "PostgreSQL",
+  "opt-in",
+  "credential",
+  "lifecycle",
+  "projection",
+  "Redis",
+]
+// `${file}: ${word}` for a word the screen may still say, with why: none.
+const IMPLEMENTATION_WORDS_ALLOWED: string[] = []
+// The files whose text is the screen's: views, components (components/ui/ aside) and the
+// lib modules that word a label, a status or an error.
+const SCREEN_FILE =
+  /^\/src\/(?:views\/[^/]+\.tsx|components\/[^/]+\.tsx|lib\/(?:api|ledger|audit-events|audit-range|format|constants)\.ts)$/
+// The attributes whose value is shown or read out.
+const SCREEN_ATTRIBUTES = new Set([
+  "title",
+  "aria-label",
+  "placeholder",
+  "alt",
+  "aria-description",
+])
+const HANGUL_SYLLABLE = /[\uAC00-\uD7A3]/
+
+/**
+ * The text a source puts on screen, from its syntax tree: every JSX text, every string in
+ * the value of a SCREEN_ATTRIBUTES attribute, and every other string or template part that
+ * holds a Hangul syllable (every screen text of this app has one; codes, data-kpi values
+ * and `credentials: "same-origin"` have none). Comments are not in the tree. Known limit: a
+ * string without Hangul outside those attributes (`label: "path"`), or a constant shown
+ * through `title={T}`, is not seen; none of them holds an IMPLEMENTATION_WORDS word now.
+ */
+function screenTexts(file: string, text: string): string[] {
+  const source = ts.createSourceFile(
+    file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  )
+  const found: string[] = []
+  function visit(node: ts.Node, inScreenAttribute: boolean) {
+    if (ts.isJsxText(node)) {
+      found.push(node.text)
+    } else if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node)) {
+      if (inScreenAttribute || HANGUL_SYLLABLE.test(node.text))
+        found.push(node.text)
+    }
+    const screen =
+      inScreenAttribute ||
+      (ts.isJsxAttribute(node) &&
+        SCREEN_ATTRIBUTES.has(node.name.getText(source)))
+    ts.forEachChild(node, (child) => visit(child, screen))
+  }
+  visit(source, false)
+  return found
+}
+
 function count(text: string, needle: string): number {
   return text.split(needle).length - 1
 }
@@ -294,6 +362,17 @@ describe("source rules", () => {
       )
     )
     expect(hits).toEqual([])
+  })
+
+  it("names no implementation word on screen", () => {
+    const hits = new Set<string>()
+    for (const [file, text] of Object.entries(SOURCES)) {
+      if (!SCREEN_FILE.test(file)) continue
+      for (const shown of screenTexts(file, text))
+        for (const word of IMPLEMENTATION_WORDS)
+          if (shown.includes(word)) hits.add(`${file}: ${word}`)
+    }
+    expect([...hits].sort()).toEqual(IMPLEMENTATION_WORDS_ALLOWED)
   })
 
   it("formats times with format.ts's three formatters only, all 24-hour by hourCycle", () => {

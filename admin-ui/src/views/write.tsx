@@ -80,7 +80,7 @@ export function WriteView({ secret }: { secret: SecretRef | null }) {
     <div className="flex flex-col gap-4">
       <PageHeader
         title={fixedPath ? "새 버전 쓰기" : "새 시크릿 쓰기"}
-        description="값은 이 화면을 떠나거나 저장하면 지워집니다. 삭제 기능은 없습니다."
+        description="저장한 버전은 지울 수 없습니다."
       />
       {written && (
         <Alert data-testid="write-result">
@@ -111,9 +111,7 @@ export function WriteView({ secret }: { secret: SecretRef | null }) {
         <Alert variant="destructive" data-testid="restart-required">
           <TriangleAlertIcon />
           <AlertTitle>재시작 후 적용</AlertTitle>
-          <AlertDescription>
-            관리 앱 자신의 시크릿을 바꿨습니다. 관리 앱을 재시작해야 반영됩니다.
-          </AlertDescription>
+          <AlertDescription>관리 앱을 재시작해야 반영됩니다.</AlertDescription>
         </Alert>
       )}
       {error !== null && <ErrorAlert error={error} />}
@@ -185,9 +183,6 @@ export function WriteView({ secret }: { secret: SecretRef | null }) {
                   onChange={(event) => setValue(event.target.value)}
                   required
                 />
-                <FieldDescription>
-                  입력은 가려지고 브라우저 자동완성은 꺼져 있습니다.
-                </FieldDescription>
               </Field>
               <Field orientation="horizontal">
                 <Switch
@@ -197,9 +192,7 @@ export function WriteView({ secret }: { secret: SecretRef | null }) {
                 />
                 <FieldContent>
                   <FieldLabel htmlFor="write-activate">바로 활성화</FieldLabel>
-                  <FieldDescription>
-                    끄면 버전만 저장되고 활성 버전은 그대로입니다.
-                  </FieldDescription>
+                  <FieldDescription>끄면 저장만</FieldDescription>
                 </FieldContent>
               </Field>
             </FieldGroup>

@@ -374,9 +374,7 @@ function RecentAudit({ path }: { path: string }) {
         <CardTitle className="flex items-center gap-2">
           <HistoryIcon aria-hidden="true" />이 경로의 최근 감사
         </CardTitle>
-        <CardDescription>
-          PostgreSQL 감사 투영 · 최근 {SECRET_RECENT_AUDIT_LIMIT}건
-        </CardDescription>
+        <CardDescription>최근 {SECRET_RECENT_AUDIT_LIMIT}건</CardDescription>
         <CardAction>
           <RefreshButton
             onRefresh={() => recent.refetch()}
@@ -391,7 +389,7 @@ function RecentAudit({ path }: { path: string }) {
         {recent.isSuccess &&
           (recent.data.items.length === 0 ? (
             <p {...enter} className="text-sm text-muted-foreground">
-              기록이 없습니다.
+              기록 없음
             </p>
           ) : (
             <div {...enter} data-testid="secret-recent-audit">
@@ -474,10 +472,6 @@ export function SecretView({ secret }: { secret: SecretRef }) {
       <Card>
         <CardHeader>
           <CardTitle>버전</CardTitle>
-          <CardDescription>
-            활성 전환·롤백·끄기는 확인 단계를 거치고, 평문 보기는 사유가
-            필요합니다.
-          </CardDescription>
         </CardHeader>
         <CardContent>
           {detail.isPending && <VersionsSkeleton cached={cached} />}

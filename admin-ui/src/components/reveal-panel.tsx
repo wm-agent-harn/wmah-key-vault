@@ -155,7 +155,7 @@ export function RevealPanel({
     if (value === null) return
     try {
       await navigator.clipboard.writeText(value)
-      toast.add({ title: "클립보드에 복사했습니다", type: "success" })
+      toast.add({ title: "복사함", type: "success" })
     } catch (caught) {
       setError(caught)
     }
@@ -196,8 +196,7 @@ export function RevealPanel({
             {value}
           </code>
           <p className="text-sm text-muted-foreground" aria-live="polite">
-            <span data-testid="reveal-countdown">{remaining}</span>초 후
-            자동으로 숨깁니다.
+            <span data-testid="reveal-countdown">{remaining}</span>초 후 숨김
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" onClick={copy}>
@@ -215,8 +214,7 @@ export function RevealPanel({
         <div className="flex flex-col gap-3" data-testid="reveal-hidden">
           <Alert>
             <AlertDescription>
-              값을 숨겼습니다. 다시 보려면 사유를 새로 입력해야 하며, 그것도
-              감사에 기록됩니다.
+              숨김. 다시 보려면 사유를 새로 입력합니다(감사에 기록).
             </AlertDescription>
           </Alert>
           <div className="flex flex-wrap gap-2">{closeButton}</div>
@@ -236,8 +234,7 @@ export function RevealPanel({
               placeholder="예: INC-123 회전된 토큰 확인"
             />
             <FieldDescription>
-              사유는 감사 스트림에 그대로 남고 영구 보존됩니다 ({reason.length}/
-              {REVEAL_REASON_MAX_LENGTH}).
+              사유는 영구 기록 ({reason.length}/{REVEAL_REASON_MAX_LENGTH})
             </FieldDescription>
           </Field>
           <div className="flex flex-wrap gap-2">
