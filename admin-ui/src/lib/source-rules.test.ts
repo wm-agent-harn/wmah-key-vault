@@ -158,6 +158,11 @@ const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
     reason: "failure segment of a bar — also hatched",
   },
   {
+    file: "/src/components/audit-histogram.tsx",
+    fill: "bg-foreground",
+    reason: "the mark of a bucket with a change — no error, so the ink",
+  },
+  {
     file: "/src/components/version-timeline.tsx",
     fill: "bg-chart-1",
     reason: "a version's active segment",

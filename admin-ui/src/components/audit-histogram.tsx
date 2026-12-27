@@ -42,6 +42,8 @@ const FAILURE_HATCH: React.CSSProperties = {
     "repeating-linear-gradient(135deg, transparent 0 3px, var(--card) 3px 5px)",
 }
 const SUCCESS_FILL = "bg-chart-1"
+// As the overview's 읽기와 변경 draws it: a change in the ink, as it is no error.
+const CHANGE_FILL = "bg-foreground"
 // A non-zero count is never drawn thinner than this.
 const SEGMENT_MIN_HEIGHT_PX = 2
 const STALE = { [STALE_ATTR]: "" }
@@ -83,7 +85,7 @@ function barName(bar: Bar): string {
   return (
     `${formatTimestamp(bar.bounds.since)}–${formatTimestamp(bar.bounds.until)} ` +
     `${DISPLAY_TIME_ZONE_TAG} 성공 ${bar.succeeded}건, 실패 ${bar.failed}건, ` +
-    "이 구간으로 좁히기"
+    `변경 ${bar.bucket.changes}건, 이 구간으로 좁히기`
   )
 }
 
@@ -123,6 +125,10 @@ function Legend() {
           style={FAILURE_HATCH}
         />
         실패 (빗금)
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span aria-hidden="true" className={`h-1.5 w-3 ${CHANGE_FILL}`} />
+        변경
       </li>
     </ul>
   )
@@ -215,6 +221,42 @@ function Bars({
           </button>
         ))}
       </div>
+      {/* Under the bars, a row for each signal with a mark in every bucket that has one: a
+          change or a failure stays in sight however tall the other bars stand. The counts
+          are in each bar's name and in 표로 보기. */}
+      <div aria-hidden="true" className="flex flex-col">
+        {[
+          {
+            id: "changes",
+            fill: CHANGE_FILL,
+            of: (bar: Bar) => bar.bucket.changes,
+          },
+          {
+            id: "failures",
+            fill: FAILURE_FILL,
+            style: FAILURE_HATCH,
+            of: (bar: Bar) => bar.failed,
+          },
+        ].map((band) => (
+          <div key={band.id} data-band={band.id} className="flex gap-px">
+            {bars.map((bar) => (
+              <span
+                key={bar.bucket.start}
+                className="flex h-4 min-w-0 flex-1 items-center justify-center"
+              >
+                {band.of(bar) > 0 && (
+                  <span
+                    data-mark={band.id}
+                    data-bucket={bar.bounds.since}
+                    className={`h-1.5 w-3/5 max-w-6 ${band.fill}`}
+                    style={band.style}
+                  />
+                )}
+              </span>
+            ))}
+          </div>
+        ))}
+      </div>
       {boundaryMs !== null && (
         <span
           aria-hidden="true"
@@ -239,6 +281,7 @@ function BucketTable({ bars }: { bars: Bar[] }) {
           <TableHead className="text-right">합계</TableHead>
           <TableHead className="text-right">성공</TableHead>
           <TableHead className="text-right">실패</TableHead>
+          <TableHead className="text-right">변경</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -249,6 +292,7 @@ function BucketTable({ bars }: { bars: Bar[] }) {
             <TableCell className="text-right">{bar.bucket.events}</TableCell>
             <TableCell className="text-right">{bar.succeeded}</TableCell>
             <TableCell className="text-right">{bar.failed}</TableCell>
+            <TableCell className="text-right">{bar.bucket.changes}</TableCell>
           </TableRow>
         ))}
       </TableBody>
