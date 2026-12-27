@@ -92,7 +92,7 @@ export function LatestReplicated({ at }: { at: string | null }) {
   return (
     <p
       data-testid="latest-replicated"
-      className="text-sm text-muted-foreground tabular-nums"
+      className="text-sm text-muted-foreground"
     >
       {at === null ? (
         "복제된 이벤트 없음"
@@ -289,7 +289,7 @@ function Chart({
           {STALE_STATUS_TEXT}
         </p>
       ) : (
-        <p data-testid="histogram-total" className="text-sm tabular-nums">
+        <p data-testid="histogram-total" className="text-sm">
           합계 <span className="font-semibold">{events}</span>건 · 성공{" "}
           {events - failed}건 · 실패 {failed}건
         </p>
@@ -301,7 +301,7 @@ function Chart({
         disabled={stale}
         onNarrow={onNarrow}
       />
-      <div className="flex justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+      <div className="flex justify-between gap-2 text-xs text-muted-foreground">
         <span>{formatTimestamp(data.since)}</span>
         <span>
           {formatTimestamp(data.until)} {DISPLAY_TIME_ZONE_TAG}

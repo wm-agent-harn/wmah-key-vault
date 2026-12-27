@@ -56,7 +56,7 @@ export function EventList({
               <time
                 dateTime={event.occurred_at}
                 title={formatTimestamp(event.occurred_at)}
-                className="text-muted-foreground tabular-nums"
+                className="text-muted-foreground"
               >
                 {formatReadStamp(Date.parse(event.occurred_at), readAt)}
               </time>

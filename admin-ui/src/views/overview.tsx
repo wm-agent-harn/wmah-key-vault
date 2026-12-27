@@ -100,10 +100,7 @@ function Figures({ data }: { data: Overview }) {
             // The label is first for a screen reader, under the number on screen.
             <div key={figure.kpi} className="flex flex-col-reverse">
               <dt className="text-xs text-muted-foreground">{figure.label}</dt>
-              <dd
-                className="text-2xl font-semibold tabular-nums"
-                data-kpi={figure.kpi}
-              >
+              <dd className="text-2xl font-semibold" data-kpi={figure.kpi}>
                 {figure.value}
               </dd>
             </div>
@@ -313,7 +310,7 @@ function ReadsByProvenance({
               style={{ width: `${most > 0 ? (row.events / most) * 100 : 0}%` }}
             />
           </span>
-          <span className="text-right tabular-nums">{row.events}</span>
+          <span className="text-right">{row.events}</span>
         </li>
       ))}
     </ul>
@@ -333,10 +330,7 @@ function OwnSecretWrites({
         <CardTitle>
           <Status kind="warning">
             자기 시크릿 쓰기{" "}
-            <span className="tabular-nums" data-kpi="own-secret-writes">
-              {writes.total}
-            </span>
-            건
+            <span data-kpi="own-secret-writes">{writes.total}</span>건
           </Status>
         </CardTitle>
         <CardDescription>

@@ -79,7 +79,7 @@ function AppliedBar({
       <span className="font-medium">
         적용 중 · {rangeLabel(appliedWindow.range)}
       </span>
-      <span className="tabular-nums">{describeWindow(appliedWindow)}</span>
+      <span>{describeWindow(appliedWindow)}</span>
       <span>
         {chips.length === 0
           ? "조건 없음"

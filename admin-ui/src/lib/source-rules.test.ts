@@ -177,6 +177,35 @@ const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
     reason: "reads-by-provenance bar",
   },
 ]
+// Tabular figures give every digit one width, so they line a column's numbers up: a table's
+// cells alone have them, and any other number keeps the font's own figures. One entry per
+// occurrence, as DESTRUCTIVE_ALLOWED; components/ui/table.tsx is the one primitive counted.
+const TABULAR_ALLOWED: { file: string; reason: string }[] = [
+  { file: "/src/components/ui/table.tsx", reason: "every table's cells" },
+  {
+    file: "/src/components/audit-table.tsx",
+    reason: "the audit table's time column",
+  },
+  {
+    file: "/src/views/inventory.tsx",
+    reason: "the count columns (COUNT_CELL)",
+  },
+  { file: "/src/views/inventory.tsx", reason: "a row's rotation age" },
+  {
+    file: "/src/views/inventory.tsx",
+    reason: "a row's 7일 활동 while it is read",
+  },
+  { file: "/src/views/inventory.tsx", reason: "a row's 7일 활동 totals" },
+  { file: "/src/views/inventory.tsx", reason: "a row's version count" },
+  {
+    file: "/src/views/overview.tsx",
+    reason: "the ledger's 감사 이벤트 row: its changes",
+  },
+  {
+    file: "/src/views/overview.tsx",
+    reason: "the ledger's 감사 이벤트 row: its accesses",
+  },
+]
 // A background set without a utility: an inline style's key, an assignment, an arbitrary
 // property (`[background-color:…]`). The two hatches are all there is.
 const BACKGROUND_PROPERTY =
@@ -237,6 +266,25 @@ describe("source rules", () => {
       )
     )
     expect(properties.sort()).toEqual(BACKGROUND_PROPERTIES_ALLOWED)
+  })
+
+  it("draws tabular figures only in table columns", () => {
+    const found: Record<string, number> = {}
+    for (const [file, text] of Object.entries(SOURCES)) {
+      const screen =
+        file.startsWith("/src/views/") ||
+        (file.startsWith("/src/components/") &&
+          (!file.startsWith("/src/components/ui/") ||
+            file === "/src/components/ui/table.tsx"))
+      if (!screen) continue
+      const occurrences = count(text, "tabular-nums")
+      if (occurrences > 0) found[file] = occurrences
+    }
+    const allowed: Record<string, number> = {}
+    for (const { file } of TABULAR_ALLOWED) {
+      allowed[file] = (allowed[file] ?? 0) + 1
+    }
+    expect(found).toEqual(allowed)
   })
 
   it("never words a time relative to now", () => {

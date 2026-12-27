@@ -162,9 +162,7 @@ function HistoryList({ entries }: { entries: HistoryEntry[] }) {
           data-history-kind={entry.kind}
           className="flex flex-wrap items-baseline gap-x-3"
         >
-          <time dateTime={entry.at} className="tabular-nums">
-            {formatTimestamp(entry.at)}
-          </time>
+          <time dateTime={entry.at}>{formatTimestamp(entry.at)}</time>
           <span className="font-mono">{entryText(entry)}</span>
           {entry.actor && (
             <span className="text-muted-foreground">{entry.actor}</span>
