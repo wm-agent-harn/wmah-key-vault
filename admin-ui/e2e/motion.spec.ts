@@ -1003,6 +1003,50 @@ test.describe("motion", () => {
     expect((await entryLog(page)).fades, "a cached re-entry").toEqual([])
   })
 
+  test("a pressed button shrinks to 0.96, and stays its size under reduced motion", async ({
+    page,
+    lane,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    // 표로 보기 reads nothing from the vault: pressing it only opens the chart's table.
+    const button = page
+      .getByTestId("activity-chart")
+      .getByRole("button", { name: "표로 보기" })
+    await expect(button).toBeVisible()
+    const box = (await button.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    // The button's scale once its transitions are over, each axis as a number.
+    const settledScale = async () => {
+      await expect
+        .poll(() =>
+          button.evaluate((element) =>
+            element
+              .getAnimations()
+              .every((animation) => animation.playState !== "running")
+          )
+        )
+        .toBe(true)
+      return button.evaluate((element) => getComputedStyle(element).scale)
+    }
+    const axes = (scale: string) =>
+      scale === "none" ? [1] : scale.split(" ").map(Number)
+
+    await page.mouse.down()
+    expect(new Set(axes(await settledScale())), "pressed").toEqual(
+      new Set([0.96])
+    )
+    await page.mouse.up()
+
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.mouse.down()
+    expect(
+      new Set(axes(await settledScale())),
+      "pressed under reduced motion"
+    ).toEqual(new Set([1]))
+    await page.mouse.up()
+  })
+
   test("under reduced motion a route change runs no animation or transition", async ({
     page,
     lane,
