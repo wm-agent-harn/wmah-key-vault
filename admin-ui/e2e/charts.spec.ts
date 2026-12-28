@@ -155,6 +155,33 @@ test.describe("audit histogram", () => {
         band
       ).toEqual(buckets)
     }
+    // Each bar's name gives its bucket's change count, as PostgreSQL counts it.
+    const changes = new Map(
+      pgRows(
+        "select (extract(epoch from date_bin(" +
+          `'${window.step} seconds', occurred_at, '${window.since}')) * 1000)::bigint, count(*) ` +
+          "from vault_audit.audit_events " +
+          `where occurred_at >= '${window.since}' and occurred_at < '${window.until}' ` +
+          "and is_lifecycle group by 1"
+      ).map((line) => {
+        const [start, count] = line.split("|").map(Number)
+        return [start, count] as const
+      })
+    )
+    const named = await page
+      .locator("[data-bucket-start]")
+      .evaluateAll((bars) =>
+        bars.map((bar) => ({
+          start: Date.parse(bar.getAttribute("data-bucket-start") ?? ""),
+          changes: Number(
+            /변경 (\d+)건/.exec(bar.getAttribute("aria-label") ?? "")?.[1]
+          ),
+        }))
+      )
+    expect(named.length).toBeGreaterThan(0)
+    expect(named, "변경 in each bar's name").toEqual(
+      named.map(({ start }) => ({ start, changes: changes.get(start) ?? 0 }))
+    )
 
     // The bar holding s-own-1 (40 minutes old) narrows table and histogram to its bucket.
     const ownMs = Number(
