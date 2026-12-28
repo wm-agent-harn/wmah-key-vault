@@ -769,6 +769,19 @@ test.describe("a new search while the last results show", () => {
       expect(
         colours.roots.flat().filter((item) => item.colour !== colours.muted)
       ).toEqual([])
+      // The marks under the bars fade with them, at the stale marks' opacity.
+      const marks = page.locator(`[${STALE_ATTR}] [data-mark]`)
+      expect(await marks.count(), "the held bands' marks").toBeGreaterThan(0)
+      const opacities = await marks.evaluateAll((list) => {
+        const fade = getComputedStyle(document.documentElement)
+          .getPropertyValue("--motion-stale-mark-opacity")
+          .trim()
+        return [fade, ...list.map((mark) => getComputedStyle(mark).opacity)]
+      })
+      expect(
+        new Set(opacities.slice(1).map(Number)),
+        "the held bands' marks"
+      ).toEqual(new Set([Number(opacities[0])]))
       await hold.release()
     })
   }

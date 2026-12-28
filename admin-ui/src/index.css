@@ -293,6 +293,7 @@
 }
 [data-stale] svg,
 [data-stale] [data-segment],
+[data-stale] [data-mark],
 [data-stale] [data-retention-line] {
   opacity: var(--motion-stale-mark-opacity);
 }
