@@ -86,6 +86,19 @@ describe("bucketLabels", () => {
       expect(formatTimestamp(starts[index])).toMatch(/ 00:00:00$/)
   })
 
+  it("gives a month and a day of one digit two, as the period text does", () => {
+    // The week across the new year, laid out as the one above: 06:00 KST on the 29th.
+    const starts = startsFrom("2026-12-29T06:00:00+09:00", 6, 29)
+    expect(bucketLabels(starts, 21600).map((label) => label.text)).toEqual([
+      "12.30",
+      "12.31",
+      "01.01",
+      "01.02",
+      "01.03",
+      "01.04",
+    ])
+  })
+
   it("names a day that no bucket starts at midnight of, at its first bucket", () => {
     const starts = startsFrom("2026-12-10T10:00:00+09:00", 6, 28)
     const labels = bucketLabels(starts, 21600)

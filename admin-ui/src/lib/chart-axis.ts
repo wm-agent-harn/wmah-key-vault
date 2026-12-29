@@ -77,7 +77,7 @@ export function bucketLabels(
     labels.push({
       index,
       text: byDay
-        ? `${clock.month}.${clock.day}`
+        ? `${two(clock.month)}.${two(clock.day)}`
         : `${two(clock.hour)}:${two(clock.minute)}`,
     })
   })
