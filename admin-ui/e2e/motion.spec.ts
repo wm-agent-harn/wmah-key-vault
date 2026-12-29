@@ -1045,6 +1045,56 @@ test.describe("motion", () => {
     await page.mouse.up()
   })
 
+  test("the overview's chart held while another period reads fades its line, its area and its dots alike, in the chart's colour", async ({
+    page,
+    lane,
+  }) => {
+    // Reduced motion: each mark's opacity is read at rest, not part-way through a fade.
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    const chart = page.getByTestId("activity-chart")
+    await expect(chart.locator('[data-segment="reads-end"]')).toBeVisible()
+    const held = await holdReads(
+      page,
+      (url) => url.pathname === AUDIT_BUCKETS_PATH
+    )
+    await page
+      .getByRole("group", { name: "기간" })
+      .getByRole("button", { name: "24시간", exact: true })
+      .click()
+    await expect(page.getByTestId("activity-stale")).toHaveText(
+      STALE_STATUS_TEXT
+    )
+    const looks = await chart.evaluate((root) => {
+      const style = (selector: string) =>
+        getComputedStyle(root.querySelector(selector)!)
+      return {
+        fade: Number(
+          getComputedStyle(document.documentElement)
+            .getPropertyValue("--motion-stale-mark-opacity")
+            .trim()
+        ),
+        dot: style('[data-segment="reads-end"]').backgroundColor,
+        dotOpacity: Number(style('[data-segment="reads-end"]').opacity),
+        line: style('[data-line="reads"]').stroke,
+        area: style('[data-area="reads"]').fill,
+        plotOpacity: Number(style('[data-plot="reads"]').opacity),
+      }
+    })
+    // A fade at all, so equal opacities below are not 1 = 1.
+    expect(looks.fade).toBeLessThan(1)
+    expect([looks.line, looks.area], "the line and the area").toEqual([
+      looks.dot,
+      looks.dot,
+    ])
+    expect([looks.plotOpacity, looks.dotOpacity], "their opacity").toEqual([
+      looks.fade,
+      looks.fade,
+    ])
+    await held.release()
+    await expect(chart).not.toHaveAttribute("aria-busy")
+  })
+
   test("under reduced motion a route change runs no animation or transition", async ({
     page,
     lane,

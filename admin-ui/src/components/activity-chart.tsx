@@ -225,25 +225,26 @@ function Plot({
               plot as the inventory's sparkline is: its stroke keeps its width. Sized on both
               sides, as an svg is never stretched by its insets; drawn past its edges, so a
               line at 0 or at the end is not cut to half its width. The pointer passes through
-              to the columns under it. */}
+              to the columns under it. Painted in the chart's colour, not `currentColor`: while
+              the last period shows, its text is muted but its marks only fade, the dots too. */}
           <svg
             aria-hidden="true"
             data-plot="reads"
             viewBox={`0 0 ${count} ${end}`}
             preserveAspectRatio="none"
-            className="pointer-events-none absolute inset-x-0 top-0 h-40 w-full overflow-visible text-chart-1"
+            className="pointer-events-none absolute inset-x-0 top-0 h-40 w-full overflow-visible"
           >
             <path
               data-area="reads"
               d={`${linePath([...points, [count - 0.5, end], [0.5, end]])}Z`}
-              fill="currentColor"
+              className="fill-chart-1"
               fillOpacity={0.1}
             />
             <path
               data-line="reads"
               d={linePath(points)}
               fill="none"
-              stroke="currentColor"
+              className="stroke-chart-1"
               strokeWidth={2}
               vectorEffect="non-scaling-stroke"
               strokeLinejoin="round"
