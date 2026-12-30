@@ -35,9 +35,6 @@ const detailPath = uniquePath("wmah-cache", "DETAIL")
 let inactive: Written
 let active: Written
 
-// The cue that the lists may lag a change made elsewhere (overview and inventory headers).
-const LAG_NOTICE = "다른 운영자나 CLI 의 변경은 새로고침해야 보입니다"
-
 // Longer than TanStack Query's default gcTime in the browser (five minutes, query-core
 // removable.js), after which a query no component observes is dropped from the cache.
 const PAST_DEFAULT_GC_TIME_MS = 6 * 60 * 1000
@@ -134,7 +131,9 @@ test.describe("list reads are kept for the session", () => {
       expect(pathSeriesReads(traffic, since), "first entry").toBe(
         screen.pathSeriesReads
       )
-      await expect(page.getByText(LAG_NOTICE)).toBeVisible()
+      // The cue that the list may lag a change made elsewhere: the header says when it
+      // was read.
+      await expect(page.getByTestId("last-read")).toBeVisible()
 
       // Away and back: the list from the first read is shown, and nothing is read.
       mark = await stream.mark()

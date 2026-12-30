@@ -97,7 +97,7 @@ test.describe("without the master key", () => {
     await expect(page.locator('[data-kpi="master-key-source"]')).toHaveText(
       "disabled"
     )
-    await expect(page.getByText("마스터 키 opt-in 없음")).toBeVisible()
+    await expect(page.getByText("마스터 키 없음")).toBeVisible()
     // The same choice as the key banner: a warning, not red (A14) — and legible in both
     // schemes, which the keyed lane's overview never shows.
     await expect(page.getByTestId("master-key-optin")).toHaveAttribute(

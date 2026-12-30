@@ -86,6 +86,23 @@ export function wallClockOf(epochMs: number): WallClock {
   }
 }
 
+/**
+ * `2026.12.19 03:04 – 12.26 03:04` — a span's two bounds in KST: the year once, on the
+ * right only when it is another year, and a bound's seconds only when it has some. No start
+ * (null) is `처음`, and the end then carries its year.
+ */
+export function formatSpan(since: string | null, until: string): string {
+  const two = (value: number) => String(value).padStart(2, "0")
+  const stamp = (clock: WallClock, withYear: boolean) =>
+    `${withYear ? `${clock.year}.` : ""}${two(clock.month)}.${two(clock.day)} ` +
+    `${two(clock.hour)}:${two(clock.minute)}` +
+    (clock.second === 0 ? "" : `:${two(clock.second)}`)
+  const end = wallClockOf(Date.parse(until))
+  if (since === null) return `처음 – ${stamp(end, true)}`
+  const start = wallClockOf(Date.parse(since))
+  return `${stamp(start, true)} – ${stamp(end, end.year !== start.year)}`
+}
+
 function asUtcMs(clock: WallClock): number {
   // Set field by field: Date.UTC would read the years 0–99 as 1900–1999.
   const at = new Date(0)

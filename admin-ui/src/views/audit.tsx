@@ -79,14 +79,11 @@ function AppliedBar({
       <span className="font-medium">
         적용 중 · {rangeLabel(appliedWindow.range)}
       </span>
-      <span className="tabular-nums">{describeWindow(appliedWindow)}</span>
+      <span>{describeWindow(appliedWindow)}</span>
       <span>
         {chips.length === 0
           ? "조건 없음"
           : chips.map((chip) => `${chip.field} = ${chip.value}`).join(" · ")}
-      </span>
-      <span className="text-muted-foreground">
-        기간과 조건을 모두 만족하는 이벤트 (시작 포함, 끝 제외)
       </span>
     </div>
   )
@@ -180,10 +177,7 @@ export function AuditView({ link }: { link?: AuditLink }) {
   const items = search.data?.pages.flatMap((page) => page.items) ?? []
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader
-        title="감사"
-        description="PostgreSQL 감사 투영 검색 — 최신순, keyset 페이지."
-      >
+      <PageHeader title="감사">
         <RefreshButton
           onRefresh={() => apply(appliedWindow.range, conditions)}
           fetching={search.isFetching}
@@ -214,8 +208,8 @@ export function AuditView({ link }: { link?: AuditLink }) {
         </span>
         {search.isSuccess && !stale && (
           <>
-            <span data-testid="audit-row-count">{items.length}</span>건 표시
-            {search.hasNextPage ? " · 더 있음" : " · 끝"}
+            <span data-testid="audit-row-count">{items.length}</span>건
+            {search.hasNextPage && " · 더 있음"}
           </>
         )}
       </p>
@@ -239,12 +233,7 @@ export function AuditView({ link }: { link?: AuditLink }) {
               describedBy={stale ? staleId : undefined}
             />
           ) : (
-            !stale && (
-              <p className="text-sm">
-                {describeWindow(appliedWindow)} 사이에 조건을 모두 만족하는
-                이벤트가 없습니다.
-              </p>
-            )
+            !stale && <p className="text-sm">이벤트 없음</p>
           )}
           {!stale && search.hasNextPage && (
             <div className="flex justify-center">

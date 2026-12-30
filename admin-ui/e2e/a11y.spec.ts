@@ -13,6 +13,7 @@ import {
   uniqueValue,
   type Written,
 } from "./fixtures.ts"
+import { CUSTOM_SINCE_LABEL } from "./kst.ts"
 
 // axe's WCAG 2 A/AA rules — colour contrast included — on every screen and every dialog,
 // in the light and the dark scheme.
@@ -79,9 +80,7 @@ test.describe("accessibility", () => {
 
       await page.goto(appUrl(lane.keyedUrl, `#/secrets/${path}`))
       await expect(
-        page
-          .getByTestId("secret-recent-audit")
-          .or(page.getByText("기록이 없습니다."))
+        page.getByTestId("secret-recent-audit").or(page.getByText("기록 없음"))
       ).toBeVisible()
       await expect(
         page
@@ -147,7 +146,7 @@ test.describe("accessibility", () => {
       await page.getByRole("button", { name: "필터 추가" }).click()
       const editor = page.getByRole("form", { name: "필터 추가" })
       await expect(editor).toBeVisible()
-      await expect(page.getByLabel("since")).toBeVisible()
+      await expect(page.getByLabel(CUSTOM_SINCE_LABEL)).toBeVisible()
       await expectAccessible(page, "audit editors")
 
       // A chip, and a row opened to its raw event.

@@ -12,7 +12,12 @@ import {
 } from "../src/lib/constants.ts"
 import { expectAccessible } from "./accessibility.ts"
 import { expect, pgExec, pgRows, settle, signIn, test } from "./fixtures.ts"
-import { kstInputValue, kstTimestamp } from "./kst.ts"
+import {
+  CUSTOM_SINCE_LABEL,
+  CUSTOM_UNTIL_LABEL,
+  kstInputValue,
+  kstTimestamp,
+} from "./kst.ts"
 import { AUDIT_STATEMENT_TIMEOUT_MS } from "./lane.ts"
 import { expectPageFits, HEIGHT, WIDTHS } from "./viewport.ts"
 
@@ -78,6 +83,40 @@ function countedBuckets(window: ReturnType<typeof bounds>): Bucket[] {
 const total = (buckets: Bucket[], count: "reads" | "changes") =>
   buckets.reduce((sum, bucket) => sum + bucket[count], 0)
 
+// The round numbers the reads axis may end on, times a power of ten: the test's own copy of
+// the rule in lib/chart-axis.ts, so the chart's end is checked, not echoed.
+const AXIS_ENDS = [1, 2, 4, 6, 8, 10]
+
+/** The smallest of those that the largest count fits under; 1 for none. */
+function axisEnd(max: number): number {
+  if (max <= 1) return 1
+  const power = 10 ** Math.floor(Math.log10(max))
+  return (AXIS_ENDS.find((step) => step * power >= max) ?? 10) * power
+}
+
+/** Each vertex of a path drawn with M and L, as [x, y]. */
+function vertices(d: string): number[][] {
+  return [...d.matchAll(/[ML]([^,]+),([^MLZ]+)/g)].map(([, x, y]) => [
+    Number(x),
+    Number(y),
+  ])
+}
+
+/**
+ * `reads` of `end` as a CSS percentage, written the way the page's CSSOM writes it back: set
+ * on a probe's style and read again, as the chart's own `bottom` is.
+ */
+function cssPercent(page: Page, reads: number, end: number): Promise<string> {
+  return page.evaluate(
+    (value) => {
+      const probe = document.createElement("span")
+      probe.style.bottom = value
+      return probe.style.bottom
+    },
+    `${(reads / end) * 100}%`
+  )
+}
+
 /** The chart shows `window`, no longer marked busy. */
 async function expectChartWindow(
   page: Page,
@@ -131,11 +170,87 @@ async function expectChart(page: Page, window: ReturnType<typeof bounds>) {
   ).toEqual(counted)
   for (const { start, cells } of rows)
     expect(cells[0]).toBe(kstTimestamp(start))
-  // One bar a bucket with reads, one mark a bucket with changes.
-  for (const mark of ["reads", "changes"] as const)
-    await expect(
-      chart.locator(`[data-column] [data-segment="${mark}"]`)
-    ).toHaveCount(counted.filter((bucket) => bucket[mark] > 0).length)
+  // One mark a bucket with changes.
+  await expect(
+    chart.locator('[data-column] [data-segment="changes"]')
+  ).toHaveCount(counted.filter((bucket) => bucket.changes > 0).length)
+
+  // Reads are a line over a light area, a bucket a unit wide and the axis' end high.
+  const reads = rows.map(({ cells }) => Number(cells[2]))
+  const end = axisEnd(Math.max(0, ...reads))
+  const ticks = await chart.locator("[data-tick]").evaluateAll((all) =>
+    all.map((tick) => ({
+      text: tick.textContent ?? "",
+      top: tick.getBoundingClientRect().top,
+    }))
+  )
+  const topmost = ticks.reduce((above, tick) =>
+    tick.top < above.top ? tick : above
+  )
+  expect(topmost.text, "the axis' top tick").toBe(String(end))
+  const drawn = await chart.evaluate((root) => {
+    const svg = root.querySelector('svg[data-plot="reads"]')!
+    const line = svg.querySelector('[data-line="reads"]')!
+    const area = svg.querySelector('[data-area="reads"]')!
+    const columns = root.querySelectorAll("[data-column]")
+    const box = (element: Element) =>
+      element.getBoundingClientRect().toJSON() as DOMRect
+    const lineStyle = getComputedStyle(line)
+    return {
+      viewBox: svg.getAttribute("viewBox"),
+      line: line.getAttribute("d") ?? "",
+      area: area.getAttribute("d") ?? "",
+      fillOpacity: getComputedStyle(area).fillOpacity,
+      style: {
+        strokeWidth: lineStyle.strokeWidth,
+        vectorEffect: lineStyle.vectorEffect,
+        strokeLinejoin: lineStyle.strokeLinejoin,
+        strokeLinecap: lineStyle.strokeLinecap,
+        pointerEvents: getComputedStyle(svg).pointerEvents,
+      },
+      boxes: {
+        svg: box(svg),
+        grid: box(root.querySelector("[data-plot-grid]")!),
+        line: box(line),
+        first: box(columns[0]),
+        last: box(columns[columns.length - 1]),
+      },
+    }
+  })
+  expect(drawn.viewBox, "the drawing's box").toBe(`0 0 ${rows.length} ${end}`)
+  const points = reads.map((value, index) => [index + 0.5, end - value])
+  expect(vertices(drawn.line), "the line's points").toEqual(points)
+  expect(
+    vertices(drawn.area),
+    "the area under the line, closed on the axis"
+  ).toEqual([...points, [rows.length - 0.5, end], [0.5, end]])
+  expect(drawn.fillOpacity, "the area's opacity").toBe("0.1")
+  expect(drawn.style, "the line's stroke and the drawing's pointer").toEqual({
+    strokeWidth: "2px",
+    vectorEffect: "non-scaling-stroke",
+    strokeLinejoin: "round",
+    strokeLinecap: "round",
+    pointerEvents: "none",
+  })
+  // Stretched over the grid's box exactly, the line from the first column to the last.
+  const { boxes } = drawn
+  expect(boxes.svg, "the drawing over the grid").toEqual(boxes.grid)
+  const inFirst = "the line starts in the first column"
+  expect(boxes.line.left, inFirst).toBeGreaterThanOrEqual(boxes.first.left)
+  expect(boxes.line.left, inFirst).toBeLessThanOrEqual(boxes.first.right)
+  const inLast = "the line ends in the last column"
+  expect(boxes.line.right, inLast).toBeGreaterThanOrEqual(boxes.last.left)
+  expect(boxes.line.right, inLast).toBeLessThanOrEqual(boxes.last.right)
+  // The line ends on a dot, in the last bucket's column, at its count.
+  const last = chart.locator("[data-column]").last()
+  await expect(chart.locator('[data-segment="reads-end"]')).toHaveCount(1)
+  await expect(last.locator('[data-segment="reads-end"]')).toHaveCount(1)
+  expect(
+    await last
+      .locator('[data-segment="reads-end"]')
+      .evaluate((dot: HTMLElement) => dot.style.bottom),
+    "the end dot's height"
+  ).toBe(await cssPercent(page, reads[reads.length - 1], end))
 }
 
 /** The freshness line in `card` names `newest`, in KST and as its instant. */
@@ -143,7 +258,7 @@ async function expectLatestReplicated(card: Locator, newest: string) {
   const latest = card.getByTestId("latest-replicated")
   await expect(latest).toBeVisible()
   await expect(latest).toContainText(
-    `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
+    `마지막 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
   )
   expect(
     Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
@@ -193,8 +308,8 @@ test.describe("overview activity", () => {
     const until = Math.floor(Date.now() / MS_PER_MINUTE) * MS_PER_MINUTE
     const from = until - 12 * 60 * MS_PER_MINUTE
     await periodButton(page, "직접 지정").click()
-    await page.getByLabel("since").fill(kstInputValue(from))
-    await page.getByLabel("until").fill(kstInputValue(until))
+    await page.getByLabel(CUSTOM_SINCE_LABEL).fill(kstInputValue(from))
+    await page.getByLabel(CUSTOM_UNTIL_LABEL).fill(kstInputValue(until))
     const third = page.waitForRequest(isBuckets)
     await page.getByRole("button", { name: "기간 적용" }).click()
     const custom = bounds(await third)
@@ -292,6 +407,15 @@ test.describe("overview activity", () => {
       .evaluateAll((columns) =>
         columns.map((column) => column.getAttribute("data-column") ?? "")
       )
+    // The bucket being read is crossed and marked inside its own column, and nowhere else.
+    const expectMarked = async (index: number) => {
+      const column = plot.locator("[data-column]").nth(index)
+      await expect(page.locator("[data-crosshair]")).toHaveCount(1)
+      await expect(column.locator("[data-crosshair]")).toHaveCount(1)
+      await expect(column.locator('[data-segment="reads-marker"]')).toHaveCount(
+        1
+      )
+    }
     const expectRead = async (index: number) => {
       const start = starts[index]
       const { reads, changes } = buckets.get(
@@ -307,7 +431,39 @@ test.describe("overview activity", () => {
       const outer = (await page.getByTestId("activity-chart").boundingBox())!
       expect(box.x).toBeGreaterThanOrEqual(outer.x)
       expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width + 1)
+      await expectMarked(index)
     }
+
+    // The pointer reads a bucket too: the busiest one, and one with a change.
+    const counted = [...buckets.values()]
+    const busiest = counted.reduce((most, bucket) =>
+      bucket.reads > most.reads ? bucket : most
+    )
+    const changed = counted.find((bucket) => bucket.changes > 0)
+    expect(busiest.reads).toBeGreaterThan(0)
+    expect(changed).toBeDefined()
+    const axis = axisEnd(busiest.reads)
+    for (const bucket of [busiest, changed!]) {
+      const index = starts.findIndex(
+        (start) => Date.parse(start) / MS_PER_SECOND === bucket.start
+      )
+      expect(index).toBeGreaterThanOrEqual(0)
+      const column = plot.locator("[data-column]").nth(index)
+      const box = (await column.boundingBox())!
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await expect(tooltip).toContainText(
+        `읽기 ${bucket.reads} · 변경 ${bucket.changes}`
+      )
+      await expectMarked(index)
+      expect(
+        await column
+          .locator('[data-segment="reads-marker"]')
+          .evaluate((marker: HTMLElement) => marker.style.bottom)
+      ).toBe(await cssPercent(page, bucket.reads, axis))
+    }
+    await page.mouse.move(0, 0)
+    await expect(tooltip).toHaveCount(0)
+
     await page.keyboard.press("End")
     await expectRead(starts.length - 1)
     await page.keyboard.press("ArrowLeft")
@@ -332,25 +488,25 @@ test.describe("overview activity", () => {
       await signIn(page, lane.keyedUrl, "alice", screen)
       await periodButton(page, "직접 지정").click()
       const form = page.getByRole("form", { name: "직접 지정 기간" })
-      const until = page.getByLabel("until")
+      const until = page.getByLabel(CUSTOM_UNTIL_LABEL)
       const apply = form.getByRole("button", { name: "기간 적용" })
       const widths = () =>
         Promise.all(
-          [page.getByLabel("since"), until].map(
+          [page.getByLabel(CUSTOM_SINCE_LABEL), until].map(
             async (field) => (await field.boundingBox())!.width
           )
         )
       const before = await widths()
       // Five digits of year: the browser keeps it, the range check refuses it.
-      await page.getByLabel("since").fill("20261-01-01T00:00")
+      await page.getByLabel(CUSTOM_SINCE_LABEL).fill("20261-01-01T00:00")
       await apply.click()
       await expect(form.getByRole("alert")).toHaveCount(1)
-      await expect(page.getByLabel("since")).toHaveAttribute(
+      await expect(page.getByLabel(CUSTOM_SINCE_LABEL)).toHaveAttribute(
         "aria-invalid",
         "true"
       )
       const [since, other, button] = await Promise.all(
-        [page.getByLabel("since"), until, apply].map(
+        [page.getByLabel(CUSTOM_SINCE_LABEL), until, apply].map(
           async (control) => (await control.boundingBox())!
         )
       )
@@ -511,12 +667,70 @@ test.describe("overview activity", () => {
       const until = Math.floor(Date.now() / MS_PER_MINUTE) * MS_PER_MINUTE
       const from = until - 12 * 60 * MS_PER_MINUTE
       await periodButton(page, "직접 지정").click()
-      await page.getByLabel("since").fill(kstInputValue(from))
-      await page.getByLabel("until").fill(kstInputValue(until))
+      await page.getByLabel(CUSTOM_SINCE_LABEL).fill(kstInputValue(from))
+      await page.getByLabel(CUSTOM_UNTIL_LABEL).fill(kstInputValue(until))
       const third = page.waitForRequest(isBuckets)
       await page.getByRole("button", { name: "기간 적용" }).click()
       await expectChartWindow(page, bounds(await third))
       await expectPageFits(page, `overview on 직접 지정 (${colorScheme})`)
     })
   }
+
+  // The narrowest window sets the labels closest; the light scheme alone, as the colours
+  // move none of them.
+  test(`읽기와 변경's time labels stand apart at ${WIDTHS[2]} px on 7일, 24시간 and 직접 지정 12시간`, async ({
+    page,
+    lane,
+  }) => {
+    await page.setViewportSize({ width: WIDTHS[2], height: HEIGHT })
+    await page.emulateMedia({ colorScheme: "light" })
+    const expectLabelsApart = async (period: string) => {
+      await page.evaluate(async () => {
+        await document.fonts.ready
+      })
+      const plot = page.getByTestId("activity-plot")
+      const grid = (await plot.locator("[data-plot-grid]").boundingBox())!
+      const labels = await plot
+        .locator("[data-label]")
+        .evaluateAll((all) =>
+          all.map((label) => label.getBoundingClientRect().toJSON() as DOMRect)
+        )
+      expect(labels.length, period).toBeGreaterThanOrEqual(2)
+      labels.forEach((label, index) => {
+        const before = labels[index - 1]
+        if (before !== undefined)
+          expect(label.x, `${period}: label ${index}`).toBeGreaterThanOrEqual(
+            before.x + before.width
+          )
+        expect(label.x, `${period}: label ${index}`).toBeGreaterThanOrEqual(
+          grid.x
+        )
+        expect(
+          label.x + label.width,
+          `${period}: label ${index}`
+        ).toBeLessThanOrEqual(grid.x + grid.width)
+      })
+    }
+
+    const first = page.waitForRequest(isBuckets)
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    await expectChartWindow(page, bounds(await first))
+    await expectLabelsApart(presetOf(OVERVIEW_DEFAULT_PRESET).label)
+
+    const second = page.waitForRequest(isBuckets)
+    await periodButton(page, presetOf("24h").label).click()
+    await expectChartWindow(page, bounds(await second))
+    await expectLabelsApart(presetOf("24h").label)
+
+    // 직접 지정: 12 hours, typed in KST.
+    const until = Math.floor(Date.now() / MS_PER_MINUTE) * MS_PER_MINUTE
+    const from = until - 12 * 60 * MS_PER_MINUTE
+    await periodButton(page, "직접 지정").click()
+    await page.getByLabel(CUSTOM_SINCE_LABEL).fill(kstInputValue(from))
+    await page.getByLabel(CUSTOM_UNTIL_LABEL).fill(kstInputValue(until))
+    const third = page.waitForRequest(isBuckets)
+    await page.getByRole("button", { name: "기간 적용" }).click()
+    await expectChartWindow(page, bounds(await third))
+    await expectLabelsApart("직접 지정 12시간")
+  })
 })

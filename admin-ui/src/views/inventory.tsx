@@ -505,10 +505,7 @@ export function InventoryView() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader
-        title="인벤토리"
-        description="다른 운영자나 CLI 의 변경은 새로고침해야 보입니다."
-      >
+      <PageHeader title="인벤토리">
         <RefreshButton
           onRefresh={() => {
             void inventory.refetch()
@@ -526,9 +523,9 @@ export function InventoryView() {
             <EmptyMedia variant="icon">
               <KeyRoundIcon />
             </EmptyMedia>
-            <EmptyTitle>시크릿이 없습니다</EmptyTitle>
+            <EmptyTitle>시크릿 없음</EmptyTitle>
             <EmptyDescription>
-              prefix {inventory.data.key_prefix} 아래에 저장된 경로가 없습니다.
+              경로 없음 · prefix {inventory.data.key_prefix}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -567,7 +564,7 @@ export function InventoryView() {
               <span data-testid="inventory-count">
                 {inventory.data.secrets.length}
               </span>
-              개 · ⌘K 로 경로 검색
+              개 · ⌘K 검색
             </TableCaption>
             <TableHeader>
               <TableRow>

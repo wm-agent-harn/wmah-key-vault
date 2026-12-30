@@ -42,6 +42,8 @@ const FAILURE_HATCH: React.CSSProperties = {
     "repeating-linear-gradient(135deg, transparent 0 3px, var(--card) 3px 5px)",
 }
 const SUCCESS_FILL = "bg-chart-1"
+// As the overview's 읽기와 변경 draws it: a change in the ink, as it is no error.
+const CHANGE_FILL = "bg-foreground"
 // A non-zero count is never drawn thinner than this.
 const SEGMENT_MIN_HEIGHT_PX = 2
 const STALE = { [STALE_ATTR]: "" }
@@ -83,7 +85,7 @@ function barName(bar: Bar): string {
   return (
     `${formatTimestamp(bar.bounds.since)}–${formatTimestamp(bar.bounds.until)} ` +
     `${DISPLAY_TIME_ZONE_TAG} 성공 ${bar.succeeded}건, 실패 ${bar.failed}건, ` +
-    "이 구간으로 좁히기"
+    `변경 ${bar.bucket.changes}건, 이 구간으로 좁히기`
   )
 }
 
@@ -92,14 +94,13 @@ export function LatestReplicated({ at }: { at: string | null }) {
   return (
     <p
       data-testid="latest-replicated"
-      className="text-sm text-muted-foreground tabular-nums"
+      className="text-sm text-muted-foreground"
     >
       {at === null ? (
-        "복제된 이벤트 없음"
+        "마지막 이벤트 없음"
       ) : (
         <>
-          가장 최근 복제된 이벤트{" "}
-          <time dateTime={at}>{formatTimestamp(at)}</time>{" "}
+          마지막 이벤트 <time dateTime={at}>{formatTimestamp(at)}</time>{" "}
           {DISPLAY_TIME_ZONE_TAG}
         </>
       )}
@@ -115,7 +116,7 @@ function Legend() {
     >
       <li className="flex items-center gap-1.5">
         <span aria-hidden="true" className={`size-3 ${SUCCESS_FILL}`} />
-        성공 — 실패가 아닌 모든 이벤트
+        성공
       </li>
       <li className="flex items-center gap-1.5">
         <span
@@ -123,7 +124,11 @@ function Legend() {
           className={`size-3 ${FAILURE_FILL}`}
           style={FAILURE_HATCH}
         />
-        실패 — permission_denied · decrypt_failure (빗금)
+        실패 (빗금)
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span aria-hidden="true" className={`h-1.5 w-3 ${CHANGE_FILL}`} />
+        변경
       </li>
     </ul>
   )
@@ -216,6 +221,42 @@ function Bars({
           </button>
         ))}
       </div>
+      {/* Under the bars, a row for each signal with a mark in every bucket that has one: a
+          change or a failure stays in sight however tall the other bars stand. The counts
+          are in each bar's name and in 표로 보기. */}
+      <div aria-hidden="true" className="flex flex-col">
+        {[
+          {
+            id: "changes",
+            fill: CHANGE_FILL,
+            of: (bar: Bar) => bar.bucket.changes,
+          },
+          {
+            id: "failures",
+            fill: FAILURE_FILL,
+            style: FAILURE_HATCH,
+            of: (bar: Bar) => bar.failed,
+          },
+        ].map((band) => (
+          <div key={band.id} data-band={band.id} className="flex gap-px">
+            {bars.map((bar) => (
+              <span
+                key={bar.bucket.start}
+                className="flex h-4 min-w-0 flex-1 items-center justify-center"
+              >
+                {band.of(bar) > 0 && (
+                  <span
+                    data-mark={band.id}
+                    data-bucket={bar.bounds.since}
+                    className={`h-1.5 w-3/5 max-w-6 ${band.fill}`}
+                    style={band.style}
+                  />
+                )}
+              </span>
+            ))}
+          </div>
+        ))}
+      </div>
       {boundaryMs !== null && (
         <span
           aria-hidden="true"
@@ -240,6 +281,7 @@ function BucketTable({ bars }: { bars: Bar[] }) {
           <TableHead className="text-right">합계</TableHead>
           <TableHead className="text-right">성공</TableHead>
           <TableHead className="text-right">실패</TableHead>
+          <TableHead className="text-right">변경</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -250,6 +292,7 @@ function BucketTable({ bars }: { bars: Bar[] }) {
             <TableCell className="text-right">{bar.bucket.events}</TableCell>
             <TableCell className="text-right">{bar.succeeded}</TableCell>
             <TableCell className="text-right">{bar.failed}</TableCell>
+            <TableCell className="text-right">{bar.bucket.changes}</TableCell>
           </TableRow>
         ))}
       </TableBody>
@@ -289,7 +332,7 @@ function Chart({
           {STALE_STATUS_TEXT}
         </p>
       ) : (
-        <p data-testid="histogram-total" className="text-sm tabular-nums">
+        <p data-testid="histogram-total" className="text-sm">
           합계 <span className="font-semibold">{events}</span>건 · 성공{" "}
           {events - failed}건 · 실패 {failed}건
         </p>
@@ -301,7 +344,7 @@ function Chart({
         disabled={stale}
         onNarrow={onNarrow}
       />
-      <div className="flex justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+      <div className="flex justify-between gap-2 text-xs text-muted-foreground">
         <span>{formatTimestamp(data.since)}</span>
         <span>
           {formatTimestamp(data.until)} {DISPLAY_TIME_ZONE_TAG}
@@ -311,8 +354,8 @@ function Chart({
       {boundaryMs !== null && (
         <p data-testid="retention-boundary" className="text-sm">
           점선 {formatTimestamp(new Date(boundaryMs).toISOString())}{" "}
-          {DISPLAY_TIME_ZONE_TAG} — 이 앞은 평문 보기·lifecycle 행만 남음
-          (access {ACCESS_RETENTION_DAYS}일 보존)
+          {DISPLAY_TIME_ZONE_TAG} 이전: 평문 보기·변경만 (접근{" "}
+          {ACCESS_RETENTION_DAYS}일 보존)
         </p>
       )}
       <LatestReplicated at={data.latest_event_at} />
@@ -376,16 +419,15 @@ export function AuditHistogram({
         </CardTitle>
         <CardDescription>
           {step === null
-            ? "표와 같은 기간·조건의 건수 분포"
+            ? "표와 같은 기간·조건"
             : // The width of the bars on show: a placeholder's are the last search's.
-              `표와 같은 기간·조건 · 막대 하나 ${stepLabel(query.data?.bucket_seconds ?? step)} · 막대를 누르면 그 구간만 봅니다`}
+              `표와 같은 기간·조건 · ${stepLabel(query.data?.bucket_seconds ?? step)} 단위 · 막대를 누르면 그 구간만`}
         </CardDescription>
       </CardHeader>
       <CardContent>
         {step === null ? (
           <p data-testid="histogram-hidden" className="text-sm">
-            since 가 비어 있거나 기간이 {limits.bucket_min_seconds}초보다 짧아
-            분포를 그리지 않습니다. 표는 그대로 검색합니다.
+            분포 없음 (시작 없음 또는 {limits.bucket_min_seconds}초 미만)
           </p>
         ) : (
           <>

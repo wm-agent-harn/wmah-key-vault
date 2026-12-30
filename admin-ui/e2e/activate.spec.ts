@@ -142,7 +142,7 @@ test.describe("secret detail and activation", () => {
       older.version
     )
     // ... and when the switch applies: at each consumer's next start.
-    const applies = `이 경로를 읽는 소비자는 다음에 기동할 때부터 ${older.version} 버전을 받습니다. 이미 실행 중인 프로세스와 manifest 에서 version: 또는 selector: 로 고정한 바인딩은 바뀌지 않습니다.`
+    const applies = `다음 기동부터 ${older.version} 버전을 받습니다. 실행 중인 프로세스와 version:·selector: 로 고정한 바인딩은 그대로입니다.`
     await expect(dialog.getByTestId("activate-applies")).toHaveText(applies)
     // While it closes, it keeps saying what it was about: no text empties, and the
     // title stays 롤백 (the page clears its target as the popup starts to animate out).

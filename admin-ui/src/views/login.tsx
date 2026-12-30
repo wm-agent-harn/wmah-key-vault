@@ -4,13 +4,7 @@ import { LockKeyholeIcon } from "lucide-react"
 import { ErrorAlert } from "@/components/error-alert"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
@@ -19,7 +13,7 @@ import { useSessionContext } from "@/session"
 const REASON_NOTICE = {
   initial: null,
   expired: "세션이 만료되었거나 거부되었습니다. 다시 로그인하세요.",
-  "signed-out": "로그아웃했습니다.",
+  "signed-out": "로그아웃됨",
 } as const
 
 export function LoginView({ reason }: { reason: keyof typeof REASON_NOTICE }) {
@@ -53,7 +47,6 @@ export function LoginView({ reason }: { reason: keyof typeof REASON_NOTICE }) {
             <LockKeyholeIcon aria-hidden="true" />
             <h1>Vault 관리 로그인</h1>
           </CardTitle>
-          <CardDescription>운영자 계정으로 로그인하세요.</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={submit} className="flex flex-col gap-4">

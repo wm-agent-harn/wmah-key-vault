@@ -32,7 +32,12 @@ import {
   type Group,
   type Written,
 } from "./fixtures.ts"
-import { kstClock, kstInputValue, kstTimestamp } from "./kst.ts"
+import {
+  CUSTOM_SINCE_LABEL,
+  kstClock,
+  kstInputValue,
+  kstTimestamp,
+} from "./kst.ts"
 
 // The charts (#107) are read from PostgreSQL only: every figure on them is checked against
 // PostgreSQL's own count, and the vault stream is checked to move by exactly the screen's
@@ -121,6 +126,63 @@ test.describe("audit histogram", () => {
       `합계 ${events}건 · 성공 ${Number(events) - Number(failed)}건 · 실패 ${failed}건`
     )
 
+    // Under the bars, a mark in each bucket PostgreSQL has a change in, and one in each it
+    // has a failure in. The seed has both in this window, so an empty band cannot pass.
+    const markedBuckets = (condition: string) =>
+      pgRows(
+        "select distinct (extract(epoch from date_bin(" +
+          `'${window.step} seconds', occurred_at, '${window.since}')) * 1000)::bigint ` +
+          "from vault_audit.audit_events " +
+          `where occurred_at >= '${window.since}' and occurred_at < '${window.until}' ` +
+          `and ${condition} order by 1`
+      ).map(Number)
+    const bands = {
+      changes: markedBuckets("is_lifecycle"),
+      failures: markedBuckets(
+        "event_type in ('permission_denied', 'decrypt_failure')"
+      ),
+    }
+    for (const [band, buckets] of Object.entries(bands)) {
+      expect(buckets.length, band).toBeGreaterThan(0)
+      expect(
+        await page
+          .locator(`[data-mark="${band}"]`)
+          .evaluateAll((marks) =>
+            marks.map((mark) =>
+              Date.parse(mark.getAttribute("data-bucket") ?? "")
+            )
+          ),
+        band
+      ).toEqual(buckets)
+    }
+    // Each bar's name gives its bucket's change count, as PostgreSQL counts it.
+    const changes = new Map(
+      pgRows(
+        "select (extract(epoch from date_bin(" +
+          `'${window.step} seconds', occurred_at, '${window.since}')) * 1000)::bigint, count(*) ` +
+          "from vault_audit.audit_events " +
+          `where occurred_at >= '${window.since}' and occurred_at < '${window.until}' ` +
+          "and is_lifecycle group by 1"
+      ).map((line) => {
+        const [start, count] = line.split("|").map(Number)
+        return [start, count] as const
+      })
+    )
+    const named = await page
+      .locator("[data-bucket-start]")
+      .evaluateAll((bars) =>
+        bars.map((bar) => ({
+          start: Date.parse(bar.getAttribute("data-bucket-start") ?? ""),
+          changes: Number(
+            /변경 (\d+)건/.exec(bar.getAttribute("aria-label") ?? "")?.[1]
+          ),
+        }))
+      )
+    expect(named.length).toBeGreaterThan(0)
+    expect(named, "변경 in each bar's name").toEqual(
+      named.map(({ start }) => ({ start, changes: changes.get(start) ?? 0 }))
+    )
+
     // The bar holding s-own-1 (40 minutes old) narrows table and histogram to its bucket.
     const ownMs = Number(
       pgRows(
@@ -142,7 +204,7 @@ test.describe("audit histogram", () => {
     const bar = edges[index]
     await expect(bars.nth(index)).toHaveAccessibleName(
       new RegExp(
-        `\\(${DISPLAY_TIME_ZONE_LABEL}\\) 성공 \\d+건, 실패 \\d+건, 이 구간으로 좁히기$`
+        `\\(${DISPLAY_TIME_ZONE_LABEL}\\) 성공 \\d+건, 실패 \\d+건, 변경 \\d+건, 이 구간으로 좁히기$`
       )
     )
     const searched = page.waitForRequest(isSearch)
@@ -186,7 +248,7 @@ test.describe("audit histogram", () => {
       "select to_json(max(occurred_at)) #>> '{}' from vault_audit.audit_events"
     )
     await expect(latest).toContainText(
-      `가장 최근 복제된 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
+      `마지막 이벤트 ${kstTimestamp(newest)} ${DISPLAY_TIME_ZONE_TAG}`
     )
     expect(
       Date.parse((await latest.locator("time").getAttribute("datetime")) ?? "")
@@ -205,12 +267,12 @@ test.describe("audit histogram", () => {
       .getByRole("group", { name: "기간" })
       .getByRole("button", { name: "직접 지정" })
       .click()
-    await page.getByLabel("since").fill(since)
+    await page.getByLabel(CUSTOM_SINCE_LABEL).fill(since)
     const counted = page.waitForRequest(isBuckets)
     await page.getByRole("button", { name: "기간 적용" }).click()
     await counted
     await expect(page.getByTestId("retention-boundary")).toContainText(
-      `${DISPLAY_TIME_ZONE_TAG} — 이 앞은 평문 보기·lifecycle 행만 남음 (access ${ACCESS_RETENTION_DAYS}일 보존)`
+      `${DISPLAY_TIME_ZONE_TAG} 이전: 평문 보기·변경만 (접근 ${ACCESS_RETENTION_DAYS}일 보존)`
     )
   })
 
@@ -305,12 +367,13 @@ test.describe("audit histogram", () => {
 
       await page.getByRole("button", { name: "표로 보기" }).click()
       await expect(page.locator("tr[data-bucket-row]").first()).toBeVisible()
-      for (const name of ["시작", "끝"]) {
+      for (const name of [
+        `시작 (${DISPLAY_TIME_ZONE_LABEL})`,
+        `끝 (${DISPLAY_TIME_ZONE_LABEL})`,
+        "변경",
+      ]) {
         await expect(
-          page.getByRole("columnheader", {
-            name: `${name} (${DISPLAY_TIME_ZONE_LABEL})`,
-            exact: true,
-          })
+          page.getByRole("columnheader", { name, exact: true })
         ).toBeVisible()
       }
       await expectAccessible(page, `histogram with its table (${colorScheme})`)

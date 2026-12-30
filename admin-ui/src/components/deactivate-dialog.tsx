@@ -108,7 +108,7 @@ export function DeactivateDialog({
             <span className="font-mono" data-testid="deactivate-current">
               {shown?.current}
             </span>{" "}
-            을 끕니다. 버전과 값은 그대로 남고, 버전을 다시 활성화하면 켜집니다.
+            을 끕니다. 값은 남고, 다시 활성화하면 켜집니다.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <Alert variant="destructive">

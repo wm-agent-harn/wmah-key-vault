@@ -285,7 +285,7 @@ test.describe("layout", () => {
     await bob.context.dispose()
   })
 
-  test("Hangul text is IBM Plex Sans KR and the key prefix IBM Plex Mono", async ({
+  test("Hangul text is Pretendard and the key prefix IBM Plex Mono", async ({
     page,
     lane,
   }) => {
@@ -296,8 +296,8 @@ test.describe("layout", () => {
       .poll(async () =>
         isFont(
           await dominantFont(page, "main h1"),
-          "IBM Plex Sans KR",
-          "IBMPlexSansKR"
+          "Pretendard",
+          "PretendardVariable"
         )
       )
       .toBe(true)
@@ -1130,7 +1130,7 @@ test.describe("layout", () => {
 
     await goTo(page, "#/audit")
     await page.getByRole("button", { name: "필터 추가" }).click()
-    await page.getByRole("combobox", { name: "result (outcome)" }).click()
+    await page.getByRole("combobox", { name: "result", exact: true }).click()
     await expect(page.getByRole("option", { name: "전체" })).toBeVisible()
     await expectCorners(["select-trigger", "select-content", "select-item"])
     await page.keyboard.press("Escape")
@@ -1201,6 +1201,14 @@ test.describe("layout", () => {
         events.y,
         `최근 감사 이벤트 under the ledger ${at}`
       ).toBeGreaterThanOrEqual(verdicts.y + verdicts.height)
+      // Right under it, no card between: the body's cards set no CSS order, so the DOM's
+      // order is the order on screen.
+      expect(
+        await ledger.evaluate((card) =>
+          card.nextElementSibling?.getAttribute("data-testid")
+        ),
+        `최근 감사 이벤트 right after the ledger ${at}`
+      ).toBe("recent-events")
     }
   })
 

@@ -148,8 +148,8 @@ export function describeApiError(error: ApiError): ErrorDescription {
     case "redis_permission_denied":
       return make(
         "permission",
-        "Redis 권한 거부",
-        "Redis 계정이 이 작업을 허용하지 않습니다."
+        "저장소 권한 거부",
+        "저장소 계정이 이 작업을 허용하지 않습니다."
       )
     case "not_found":
       return make(
@@ -191,7 +191,7 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "master_key",
         "마스터 키 없이 운영 중입니다",
-        "이 배포는 마스터 키 opt-in 이 없어 쓰기·활성 전환·끄기·평문 보기가 꺼져 있습니다. 조회는 계속 됩니다."
+        "이 배포는 마스터 키가 없어 쓰기·활성 전환·끄기·평문 보기가 꺼져 있습니다. 조회는 계속 됩니다."
       )
     case "master_key_unavailable":
       return make(
@@ -202,28 +202,28 @@ export function describeApiError(error: ApiError): ErrorDescription {
     case "redis_unavailable":
       return make(
         "unavailable",
-        "Redis 에 연결할 수 없습니다",
-        "확인된 Redis master 가 없습니다. " + retryHint(retryAfterSeconds)
+        "저장소에 연결할 수 없습니다",
+        "응답하는 저장소가 없습니다. " + retryHint(retryAfterSeconds)
       )
     case "audit_database_unavailable":
       return make(
         "unavailable",
         "감사 DB 에 연결할 수 없습니다",
-        "PostgreSQL 감사 투영에 닿지 못했습니다."
+        "다시 시도하세요. 계속되면 관리 앱 로그를 확인하세요."
       )
     case "audit_query_timeout":
       // Not a retry: the same query runs past the same limit again. The overview cannot be
       // narrowed, so the hint names the screen that can.
       return make(
         "unavailable",
-        "감사 쿼리가 시간 제한을 넘었습니다",
-        "PostgreSQL 이 시간 제한을 넘은 감사 쿼리를 취소했습니다. 같은 쿼리는 다시 보내도 같은 제한에 걸립니다. 감사 화면에서 기간을 줄이거나 조건을 더해 찾으세요."
+        "감사 검색 시간 초과",
+        "감사 화면에서 기간을 줄이거나 조건을 더하세요."
       )
     case "audit_unavailable":
       return make(
         "unavailable",
         "감사 기록 실패 — 값을 보여주지 않았습니다",
-        "평문 보기를 감사 스트림에 기록하지 못해 아무것도 공개하지 않았습니다."
+        "평문 보기를 감사에 기록하지 못해 아무것도 공개하지 않았습니다."
       )
     case "reason_invalid":
       return make(

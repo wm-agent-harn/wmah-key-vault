@@ -35,8 +35,9 @@ const PAGE_JS_TAG = /<script\b[^>]*>|<link\b[^>]*\bmodulepreload\b[^>]*>/g
 const TAG_REFERENCE = /\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/
 
 // Size budgets (#112), set on the bundle after the follow-ups: the build of bd28882 on
-// 2026-12-08, measured + ≈ 3 % and rounded up to the kB. A release that needs more raises
-// the number here with its own measurement; the build fails until it does.
+// 2026-12-08, measured + ≈ 3 % and rounded up to the kB; the CSS and whole-dist ones again
+// on the Pretendard build (#135). A release that needs more raises the number here with its
+// own measurement; the build fails until it does.
 
 /** Any one JS chunk: Vite's default `build.chunkSizeWarningLimit`, not raised. Largest at
  * bd28882 (2026-12-08): the vendor chunk, 269602 B. */
@@ -51,12 +52,16 @@ export const DIST_FIRST_LOAD_JS_GZIP_MAX_BYTES = 197_000
  * 2026-12-17. Splitting a chunk off lowers the first load and raises this a little. */
 export const DIST_JS_GZIP_MAX_BYTES = 203_000
 
-/** Every CSS file: 227938 B at bd28882 (2026-12-08). */
-export const DIST_CSS_MAX_BYTES = 235_000
+/** Every CSS file: 227938 B at bd28882 (2026-12-08); 136569 B once the app draws in
+ * Pretendard (#135, 2026-12-27), its 92 @font-face rules in place of Plex Sans KR's 282.
+ * The limit is the build of 4134a55 (#135, 2026-12-27), 137486 B, + ≈ 3 %. */
+export const DIST_CSS_MAX_BYTES = 142_000
 
 /** Every file written to outDir, fonts and public/ copies included: 4435741 B at bd28882
- * (2026-12-08). */
-export const DIST_TOTAL_MAX_BYTES = 4_569_000
+ * (2026-12-08); 3827909 B in 110 files with Pretendard (#135, 2026-12-27), whose 92 woff2
+ * files replace Plex Sans KR's 282. The limit is the build of 4134a55 (#135, 2026-12-27),
+ * 3827630 B in 110 files, + ≈ 3 %. */
+export const DIST_TOTAL_MAX_BYTES = 3_943_000
 
 /** A file the build wrote, as the rules read it. */
 export interface DistFile {

@@ -16,8 +16,10 @@ import {
 import { expectAccessible } from "./accessibility.ts"
 import {
   browserTimeZone,
+  CUSTOM_SINCE_LABEL,
+  CUSTOM_UNTIL_LABEL,
   kstInputValue,
-  kstTimestamp,
+  kstSpan,
   NON_KST_ZONE,
 } from "./kst.ts"
 import { SEED_PAGER_ROWS, SEED_PATHS, SEED_REVEAL_REASON } from "./seed.ts"
@@ -51,7 +53,8 @@ function isSearch(request: Request): boolean {
 }
 
 async function choose(page: Page, label: string, option: string) {
-  await page.getByRole("combobox", { name: label }).click()
+  // Exact: a label that only begins with the field's name is another label.
+  await page.getByRole("combobox", { name: label, exact: true }).click()
   await page.getByRole("option", { name: option, exact: true }).click()
 }
 
@@ -70,9 +73,9 @@ type Conditions = Partial<
 >
 
 const CHOICE_LABELS = {
-  action: "action (event_type)",
+  action: "action",
   operation: "operation",
-  result: "result (outcome)",
+  result: "result",
 } as const
 
 /** Opens "필터 추가", sets the given conditions and searches. */
@@ -171,14 +174,11 @@ test("opening 감사 applies the last 24 hours and states the window above the r
   const applied = page.getByTestId("audit-applied")
   await expect(applied).toHaveAttribute("data-since", since)
   await expect(applied).toHaveAttribute("data-until", until)
-  // The bounds as text, in KST whatever the browser's zone (lib/format.ts formatTimestamp).
-  for (const iso of [since, until]) {
-    await expect(applied).toContainText(kstTimestamp(iso))
-  }
+  // The bounds as text, in KST whatever the browser's zone (lib/format.ts formatSpan).
+  await expect(applied).toContainText(kstSpan(since, until))
   await expect(applied).toContainText(`(${DISPLAY_TIME_ZONE_LABEL})`)
   await expect(applied).toContainText(preset.label)
   await expect(applied).toContainText("조건 없음")
-  await expect(applied).toContainText("모두 만족")
 })
 
 test("filters narrow the search inside the window, and keyless access is highlighted", async ({
@@ -358,14 +358,11 @@ test.describe("직접 지정 outside KST", () => {
     const [sinceAt, untilAt] = [minuteAgo(95), minuteAgo(55)]
     await choosePreset(page, "직접 지정")
     // ... and say so beside them.
-    for (const label of [
-      `since (이후, ${DISPLAY_TIME_ZONE_LABEL})`,
-      `until (이전, ${DISPLAY_TIME_ZONE_LABEL})`,
-    ]) {
+    for (const label of [CUSTOM_SINCE_LABEL, CUSTOM_UNTIL_LABEL]) {
       await expect(page.getByLabel(label, { exact: true })).toBeVisible()
     }
-    await page.getByLabel("since").fill(kstInputValue(sinceAt))
-    await page.getByLabel("until").fill(kstInputValue(untilAt))
+    await page.getByLabel(CUSTOM_SINCE_LABEL).fill(kstInputValue(sinceAt))
+    await page.getByLabel(CUSTOM_UNTIL_LABEL).fill(kstInputValue(untilAt))
     const searched = page.waitForRequest(isSearch)
     await page.getByRole("button", { name: "기간 적용" }).click()
     const { since, until } = bounds(await searched)
@@ -382,7 +379,7 @@ test.describe("직접 지정 outside KST", () => {
     expect(await rowIds(page)).toEqual(expected)
 
     // An empty until ends at the end of the minute 기간 적용 was pressed in, and says so.
-    await page.getByLabel("until").fill("")
+    await page.getByLabel(CUSTOM_UNTIL_LABEL).fill("")
     const pressedAt = Date.now()
     const open = page.waitForRequest(isSearch)
     await page.getByRole("button", { name: "기간 적용" }).click()
@@ -408,8 +405,8 @@ test.describe("직접 지정 outside KST", () => {
     expect(await browserTimeZone(page)).not.toBe(DISPLAY_TIME_ZONE)
     await expect(page.getByTestId("audit-row-count")).not.toHaveText("0")
     await choosePreset(page, "직접 지정")
-    const since = page.getByLabel("since")
-    const until = page.getByLabel("until")
+    const since = page.getByLabel(CUSTOM_SINCE_LABEL)
+    const until = page.getByLabel(CUSTOM_UNTIL_LABEL)
     // A five-digit year: the browser takes it, no instant here has it.
     await since.fill("20261-01-01T00:00")
     await expect(since).toHaveValue("20261-01-01T00:00")
@@ -650,7 +647,7 @@ test.describe("a new search while the last results show", () => {
     // A window past the access retention, so the results on show draw its line.
     await choosePreset(page, "직접 지정")
     await page
-      .getByLabel("since")
+      .getByLabel(CUSTOM_SINCE_LABEL)
       .fill(kstInputValue(Date.now() - PAST_RETENTION_DAYS * MS_PER_DAY))
     await page.getByRole("button", { name: "기간 적용" }).click()
     await expect(page.getByTestId("audit-row-count")).toHaveText(
@@ -772,6 +769,19 @@ test.describe("a new search while the last results show", () => {
       expect(
         colours.roots.flat().filter((item) => item.colour !== colours.muted)
       ).toEqual([])
+      // The marks under the bars fade with them, at the stale marks' opacity.
+      const marks = page.locator(`[${STALE_ATTR}] [data-mark]`)
+      expect(await marks.count(), "the held bands' marks").toBeGreaterThan(0)
+      const opacities = await marks.evaluateAll((list) => {
+        const fade = getComputedStyle(document.documentElement)
+          .getPropertyValue("--motion-stale-mark-opacity")
+          .trim()
+        return [fade, ...list.map((mark) => getComputedStyle(mark).opacity)]
+      })
+      expect(
+        new Set(opacities.slice(1).map(Number)),
+        "the held bands' marks"
+      ).toEqual(new Set([Number(opacities[0])]))
       await hold.release()
     })
   }

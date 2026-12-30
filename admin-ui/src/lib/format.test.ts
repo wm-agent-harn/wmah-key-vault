@@ -4,6 +4,7 @@ import { keylessKind } from "@/components/audit-table"
 import {
   formatClock,
   formatReadStamp,
+  formatSpan,
   formatTimestamp,
   instantOfWallClock,
   isOwnSecretPath,
@@ -200,6 +201,30 @@ describe("formatTimestamp", () => {
   it("shows KST midnight as 00, never 24", () => {
     expect(formatTimestamp("2026-12-03T15:00:00Z")).toBe(
       "2026. 12. 04. 00:00:00"
+    )
+  })
+})
+
+describe("formatSpan", () => {
+  it("dates the year once and a bound's seconds only where it has some", () => {
+    // Both on the minute, in one year: the right side has no year and no seconds.
+    expect(
+      formatSpan("2026-12-18T18:04:00.000Z", "2026-12-25T18:04:00.000Z")
+    ).toBe("2026.12.19 03:04 – 12.26 03:04")
+    // Across a year: the right side carries its own.
+    expect(
+      formatSpan("2026-12-30T15:00:00.000Z", "2027-01-01T15:00:00.000Z")
+    ).toBe("2026.12.31 00:00 – 2027.01.02 00:00")
+    // One bound with seconds: that bound alone shows them, whichever it is.
+    expect(
+      formatSpan("2026-12-04T10:00:07.000Z", "2026-12-05T10:00:00.000Z")
+    ).toBe("2026.12.04 19:00:07 – 12.05 19:00")
+    expect(
+      formatSpan("2026-12-04T10:00:00.000Z", "2026-12-05T10:00:07.000Z")
+    ).toBe("2026.12.04 19:00 – 12.05 19:00:07")
+    // No start: the end is dated in full.
+    expect(formatSpan(null, "2026-12-05T10:00:00.000Z")).toBe(
+      "처음 – 2026.12.05 19:00"
     )
   })
 })

@@ -13,7 +13,13 @@ import {
 } from "@/components/ui/table"
 import type { AuditBuckets } from "@/lib/api-types"
 import { bucketBounds, retentionBoundary } from "@/lib/audit-range"
-import { axisMax, axisTicks, bucketLabels } from "@/lib/chart-axis"
+import {
+  axisMax,
+  axisTicks,
+  bucketLabels,
+  linePath,
+  linePoints,
+} from "@/lib/chart-axis"
 import {
   ACCESS_RETENTION_DAYS,
   DISPLAY_TIME_ZONE_TAG,
@@ -26,8 +32,9 @@ import { formatTimestamp } from "@/lib/format"
 // ink, as it is no error.
 const READ_FILL = "bg-chart-1"
 const CHANGE_FILL = "bg-foreground"
-// A read is never drawn thinner than this.
-const BAR_MIN_HEIGHT_PX = 2
+// A point on the reads line: the last bucket's, and the one being read. Ringed in the card's
+// colour so it stands off the line it sits on.
+const READ_DOT = `pointer-events-none absolute left-1/2 z-10 size-2 -translate-x-1/2 translate-y-1/2 rounded-full ring-2 ring-card ${READ_FILL}`
 const STALE = { [STALE_ATTR]: "" }
 
 type Column = {
@@ -59,7 +66,12 @@ function Totals({ reads, changes }: { reads: number; changes: number }) {
   return (
     <dl className="flex gap-6">
       {[
-        { id: "reads", label: "읽기", total: reads, mark: `h-3 ${READ_FILL}` },
+        {
+          id: "reads",
+          label: "읽기",
+          total: reads,
+          mark: `h-0.5 ${READ_FILL}`,
+        },
         {
           id: "changes",
           label: "변경",
@@ -78,7 +90,7 @@ function Totals({ reads, changes }: { reads: number; changes: number }) {
           </dt>
           <dd
             data-testid={`activity-total-${item.id}`}
-            className="text-xl font-semibold tabular-nums"
+            className="text-xl font-semibold"
           >
             {item.total}
           </dd>
@@ -99,7 +111,9 @@ function Plot({
   const [active, setActive] = React.useState<number | null>(null)
   const [fromKeyboard, setFromKeyboard] = React.useState(false)
   const count = columns.length
-  const end = axisMax(Math.max(0, ...columns.map((column) => column.reads)))
+  const reads = columns.map((column) => column.reads)
+  const end = axisMax(Math.max(0, ...reads))
+  const points = linePoints(reads, end)
   const at = active === null ? null : (columns[active] ?? null)
   const span =
     at === null
@@ -139,7 +153,7 @@ function Plot({
       className="relative -m-2 flex flex-col gap-1 rounded-lg p-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div aria-hidden="true" className="flex gap-2">
-        <div className="relative h-40 w-8 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+        <div className="relative h-40 w-8 shrink-0 text-right text-xs text-muted-foreground">
           {axisTicks(end).map((tick) => (
             <span
               key={tick}
@@ -152,7 +166,10 @@ function Plot({
           ))}
         </div>
         <div className="relative min-w-0 flex-1">
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-40">
+          <div
+            data-plot-grid=""
+            className="pointer-events-none absolute inset-x-0 top-0 h-40"
+          >
             {axisTicks(end).map((tick) => (
               <span
                 key={tick}
@@ -167,17 +184,28 @@ function Plot({
                 key={column.start}
                 data-column={column.start}
                 onPointerEnter={() => point(index)}
-                className={`flex min-w-0 flex-1 flex-col ${index === active ? "bg-muted" : ""}`}
+                className="flex min-w-0 flex-1 flex-col"
               >
-                <span className="flex h-40 items-end justify-center">
-                  {column.reads > 0 && (
+                {/* The marks of a bucket are drawn inside its own column, at its middle. */}
+                <span className="relative h-40">
+                  {index === active && (
+                    <>
+                      <span
+                        data-crosshair=""
+                        className="pointer-events-none absolute inset-y-0 left-1/2 border-l border-muted-foreground"
+                      />
+                      <span
+                        data-segment="reads-marker"
+                        className={READ_DOT}
+                        style={{ bottom: percent(column.reads, end) }}
+                      />
+                    </>
+                  )}
+                  {index === count - 1 && (
                     <span
-                      data-segment="reads"
-                      className={`w-3/5 max-w-6 ${READ_FILL}`}
-                      style={{
-                        height: percent(column.reads, end),
-                        minHeight: BAR_MIN_HEIGHT_PX,
-                      }}
+                      data-segment="reads-end"
+                      className={READ_DOT}
+                      style={{ bottom: percent(column.reads, end) }}
                     />
                   )}
                 </span>
@@ -193,7 +221,37 @@ function Plot({
               </span>
             ))}
           </div>
-          <div className="relative h-4 text-xs text-muted-foreground tabular-nums">
+          {/* Over the columns, a bucket one unit wide and the axis' end high, stretched to the
+              plot as the inventory's sparkline is: its stroke keeps its width. Sized on both
+              sides, as an svg is never stretched by its insets; drawn past its edges, so a
+              line at 0 or at the end is not cut to half its width. The pointer passes through
+              to the columns under it. Painted in the chart's colour, not `currentColor`: while
+              the last period shows, its text is muted but its marks only fade, the dots too. */}
+          <svg
+            aria-hidden="true"
+            data-plot="reads"
+            viewBox={`0 0 ${count} ${end}`}
+            preserveAspectRatio="none"
+            className="pointer-events-none absolute inset-x-0 top-0 h-40 w-full overflow-visible"
+          >
+            <path
+              data-area="reads"
+              d={`${linePath([...points, [count - 0.5, end], [0.5, end]])}Z`}
+              className="fill-chart-1"
+              fillOpacity={0.1}
+            />
+            <path
+              data-line="reads"
+              d={linePath(points)}
+              fill="none"
+              className="stroke-chart-1"
+              strokeWidth={2}
+              vectorEffect="non-scaling-stroke"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          </svg>
+          <div className="relative h-4 text-xs text-muted-foreground">
             {bucketLabels(
               columns.map((column) => column.start),
               stepSeconds
@@ -213,7 +271,7 @@ function Plot({
             // at its right for the last.
             <span
               data-testid="activity-tooltip"
-              className="pointer-events-none absolute bottom-full z-10 mb-1 flex flex-col rounded-lg border border-border bg-popover px-2.5 py-1.5 text-xs whitespace-nowrap text-popover-foreground tabular-nums shadow-md"
+              className="pointer-events-none absolute bottom-full z-10 mb-1 flex flex-col rounded-lg border border-border bg-popover px-2.5 py-1.5 text-xs whitespace-nowrap text-popover-foreground shadow-md"
               style={{
                 left: percent(active + 0.5, count),
                 transform: `translateX(-${percent(active + 0.5, count)})`,
@@ -264,7 +322,8 @@ function ColumnTable({ columns }: { columns: Column[] }) {
 
 /**
  * Every path's value reads and changes per bucket of one window: the overview's 읽기와 변경.
- * Reads are bars on one axis; a change is a mark under it, so the two never share a scale.
+ * Reads are a line over a light area on one axis; a change is a mark under it, so the two
+ * never share a scale.
  * The numbers are read with the pointer, the arrows or 표로 보기.
  */
 export function ActivityChart({
@@ -307,14 +366,9 @@ export function ActivityChart({
         columns={columns}
         stepSeconds={data.bucket_seconds}
       />
-      <p className="text-sm text-muted-foreground">
-        읽기는 값을 가져간 건수입니다. 점검 원장의 읽기 접근은 목록과 조회, 평문
-        보기도 셉니다.
-      </p>
       {pruned && (
         <p data-testid="activity-pruned" className="text-sm">
-          {ACCESS_RETENTION_DAYS}일이 지난 읽기는 지워져 이 그래프에 없습니다.
-          변경은 남아 있습니다.
+          {ACCESS_RETENTION_DAYS}일 이전 읽기 없음 · 변경은 있음
         </p>
       )}
       <LatestReplicated at={data.latest_event_at} />

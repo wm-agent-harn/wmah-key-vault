@@ -1,3 +1,4 @@
+import ts from "typescript"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -139,7 +140,7 @@ const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
   {
     file: "/src/components/activity-chart.tsx",
     fill: "bg-chart-1",
-    reason: "a bucket's reads",
+    reason: "the reads line's key and its dots",
   },
   {
     file: "/src/components/activity-chart.tsx",
@@ -155,6 +156,11 @@ const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
     file: "/src/components/audit-histogram.tsx",
     fill: "bg-destructive",
     reason: "failure segment of a bar — also hatched",
+  },
+  {
+    file: "/src/components/audit-histogram.tsx",
+    fill: "bg-foreground",
+    reason: "the mark of a bucket with a change — no error, so the ink",
   },
   {
     file: "/src/components/version-timeline.tsx",
@@ -177,6 +183,35 @@ const FILLS_ALLOWED: { file: string; fill: string; reason: string }[] = [
     reason: "reads-by-provenance bar",
   },
 ]
+// Tabular figures give every digit one width, so they line a column's numbers up: a table's
+// cells alone have them, and any other number keeps the font's own figures. One entry per
+// occurrence, as DESTRUCTIVE_ALLOWED; components/ui/table.tsx is the one primitive counted.
+const TABULAR_ALLOWED: { file: string; reason: string }[] = [
+  { file: "/src/components/ui/table.tsx", reason: "every table's cells" },
+  {
+    file: "/src/components/audit-table.tsx",
+    reason: "the audit table's time column",
+  },
+  {
+    file: "/src/views/inventory.tsx",
+    reason: "the count columns (COUNT_CELL)",
+  },
+  { file: "/src/views/inventory.tsx", reason: "a row's rotation age" },
+  {
+    file: "/src/views/inventory.tsx",
+    reason: "a row's 7일 활동 while it is read",
+  },
+  { file: "/src/views/inventory.tsx", reason: "a row's 7일 활동 totals" },
+  { file: "/src/views/inventory.tsx", reason: "a row's version count" },
+  {
+    file: "/src/views/overview.tsx",
+    reason: "the ledger's 감사 이벤트 row: its changes",
+  },
+  {
+    file: "/src/views/overview.tsx",
+    reason: "the ledger's 감사 이벤트 row: its accesses",
+  },
+]
 // A background set without a utility: an inline style's key, an assignment, an arbitrary
 // property (`[background-color:…]`). The two hatches are all there is.
 const BACKGROUND_PROPERTY =
@@ -188,6 +223,73 @@ const BACKGROUND_PROPERTIES_ALLOWED = [
 
 // Times on screen are absolute (마지막 읽음 HH:MM:SS); nothing ages a time in words.
 const RELATIVE_TIME = ["RelativeTimeFormat", "방금", "분 전", "시간 전", " ago"]
+
+// The screen names what an operator acts on, not how the vault and its audit are built:
+// none of these words is on screen, case as written.
+const IMPLEMENTATION_WORDS = [
+  "감사 투영",
+  "투영",
+  "감사 스트림",
+  "access 행",
+  "복제",
+  "keyset",
+  "sink",
+  "PostgreSQL",
+  "opt-in",
+  "credential",
+  "lifecycle",
+  "projection",
+  "Redis",
+]
+// `${file}: ${word}` for a word the screen may still say, with why: none.
+const IMPLEMENTATION_WORDS_ALLOWED: string[] = []
+// The files whose text is the screen's: views, components (components/ui/ aside) and the
+// lib modules that word a label, a status or an error.
+const SCREEN_FILE =
+  /^\/src\/(?:views\/[^/]+\.tsx|components\/[^/]+\.tsx|lib\/(?:api|ledger|audit-events|audit-range|format|constants)\.ts)$/
+// The attributes whose value is shown or read out.
+const SCREEN_ATTRIBUTES = new Set([
+  "title",
+  "aria-label",
+  "placeholder",
+  "alt",
+  "aria-description",
+])
+const HANGUL_SYLLABLE = /[\uAC00-\uD7A3]/
+
+/**
+ * The text a source puts on screen, from its syntax tree: every JSX text, every string in
+ * the value of a SCREEN_ATTRIBUTES attribute, and every other string or template part that
+ * holds a Hangul syllable (every screen text of this app has one; codes, data-kpi values
+ * and `credentials: "same-origin"` have none). Comments are not in the tree. Known limit: a
+ * string without Hangul outside those attributes (`label: "path"`), or a constant shown
+ * through `title={T}`, is not seen; none of them holds an IMPLEMENTATION_WORDS word now.
+ */
+function screenTexts(file: string, text: string): string[] {
+  const source = ts.createSourceFile(
+    file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  )
+  const found: string[] = []
+  function visit(node: ts.Node, inScreenAttribute: boolean) {
+    if (ts.isJsxText(node)) {
+      found.push(node.text)
+    } else if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node)) {
+      if (inScreenAttribute || HANGUL_SYLLABLE.test(node.text))
+        found.push(node.text)
+    }
+    const screen =
+      inScreenAttribute ||
+      (ts.isJsxAttribute(node) &&
+        SCREEN_ATTRIBUTES.has(node.name.getText(source)))
+    ts.forEachChild(node, (child) => visit(child, screen))
+  }
+  visit(source, false)
+  return found
+}
 
 function count(text: string, needle: string): number {
   return text.split(needle).length - 1
@@ -239,6 +341,25 @@ describe("source rules", () => {
     expect(properties.sort()).toEqual(BACKGROUND_PROPERTIES_ALLOWED)
   })
 
+  it("draws tabular figures only in table columns", () => {
+    const found: Record<string, number> = {}
+    for (const [file, text] of Object.entries(SOURCES)) {
+      const screen =
+        file.startsWith("/src/views/") ||
+        (file.startsWith("/src/components/") &&
+          (!file.startsWith("/src/components/ui/") ||
+            file === "/src/components/ui/table.tsx"))
+      if (!screen) continue
+      const occurrences = count(text, "tabular-nums")
+      if (occurrences > 0) found[file] = occurrences
+    }
+    const allowed: Record<string, number> = {}
+    for (const { file } of TABULAR_ALLOWED) {
+      allowed[file] = (allowed[file] ?? 0) + 1
+    }
+    expect(found).toEqual(allowed)
+  })
+
   it("never words a time relative to now", () => {
     const hits = Object.entries(SOURCES).flatMap(([file, text]) =>
       RELATIVE_TIME.filter((needle) => text.includes(needle)).map(
@@ -246,6 +367,17 @@ describe("source rules", () => {
       )
     )
     expect(hits).toEqual([])
+  })
+
+  it("names no implementation word on screen", () => {
+    const hits = new Set<string>()
+    for (const [file, text] of Object.entries(SOURCES)) {
+      if (!SCREEN_FILE.test(file)) continue
+      for (const shown of screenTexts(file, text))
+        for (const word of IMPLEMENTATION_WORDS)
+          if (shown.includes(word)) hits.add(`${file}: ${word}`)
+    }
+    expect([...hits].sort()).toEqual(IMPLEMENTATION_WORDS_ALLOWED)
   })
 
   it("formats times with format.ts's three formatters only, all 24-hour by hourCycle", () => {
@@ -270,8 +402,8 @@ describe("source rules", () => {
     const label = "DISPLAY_TIME_ZONE_LABEL"
     // Each input names the zone it is read in inside its own parentheses.
     const allowed = [
-      "since (이후, {DISPLAY_TIME_ZONE_LABEL})",
-      "until (이전, {DISPLAY_TIME_ZONE_LABEL})",
+      "시작 ({DISPLAY_TIME_ZONE_LABEL})",
+      "끝 ({DISPLAY_TIME_ZONE_LABEL}, 미포함)",
     ]
     const filters = "/src/components/period-picker.tsx"
     const found = Object.entries(SOURCES)

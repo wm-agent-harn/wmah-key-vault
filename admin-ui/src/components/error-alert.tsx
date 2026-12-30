@@ -22,7 +22,7 @@ export function ErrorAlert({ error }: { error: unknown }) {
   return (
     <Alert variant="destructive" data-error-kind="client">
       <CircleAlertIcon />
-      <AlertTitle>요청을 처리하지 못했습니다</AlertTitle>
+      <AlertTitle>요청 실패</AlertTitle>
       <AlertDescription>
         {error instanceof Error ? error.message : String(error)}
       </AlertDescription>

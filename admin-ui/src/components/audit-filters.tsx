@@ -63,9 +63,9 @@ const TEXT_FIELDS: { name: TextField; label: string; placeholder: string }[] = [
 ]
 
 const CHOICE_LABELS: Record<ChoiceField, string> = {
-  action: "action (event_type)",
+  action: "action",
   operation: "operation",
-  result: "result (outcome)",
+  result: "result",
 }
 
 function ChoiceSelect({

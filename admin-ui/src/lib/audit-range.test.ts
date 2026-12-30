@@ -22,7 +22,7 @@ import {
   CUSTOM_BUCKET_STEPS_SECONDS,
   CUSTOM_BUCKETS_MAX,
 } from "@/lib/constants"
-import { displayZoneOffsetMs, formatTimestamp } from "@/lib/format"
+import { displayZoneOffsetMs } from "@/lib/format"
 
 const NOW = Date.parse("2026-12-05T10:05:30.250Z")
 
@@ -152,9 +152,7 @@ describe("resolveWindow", () => {
 describe("describeWindow", () => {
   it("states both bounds in KST", () => {
     const window = resolveWindow({ kind: "preset", id: "24h" }, NOW)
-    expect(describeWindow(window)).toBe(
-      "2026. 12. 04. 19:00:00 ~ 2026. 12. 05. 20:00:00 (KST)"
-    )
+    expect(describeWindow(window)).toBe("2026.12.04 19:00 – 12.05 20:00 (KST)")
   })
 
   it("says an empty since starts at the first row kept", () => {
@@ -162,7 +160,7 @@ describe("describeWindow", () => {
       { kind: "custom", sinceLocal: "", untilLocal: "2026-12-02T18:30" },
       NOW
     )
-    expect(describeWindow(window)).toMatch(/^처음부터 ~ /)
+    expect(describeWindow(window)).toBe("처음 – 2026.12.02 18:30 (KST)")
     expect(describeWindow(window)).not.toContain("적용 시각 기준")
   })
 
@@ -172,7 +170,7 @@ describe("describeWindow", () => {
       NOW
     )
     expect(describeWindow(window)).toContain(
-      `${formatTimestamp("2026-12-05T10:06:00.000Z")} (적용 시각 기준)`
+      "– 12.05 19:06 (적용 시각 기준) (KST)"
     )
   })
 })

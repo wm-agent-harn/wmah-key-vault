@@ -42,10 +42,7 @@ export function LastRead({ readAt }: { readAt: number }) {
   const [shownAt] = React.useState(() => Date.now())
   if (readAt === 0) return null
   return (
-    <span
-      className="text-sm text-muted-foreground tabular-nums"
-      data-testid="last-read"
-    >
+    <span className="text-sm text-muted-foreground" data-testid="last-read">
       마지막 읽음{" "}
       <time dateTime={new Date(readAt).toISOString()}>
         {formatReadStamp(readAt, shownAt)}

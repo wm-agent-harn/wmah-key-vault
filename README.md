@@ -665,9 +665,10 @@ overview and the inventory — one `list` plus one `inspect` per path each — a
 time each is opened in a session (opening the ⌘K / Ctrl+K path search reads the inventory
 too, if it is not read yet), then only when *새로고침* is pressed or after a write,
 activation or switch-off made in the UI. Until then they can lag a change another operator or
-the CLI made, and both screens say so. A secret's page — one `inspect` — is read every time it
-is opened, so a switch or rollback is decided on current versions. There is no focus refetch,
-polling or retry. Charts read PostgreSQL only (`GET /vault-admin/api/audit/buckets` and the
+the CLI made; each shows when it was read (*마지막 읽음*) beside *새로고침*. A secret's page —
+one `inspect` — is read every time it is opened, so a switch or rollback is decided on current
+versions. There is no focus refetch, polling or retry.
+Charts read PostgreSQL only (`GET /vault-admin/api/audit/buckets` and the
 audit search), together with their screen's own read — no extra vault reads. The inventory's
 *7일 활동* column does the same through `GET /vault-admin/api/audit/path-series`, which counts
 each path's reads and changes in PostgreSQL. Choosing another period for the overview's chart

@@ -11,6 +11,7 @@ import {
   uniquePath,
   uniqueValue,
 } from "./fixtures.ts"
+import { CUSTOM_SINCE_LABEL, CUSTOM_UNTIL_LABEL } from "./kst.ts"
 import { AUDIT_STATEMENT_TIMEOUT_MS } from "./lane.ts"
 import { expectPageFits, HEIGHT, WIDTHS } from "./viewport.ts"
 
@@ -103,7 +104,7 @@ test.describe("screen states", () => {
     await signIn(page, lane.keyedUrl, "alice", "#/audit")
     await page.getByRole("button", { name: "직접 지정", exact: true }).click()
     // A five-digit year: the browser takes it, no instant here has it (audit.spec.ts).
-    for (const field of ["since", "until"])
+    for (const field of [CUSTOM_SINCE_LABEL, CUSTOM_UNTIL_LABEL])
       await page.getByLabel(field).fill("20261-01-01T00:00")
     await page.getByRole("button", { name: "기간 적용" }).click()
     await expect(
@@ -121,7 +122,7 @@ test.describe("screen states", () => {
     await signIn(page, lane.keyedUrl, "alice", "#/overview")
     await page.locator('tr[data-ledger="denied"]').getByRole("link").click()
     // The linked window, to the second, in the two inputs, and its action as a chip.
-    await expect(page.getByLabel("since")).toBeVisible()
+    await expect(page.getByLabel(CUSTOM_SINCE_LABEL)).toBeVisible()
     await expect(page.getByTestId("audit-chip")).toBeVisible()
     await expect(page.getByTestId("audit-row-count")).toBeVisible()
     await expect(page.getByTestId("histogram-total")).toBeVisible()

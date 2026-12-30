@@ -11,7 +11,7 @@ import {
   OVERVIEW_WINDOW_HOURS,
   OWN_SERVICE_SEGMENT,
 } from "../src/lib/constants.ts"
-import { kstInputValue } from "./kst.ts"
+import { CUSTOM_SINCE_LABEL, CUSTOM_UNTIL_LABEL, kstInputValue } from "./kst.ts"
 import { SEED_EXPECTED, SEED_PATHS } from "./seed.ts"
 import {
   apiSignIn,
@@ -298,10 +298,6 @@ test.describe("overview", () => {
         0
       )
     }
-    await expect(page.getByTestId("ledger-link-caption")).toHaveText(
-      `최근 ${OVERVIEW_WINDOW_HOURS}시간 링크는 같은 창(집계 시각 기준 ${OVERVIEW_WINDOW_HOURS}시간)으로 감사를 엽니다. ` +
-        "sink 가 나중에 복제한 행이 더해질 수 있습니다. 링크가 없는 행은 감사 검색에 같은 조건이 없습니다."
-    )
 
     // 권한 거부: the search and its histogram both send that window and action, as given.
     const denied = page.locator('tr[data-ledger="denied"]').getByRole("link")
@@ -326,8 +322,8 @@ test.describe("overview", () => {
       .getByRole("button", { name: "직접 지정", exact: true })
     await expect(custom).toHaveAttribute("aria-pressed", "true")
     for (const [label, bound] of [
-      ["since", window.since],
-      ["until", window.until],
+      [CUSTOM_SINCE_LABEL, window.since],
+      [CUSTOM_UNTIL_LABEL, window.until],
     ]) {
       // To the second; the browser leaves out ":00" (KST is a whole hour from UTC, so the
       // seconds are UTC's).

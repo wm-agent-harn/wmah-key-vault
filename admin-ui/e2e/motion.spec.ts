@@ -909,9 +909,7 @@ test.describe("motion", () => {
           .or(page.getByTestId("version-history-empty"))
       ).toBeVisible()
       await expect(
-        page
-          .getByTestId("secret-recent-audit")
-          .or(page.getByText("기록이 없습니다."))
+        page.getByTestId("secret-recent-audit").or(page.getByText("기록 없음"))
       ).toBeVisible()
       await transitionsSettled(page)
       // Fades and any late shift have run their course.
@@ -1001,6 +999,100 @@ test.describe("motion", () => {
     await reread
     await landed()
     expect((await entryLog(page)).fades, "a cached re-entry").toEqual([])
+  })
+
+  test("a pressed button shrinks to 0.96, and stays its size under reduced motion", async ({
+    page,
+    lane,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    // 표로 보기 reads nothing from the vault: pressing it only opens the chart's table.
+    const button = page
+      .getByTestId("activity-chart")
+      .getByRole("button", { name: "표로 보기" })
+    await expect(button).toBeVisible()
+    const box = (await button.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    // The button's scale once its transitions are over, each axis as a number.
+    const settledScale = async () => {
+      await expect
+        .poll(() =>
+          button.evaluate((element) =>
+            element
+              .getAnimations()
+              .every((animation) => animation.playState !== "running")
+          )
+        )
+        .toBe(true)
+      return button.evaluate((element) => getComputedStyle(element).scale)
+    }
+    const axes = (scale: string) =>
+      scale === "none" ? [1] : scale.split(" ").map(Number)
+
+    await page.mouse.down()
+    expect(new Set(axes(await settledScale())), "pressed").toEqual(
+      new Set([0.96])
+    )
+    await page.mouse.up()
+
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.mouse.down()
+    expect(
+      new Set(axes(await settledScale())),
+      "pressed under reduced motion"
+    ).toEqual(new Set([1]))
+    await page.mouse.up()
+  })
+
+  test("the overview's chart held while another period reads fades its line, its area and its dots alike, in the chart's colour", async ({
+    page,
+    lane,
+  }) => {
+    // Reduced motion: each mark's opacity is read at rest, not part-way through a fade.
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await signIn(page, lane.keyedUrl, "alice", "#/overview")
+    const chart = page.getByTestId("activity-chart")
+    await expect(chart.locator('[data-segment="reads-end"]')).toBeVisible()
+    const held = await holdReads(
+      page,
+      (url) => url.pathname === AUDIT_BUCKETS_PATH
+    )
+    await page
+      .getByRole("group", { name: "기간" })
+      .getByRole("button", { name: "24시간", exact: true })
+      .click()
+    await expect(page.getByTestId("activity-stale")).toHaveText(
+      STALE_STATUS_TEXT
+    )
+    const looks = await chart.evaluate((root) => {
+      const style = (selector: string) =>
+        getComputedStyle(root.querySelector(selector)!)
+      return {
+        fade: Number(
+          getComputedStyle(document.documentElement)
+            .getPropertyValue("--motion-stale-mark-opacity")
+            .trim()
+        ),
+        dot: style('[data-segment="reads-end"]').backgroundColor,
+        dotOpacity: Number(style('[data-segment="reads-end"]').opacity),
+        line: style('[data-line="reads"]').stroke,
+        area: style('[data-area="reads"]').fill,
+        plotOpacity: Number(style('[data-plot="reads"]').opacity),
+      }
+    })
+    // A fade at all, so equal opacities below are not 1 = 1.
+    expect(looks.fade).toBeLessThan(1)
+    expect([looks.line, looks.area], "the line and the area").toEqual([
+      looks.dot,
+      looks.dot,
+    ])
+    expect([looks.plotOpacity, looks.dotOpacity], "their opacity").toEqual([
+      looks.fade,
+      looks.fade,
+    ])
+    await held.release()
+    await expect(chart).not.toHaveAttribute("aria-busy")
   })
 
   test("under reduced motion a route change runs no animation or transition", async ({

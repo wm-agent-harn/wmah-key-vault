@@ -117,7 +117,7 @@ export function CustomPeriodForm({ period }: { period: Period }) {
     >
       <Field className="w-auto">
         <FieldLabel htmlFor="period-since">
-          since (이후, {DISPLAY_TIME_ZONE_LABEL})
+          시작 ({DISPLAY_TIME_ZONE_LABEL})
         </FieldLabel>
         <Input
           id="period-since"
@@ -137,7 +137,7 @@ export function CustomPeriodForm({ period }: { period: Period }) {
       </Field>
       <Field className="w-auto">
         <FieldLabel htmlFor="period-until">
-          until (이전, {DISPLAY_TIME_ZONE_LABEL})
+          끝 ({DISPLAY_TIME_ZONE_LABEL}, 미포함)
         </FieldLabel>
         <Input
           id="period-until"
