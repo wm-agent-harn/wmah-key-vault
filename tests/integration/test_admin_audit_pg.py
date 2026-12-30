@@ -72,6 +72,7 @@ from wm_runtime_vault.admin.config import (  # noqa: E402
     PG_STATEMENT_TIMEOUT_MAX_MS,
     RECENT_EVENTS_LIMIT,
 )
+from wm_runtime_vault.bootstrap import RUNNER_PROVENANCE_TO_PRINCIPAL_ENV  # noqa: E402
 
 POSTGRES_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_POSTGRES_IMAGE", "postgres:17")
 FLYWAY_IMAGE = os.environ.get("WM_RUNTIME_VAULT_TEST_FLYWAY_IMAGE", "flyway/flyway:11")
@@ -273,6 +274,8 @@ SEARCH_FILTER_CASES = [
     ({"action": "read_access", "actor": "alice"}, ["5-0", "3-0"]),
     ({"since": (NOW - timedelta(minutes=65)).isoformat()}, ["8-0", "7-0", "6-0"]),
     ({"until": (NOW - timedelta(minutes=65)).isoformat()}, ["5-0", "4-0", "3-0", "2-0", "1-0", "9-0"]),
+    # The runners' routine reads set aside (kv#135): 6-0 and 9-0 go; 7-0, refused, stays.
+    ({"hide_runner_reads": "1"}, ["8-0", "7-0", "5-0", "4-0", "3-0", "2-0", "1-0"]),
 ]
 
 
@@ -768,6 +771,135 @@ def test_audit_buckets_refuse_bad_requests(
         assert response.headers["cache-control"] == "no-store", case
     assert BUCKET_ROUTES[route](one_bar) == 1
     assert BUCKET_ROUTES[route](most) == AUDIT_BUCKETS_MAX
+
+
+# --- runners' routine reads set aside (kv#135) ---------------------------------------------
+
+# Written out here, not imported: the test pins which provenances count as a runner's.
+RUNNER_PROVENANCES = ("gateway_bootstrap", "batch_bootstrap")
+HIDE_AT = NOW + timedelta(hours=2)  # newer than every other row, so no other window sees them
+HIDE_PATH = "test/hide/RUNNER_READS"
+# (id, event type, provenance, operation), a second apart, the first the newest.
+HIDE_KINDS = [
+    ("hide-batch-read", "read_access", "batch_bootstrap", "read"),
+    ("hide-gateway-read", "read_access", "gateway_bootstrap", "read"),
+    ("keep-runner-refused", "permission_denied", "gateway_bootstrap", "read"),
+    ("keep-cli-read", "read_access", None, "read"),
+    ("keep-runner-no-operation", "read_access", "batch_bootstrap", None),
+    ("keep-runner-list", "read_access", "batch_bootstrap", "list"),
+    ("keep-admin-read", "read_access", ADMIN_PROVENANCE, "read"),
+]
+HIDE_ROWS = [
+    (
+        entry, action, HIDE_AT - timedelta(seconds=index), HIDE_PATH, "v1", provenance,
+        operation, None, None, "denied" if action == "permission_denied" else "ok",
+        False, True, None,
+    )
+    for index, (entry, action, provenance, operation) in enumerate(HIDE_KINDS)
+]
+# A runner read on another path in the same minutes: the count must keep the path filter.
+HIDE_OTHER_PATH_ROW = (
+    "other-path-batch-read", "read_access", HIDE_AT, "test/hide/OTHER", "v1", "batch_bootstrap",
+    "read", None, None, "ok", False, True, None,
+)
+
+
+def test_the_runner_read_switch_takes_only_0_or_1_and_keeps_sign_in(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hour = {"since": (NOW - timedelta(hours=1)).isoformat(), "until": NOW.isoformat()}
+    routes = {f"{API_PREFIX}/audit": {}, BUCKETS: {**hour, "bucket_seconds": 300}}
+    refused = "yes-please"
+    with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+        anonymous = AdminClient(base_url)
+        client = AdminClient(base_url).signed_in()
+        for route, params in routes.items():
+            for value in ("1", refused):
+                response = anonymous.get(route, params={**params, "hide_runner_reads": value})
+                refusal = (response.status_code, response.json()["error"])
+                assert refusal == (401, "unauthenticated"), (route, value)
+            for value in ("0", "1"):
+                response = client.get(route, params={**params, "hide_runner_reads": value})
+                assert response.status_code == 200, (route, value, response.text)
+            for value in ("true", "2", "", refused):
+                response = client.get(route, params={**params, "hide_runner_reads": value})
+                refusal = (response.status_code, response.json()["error"])
+                assert refusal == (422, "invalid_request"), (route, value)
+                assert response.headers["cache-control"] == "no-store", (route, value)
+                # The fixed message only: what was sent is not handed back.
+                assert refused not in response.text, route
+
+
+def test_the_runner_read_switch_keeps_refusals_cli_reads_and_rows_without_an_operation(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = {
+        "since": (HIDE_AT - timedelta(minutes=5)).isoformat(),
+        "until": (HIDE_AT + timedelta(minutes=5)).isoformat(),
+    }
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        try:
+            _insert(connection, [*HIDE_ROWS, HIDE_OTHER_PATH_ROW])
+            with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+                client = AdminClient(base_url).signed_in()
+                shown = _walk(client, limit=2, path=HIDE_PATH, hide_runner_reads="1")
+                every = _walk(client, limit=2, path=HIDE_PATH, hide_runner_reads="0")
+                bars = _buckets(
+                    client, path=HIDE_PATH, **window, bucket_seconds=60, hide_runner_reads="1"
+                )
+        finally:
+            _delete_rows(connection, [*HIDE_ROWS, HIDE_OTHER_PATH_ROW])
+    kept = [entry for entry, *_ in HIDE_KINDS if entry.startswith("keep-")]
+    # A NULL provenance (the CLI) or a NULL operation must not make a row vanish.
+    assert [item["stream_entry_id"] for item in shown] == kept
+    assert [item["stream_entry_id"] for item in every] == [entry for entry, *_ in HIDE_KINDS]
+    assert sum(bucket["events"] for bucket in bars["buckets"]) == len(kept)
+    assert bars["hidden_runner_reads"] == len(HIDE_KINDS) - len(kept) == 2
+
+
+def test_the_hidden_runner_read_count_is_what_postgresql_counts(
+    audit_db: dict[str, Any], real_redis_urls: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The pin above is the app's list: a new runner provenance must be decided here too.
+    assert tuple(RUNNER_PROVENANCE_TO_PRINCIPAL_ENV) == RUNNER_PROVENANCES
+    filters: list[tuple[dict[str, str], str, tuple[Any, ...]]] = [
+        ({}, "", ()),
+        ({"path": DATA}, " and secret_path = %s", (DATA,)),
+    ]
+    with psycopg.connect(audit_db["dsn"], autocommit=True) as connection:
+        with _app_client(audit_db, real_redis_urls, monkeypatch) as base_url:
+            client = AdminClient(base_url).signed_in()
+            # Off by default: the search and the buckets the overview and the UI read today.
+            assert _walk(client, limit=AUDIT_PAGE_MAX_LIMIT) == _walk(
+                client, limit=AUDIT_PAGE_MAX_LIMIT, hide_runner_reads="0"
+            )
+            for back, ahead, step in BUCKET_WINDOWS:
+                since, until = NOW - back, NOW + ahead
+                window = {"since": since.isoformat(), "until": until.isoformat()}
+                for params, extra_sql, extra_args in filters:
+                    counted = connection.execute(
+                        "select count(*) from vault_audit.audit_events"
+                        " where event_type = 'read_access' and operation = 'read'"
+                        " and provenance = any(%s) and occurred_at >= %s and occurred_at < %s"
+                        + extra_sql,
+                        (list(RUNNER_PROVENANCES), since, until, *extra_args),
+                    ).fetchone()[0]
+                    case = (params, step)
+                    assert counted > 0, case  # a 0 = 0 would prove nothing
+                    asked = {**params, **window, "bucket_seconds": step}
+                    default = _buckets(client, **asked)
+                    off = _buckets(client, **asked, hide_runner_reads="0")
+                    on = _buckets(client, **asked, hide_runner_reads="1")
+                    assert "hidden_runner_reads" not in default and default == off, case
+                    assert on["hidden_runner_reads"] == counted, case
+                    shown, every = (
+                        sum(bucket["events"] for bucket in body["buckets"]) for body in (on, off)
+                    )
+                    assert shown + counted == every, case
+                    listed = _walk(
+                        client, limit=AUDIT_PAGE_MAX_LIMIT, **params, **window, hide_runner_reads="1"
+                    )
+                    assert len(listed) == shown, case
 
 
 DST_PATH = "test/dst/STRIDE"

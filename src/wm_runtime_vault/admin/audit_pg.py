@@ -16,7 +16,7 @@ import binascii
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -35,6 +35,7 @@ from wm_runtime_vault.admin.config import (
     PROVENANCE_TOP_LIMIT,
     RECENT_EVENTS_LIMIT,
 )
+from wm_runtime_vault.bootstrap import RUNNER_PROVENANCE_TO_PRINCIPAL_ENV
 
 _AUDIT_COLUMNS = (
     "stream_entry_id",
@@ -62,6 +63,21 @@ _AUDIT_COLUMNS = (
 # env and service come from the path an event names, or from the prefix a list asked
 # for. An unscoped list has neither and matches no env/service filter.
 _SCOPE = "coalesce(secret_path, prefix)"
+
+# A runner's routine read: a value read granted to wm-secret-run under one of its
+# provenances (kv#135). Only these can be set aside, and only on request — a refused runner
+# read, a CLI read (provenance NULL) and an event without an operation all stay. The hide
+# clause is `is not true` because a NULL provenance or operation makes this NULL, and
+# `not (...)` would drop such a row; the count of what was hidden is `is true`, the exact
+# complement, so hidden plus listed is everything the other conditions match.
+_RUNNER_READ = (
+    "(event_type = 'read_access' and operation = 'read'"
+    " and provenance = any(%(runner_provenances)s))"
+)
+_RUNNER_PROVENANCES = list(RUNNER_PROVENANCE_TO_PRINCIPAL_ENV)
+_HIDDEN_RUNNER_READS_SQL = (
+    "select count(*)::int as hidden from vault_audit.audit_events where {where}"
+)
 
 
 @dataclass(frozen=True)
@@ -109,6 +125,7 @@ class AuditFilters:
     since: datetime | None = None
     until: datetime | None = None
     cursor: AuditCursor | None = None
+    hide_runner_reads: bool = False
 
 
 @dataclass(frozen=True)
@@ -126,6 +143,7 @@ class AuditBucketsQuery:
     action: str | None = None
     operation: str | None = None
     result: str | None = None
+    hide_runner_reads: bool = False
 
 
 def _condition_clauses(
@@ -153,6 +171,9 @@ def _condition_clauses(
     if filters.until is not None:
         clauses.append("occurred_at < %(until)s")
         params["until"] = filters.until
+    if filters.hide_runner_reads:
+        clauses.append(f"{_RUNNER_READ} is not true")
+        params["runner_provenances"] = _RUNNER_PROVENANCES
     return clauses, params
 
 
@@ -211,16 +232,29 @@ class AuditReader:
         params["bucket_seconds"] = query.bucket_seconds
         params["admin_provenance"] = ADMIN_PROVENANCE
         statement = _AUDIT_BUCKETS_SQL.format(where=" and ".join(clauses))
+        hidden = None
         async with self.read_only_connection() as connection:
             rows = await (await connection.execute(statement, params)).fetchall()
             latest = await (await connection.execute(_LATEST_EVENT_SQL)).fetchone()
-        return {
+            if query.hide_runner_reads:
+                # Over the whole window, under the same conditions but the one that hides;
+                # params already carry every value these clauses bind.
+                shown, _ = _condition_clauses(replace(query, hide_runner_reads=False))
+                where = " and ".join([*shown, f"{_RUNNER_READ} is true"])
+                statement = _HIDDEN_RUNNER_READS_SQL.format(where=where)
+                counted = await (await connection.execute(statement, params)).fetchone()
+                hidden = counted["hidden"]
+        body = {
             "since": query.since,
             "until": query.until,
             "bucket_seconds": query.bucket_seconds,
             "buckets": [dict(row) for row in rows],
             "latest_event_at": latest["latest_event_at"] if latest else None,
         }
+        # Only when asked: the default answer stays the one the overview and the UI read.
+        if hidden is not None:
+            body["hidden_runner_reads"] = hidden
+        return body
 
     async def path_series(
         self, *, since: datetime, until: datetime, bucket_seconds: int
