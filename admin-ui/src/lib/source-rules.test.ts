@@ -254,16 +254,44 @@ const SCREEN_ATTRIBUTES = new Set([
   "placeholder",
   "alt",
   "aria-description",
+  "aria-valuetext",
+  "aria-roledescription",
+  "label",
 ])
 const HANGUL_SYLLABLE = /[\uAC00-\uD7A3]/
+// What stands in a joined text for an operand that is not a string.
+const OPERAND = "${…}"
+
+/** A template, or a `+` chain of strings and other operands, as one text; null when it is
+ * neither. */
+function joinedText(node: ts.Node): string | null {
+  if (ts.isTemplateExpression(node))
+    return (
+      node.head.text +
+      node.templateSpans.map((span) => OPERAND + span.literal.text).join("")
+    )
+  if (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    const operand = (side: ts.Expression) =>
+      ts.isStringLiteralLike(side) ? side.text : (joinedText(side) ?? OPERAND)
+    return operand(node.left) + operand(node.right)
+  }
+  return null
+}
 
 /**
  * The text a source puts on screen, from its syntax tree: every JSX text, every string in
- * the value of a SCREEN_ATTRIBUTES attribute, and every other string or template part that
- * holds a Hangul syllable (every screen text of this app has one; codes, data-kpi values
- * and `credentials: "same-origin"` have none). Comments are not in the tree. Known limit: a
- * string without Hangul outside those attributes (`label: "path"`), or a constant shown
- * through `title={T}`, is not seen; none of them holds an IMPLEMENTATION_WORDS word now.
+ * the value of a SCREEN_ATTRIBUTES attribute, and every other string, template or `+` chain
+ * that holds a Hangul syllable (every screen text of this app has one; codes, data-kpi
+ * values and `credentials: "same-origin"` have none). A template and a `+` chain are judged
+ * whole, so a word in a part without Hangul is seen: the template `Redis ${n}건`, the chain
+ * `"Redis " + "오류"`. Comments are not in the tree. Known limit: a string without Hangul
+ * outside those attributes (`label: "path"`), a constant shown through `title={T}`, a text
+ * whose Hangul is only inside a substitution or a bracketed or conditional operand (that
+ * operand stands as one `${…}`), and a part without Hangul joined by `+=` or `.join` (each
+ * part is judged alone) are not seen; none of them holds an IMPLEMENTATION_WORDS word now.
  */
 function screenTexts(file: string, text: string): string[] {
   const source = ts.createSourceFile(
@@ -275,11 +303,14 @@ function screenTexts(file: string, text: string): string[] {
   )
   const found: string[] = []
   function visit(node: ts.Node, inScreenAttribute: boolean) {
+    const joined = joinedText(node)
     if (ts.isJsxText(node)) {
       found.push(node.text)
     } else if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node)) {
       if (inScreenAttribute || HANGUL_SYLLABLE.test(node.text))
         found.push(node.text)
+    } else if (joined !== null) {
+      if (inScreenAttribute || HANGUL_SYLLABLE.test(joined)) found.push(joined)
     }
     const screen =
       inScreenAttribute ||

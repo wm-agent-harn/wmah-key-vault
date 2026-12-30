@@ -306,6 +306,32 @@ export async function signIn(
   await expect(page.getByTestId("signed-in-user")).toHaveText(user)
 }
 
+/**
+ * Holds every request `matches` until released; each then goes on to the real backend, as
+ * auth.spec.ts holds a read. Nothing is answered for them.
+ */
+export async function holdReads(page: Page, matches: (url: URL) => boolean) {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const onward: Promise<void>[] = []
+  await page.route(matches, (route) => {
+    const next = held.then(() => route.continue())
+    onward.push(next)
+    return next
+  })
+  return {
+    held: () => onward.length,
+    async release() {
+      release()
+      // Every held read on its way before the route goes: an unroute would answer them.
+      await Promise.all(onward)
+      await page.unroute(matches)
+    },
+  }
+}
+
 /** Opens the inventory group holding `path`, unless it is open, and waits until its rows
  * have finished opening. */
 export async function expandGroupOf(page: Page, path: string) {
