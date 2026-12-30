@@ -5,6 +5,7 @@ import {
   ACCESS_RETENTION_DAYS,
   ADMIN_PROVENANCE,
   AUDIT_BUCKETS_PATH,
+  AUDIT_PAGE_SIZE,
   AUDIT_PATH,
   AUDIT_PRESETS,
   DISPLAY_TIME_ZONE_LABEL,
@@ -20,6 +21,7 @@ import {
   expandAllGroups,
   expandGroupOf,
   expect,
+  holdReads,
   pathIn,
   pgExec,
   pgRows,
@@ -47,6 +49,15 @@ const MS_PER_HOUR = 3_600_000
 const MS_PER_DAY = 24 * MS_PER_HOUR
 const SECONDS_PER_HOUR = 3600
 const MIN_SEGMENT_CONTRAST = 3
+// Chromium lays boxes out in 1/64 px and centres a mark in its slot by halving the room
+// left over in that unit, so a centred mark's centre is the slot's to half of one.
+const HALF_LAYOUT_UNIT_PX = 1 / 128
+// A runner's routine read, as the runbook (§5) and the backend's 자동 읽기 숨김 define it: a
+// value read granted under a runner's provenance. A refused one is not one. Written out on
+// purpose, not imported: the runners are bootstrap.RUNNER_PROVENANCE_TO_PRINCIPAL_ENV's keys.
+const RUNNER_READ =
+  "(event_type = 'read_access' and operation = 'read' " +
+  "and provenance in ('gateway_bootstrap', 'batch_bootstrap'))"
 
 function isBuckets(request: Request): boolean {
   return new URL(request.url()).pathname === AUDIT_BUCKETS_PATH
@@ -77,6 +88,18 @@ async function rowIds(page: Page): Promise<string[]> {
     .evaluateAll((rows) =>
       rows.map((row) => row.getAttribute("data-entry-id") ?? "")
     )
+}
+
+/** The events the histogram's bars count, summed from each bar's name. */
+async function barsTotal(page: Page): Promise<number> {
+  const names = await page
+    .locator("[data-bucket-start]")
+    .evaluateAll((bars) =>
+      bars.map((bar) => bar.getAttribute("aria-label") ?? "")
+    )
+  return names
+    .map((name) => /성공 (\d+)건, 실패 (\d+)건/.exec(name))
+    .reduce((sum, counts) => sum + Number(counts?.[1]) + Number(counts?.[2]), 0)
 }
 
 /** WCAG relative luminance of a computed `rgb(…)` colour. */
@@ -154,6 +177,30 @@ test.describe("audit histogram", () => {
           ),
         band
       ).toEqual(buckets)
+    }
+    // ... and each mark is drawn under its own bar: their centres line up.
+    const offsets = await page.locator("[data-mark]").evaluateAll((marks) =>
+      marks.map((mark) => {
+        const bar = document.querySelector(
+          `[data-bucket-start="${mark.getAttribute("data-bucket")}"]`
+        )
+        const centre = (box: DOMRect) => box.left + box.width / 2
+        return {
+          mark: `${mark.getAttribute("data-mark")} ${mark.getAttribute("data-bucket")}`,
+          offset:
+            bar === null
+              ? null
+              : Math.abs(
+                  centre(mark.getBoundingClientRect()) -
+                    centre(bar.getBoundingClientRect())
+                ),
+        }
+      })
+    )
+    expect(offsets.length).toBeGreaterThan(0)
+    for (const { mark, offset } of offsets) {
+      expect(offset, mark).not.toBeNull()
+      expect(offset, mark).toBeLessThanOrEqual(HALF_LAYOUT_UNIT_PX)
     }
     // Each bar's name gives its bucket's change count, as PostgreSQL counts it.
     const changes = new Map(
@@ -322,6 +369,158 @@ test.describe("audit histogram", () => {
           (request) => new URL(request.url).pathname === AUDIT_BUCKETS_PATH
         )
     ).toEqual([])
+  })
+
+  test("자동 읽기 숨김 is off when the screen opens; on, it sets the runners' value reads aside from the table and the bars alike, and says how many", async ({
+    page,
+    lane,
+  }) => {
+    const opened = page.waitForRequest(isSearch)
+    const firstCounted = page.waitForRequest(isBuckets)
+    await signIn(page, lane.keyedUrl, "alice", "#/audit")
+    const toggle = page.getByRole("switch", { name: "자동 읽기 숨김" })
+    const total = page.getByTestId("histogram-total")
+    const note = page.getByTestId("audit-runner-reads")
+    const runnerRows = page.locator('tr[data-entry-id^="p-"]')
+    const hides = (request: Request) =>
+      new URL(request.url()).searchParams.get("hide_runner_reads")
+    const inWindow = (window: { since: string; until: string }) =>
+      `occurred_at >= '${window.since}' and occurred_at < '${window.until}'`
+    /** PostgreSQL's events and failures in a window, under a condition. */
+    const counted = (
+      window: { since: string; until: string },
+      where: string
+    ) => {
+      const [events, failed] = pgRows(
+        "select count(*), count(*) filter (where event_type in ('permission_denied', 'decrypt_failure')) " +
+          `from vault_audit.audit_events where ${inWindow(window)} and ${where}`
+      )[0]
+        .split("|")
+        .map(Number)
+      return { events, failed }
+    }
+    const totalText = ({
+      events,
+      failed,
+    }: {
+      events: number
+      failed: number
+    }) => `합계 ${events}건 · 성공 ${events - failed}건 · 실패 ${failed}건`
+
+    // Off when the screen opens: nothing is sent for it, and every event is counted, the runners'
+    // reads (the seed's pager rows) among them.
+    await expect(toggle).not.toBeChecked()
+    for (const request of [await opened, await firstCounted])
+      expect(hides(request)).toBeNull()
+    await expect(total).toHaveText(
+      totalText(counted(bounds(await firstCounted), "true"))
+    )
+    await expect(runnerRows).not.toHaveCount(0)
+    await expect(note).toHaveCount(0)
+
+    // On: the search and its buckets leave the runner reads out, and keep the refused one.
+    const searched = page.waitForRequest(isSearch)
+    const recounted = page.waitForRequest(isBuckets)
+    await toggle.click()
+    await expect(toggle).toBeChecked()
+    await searched
+    const window = bounds(await recounted)
+    const shown = counted(window, `${RUNNER_READ} is not true`)
+    const [hidden] = pgRows(
+      `select count(*) from vault_audit.audit_events where ${inWindow(window)} and ${RUNNER_READ}`
+    ).map(Number)
+    expect(hidden).toBeGreaterThan(0)
+    // One page holds them all, so the table's rows are all of them.
+    expect(shown.events).toBeLessThanOrEqual(AUDIT_PAGE_SIZE)
+    const ids = pgRows(
+      `select stream_entry_id from vault_audit.audit_events where ${inWindow(window)} ` +
+        `and ${RUNNER_READ} is not true order by occurred_at desc, stream_entry_id desc`
+    )
+    expect(ids).toContain("s-denied-1")
+    await expect(page.getByTestId("audit-row-count")).toHaveText(
+      String(shown.events)
+    )
+    expect(await rowIds(page)).toEqual(ids)
+    await expect.poll(() => barsTotal(page), "the bars' sum").toBe(shown.events)
+    await expect(total).toHaveText(
+      `${totalText(shown)} · 자동 읽기 ${hidden}건 숨김`
+    )
+    await expect(note).toHaveText(`자동 읽기 ${hidden}건 숨김`)
+    await expect(page.getByTestId("audit-applied")).not.toContainText(
+      "조건 없음"
+    )
+
+    // Another period while its counts are on the way: the line names no count, as the one
+    // it had was the last search's.
+    const held = await holdReads(
+      page,
+      (url) => url.pathname === AUDIT_BUCKETS_PATH
+    )
+    const weekly = page.waitForRequest(isBuckets)
+    await page
+      .getByRole("group", { name: "기간" })
+      .getByRole("button", { name: presetOf("7d").label, exact: true })
+      .click()
+    const week = bounds(await weekly)
+    expect(hides(await weekly)).toBe("1")
+    await expect(note).toHaveText("자동 읽기 숨김 켬")
+    await held.release()
+    const [hiddenInWeek] = pgRows(
+      `select count(*) from vault_audit.audit_events where ${inWindow(week)} and ${RUNNER_READ}`
+    ).map(Number)
+    await expect(note).toHaveText(`자동 읽기 ${hiddenInWeek}건 숨김`)
+
+    // 직접 지정 without a start reads no buckets: the line says there is no count, and gives
+    // none from before.
+    const unbounded = page.waitForRequest(isSearch)
+    await page
+      .getByRole("group", { name: "기간" })
+      .getByRole("button", { name: "직접 지정" })
+      .click()
+    await page.getByRole("button", { name: "기간 적용" }).click()
+    const open = await unbounded
+    expect(bounds(open).since).toBe("")
+    expect(hides(open)).toBe("1")
+    await expect(page.getByTestId("histogram-hidden")).toBeVisible()
+    await expect(note).toHaveText(
+      "자동 읽기 숨김 켬 · 건수 없음 (분포를 읽지 않음)"
+    )
+
+    // Off again, over 24시간: every event is back.
+    const daily = page.waitForRequest(isBuckets)
+    await page
+      .getByRole("group", { name: "기간" })
+      .getByRole("button", { name: presetOf("24h").label, exact: true })
+      .click()
+    expect(hides(await daily)).toBe("1")
+    const unhidden = page.waitForRequest(
+      (request) => isBuckets(request) && hides(request) === null
+    )
+    await toggle.click()
+    await expect(toggle).not.toBeChecked()
+    await expect(total).toHaveText(
+      totalText(counted(bounds(await unhidden), "true"))
+    )
+    await expect(runnerRows).not.toHaveCount(0)
+    await expect(note).toHaveCount(0)
+
+    // 「초기화」 turns it off with the rest. Both reads of turning it on are in first, so the
+    // next search is the reset's.
+    const on = Promise.all(
+      [isSearch, isBuckets].map((kind) =>
+        page.waitForRequest(
+          (request) => kind(request) && hides(request) === "1"
+        )
+      )
+    )
+    await toggle.click()
+    await expect(toggle).toBeChecked()
+    await on
+    const cleared = page.waitForRequest(isSearch)
+    await page.getByRole("button", { name: "초기화" }).click()
+    await expect(toggle).not.toBeChecked()
+    expect(hides(await cleared)).toBeNull()
+    await expect(note).toHaveCount(0)
   })
 
   for (const colorScheme of ["light", "dark"] as const) {

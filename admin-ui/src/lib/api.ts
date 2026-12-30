@@ -319,6 +319,8 @@ export type AuditFilters = {
   // Instants with an explicit offset (lib/audit-range.ts resolves them); "" = no bound.
   since: string
   until: string
+  // 자동 읽기 숨김: runners' routine value reads set aside, as the backend defines them.
+  hideRunnerReads: boolean
 }
 
 export const EMPTY_AUDIT_FILTERS: AuditFilters = {
@@ -331,6 +333,7 @@ export const EMPTY_AUDIT_FILTERS: AuditFilters = {
   result: "",
   since: "",
   until: "",
+  hideRunnerReads: false,
 }
 
 // A datetime-local value: `2026-12-03T09:14`, seconds optional.
@@ -398,6 +401,8 @@ function conditionParams(filters: AuditFilters): URLSearchParams {
   }
   if (filters.since) params.set("since", isoInstant(filters.since))
   if (filters.until) params.set("until", isoInstant(filters.until))
+  // Off sends nothing: the backend's default, so every other screen's request is unchanged.
+  if (filters.hideRunnerReads) params.set("hide_runner_reads", "1")
   return params
 }
 

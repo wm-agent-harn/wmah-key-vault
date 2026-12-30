@@ -3,11 +3,12 @@ import {
   hashKey,
   keepPreviousData,
   useInfiniteQuery,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
 
 import { AuditFilterBar } from "@/components/audit-filters"
-import { AuditHistogram } from "@/components/audit-histogram"
+import { AuditHistogram, type ReadBuckets } from "@/components/audit-histogram"
 import { AuditTable } from "@/components/audit-table"
 import { ErrorAlert } from "@/components/error-alert"
 import { PageHeader, RefreshButton } from "@/components/page-header"
@@ -64,9 +65,15 @@ function exactWindow(bounds: Bounds): AuditWindow {
 function AppliedBar({
   appliedWindow,
   conditions,
+  bucketsRead,
+  hiddenRunnerReads,
 }: {
   appliedWindow: AuditWindow
   conditions: AuditFilters
+  // Whether the histogram reads this window at all: the hidden count comes with it alone.
+  bucketsRead: boolean
+  // This search's own count; undefined until it lands, or when it is not read.
+  hiddenRunnerReads: number | undefined
 }) {
   const chips = appliedConditions(conditions)
   return (
@@ -80,11 +87,22 @@ function AppliedBar({
         적용 중 · {rangeLabel(appliedWindow.range)}
       </span>
       <span>{describeWindow(appliedWindow)}</span>
-      <span>
-        {chips.length === 0
-          ? "조건 없음"
-          : chips.map((chip) => `${chip.field} = ${chip.value}`).join(" · ")}
-      </span>
+      {(chips.length > 0 || !conditions.hideRunnerReads) && (
+        <span>
+          {chips.length === 0
+            ? "조건 없음"
+            : chips.map((chip) => `${chip.field} = ${chip.value}`).join(" · ")}
+        </span>
+      )}
+      {conditions.hideRunnerReads && (
+        <span data-testid="audit-runner-reads">
+          {hiddenRunnerReads !== undefined
+            ? `자동 읽기 ${hiddenRunnerReads}건 숨김`
+            : bucketsRead
+              ? "자동 읽기 숨김 켬"
+              : "자동 읽기 숨김 켬 · 건수 없음 (분포를 읽지 않음)"}
+        </span>
+      )}
     </div>
   )
 }
@@ -117,7 +135,8 @@ export function AuditView({ link }: { link?: AuditLink }) {
   const searchKey = hashKey(queryKeys.audit(filters))
   // The histogram counts the same search over the same window; null = not drawn, not read.
   const step = histogramBucketSeconds(appliedWindow, limits)
-  const bucketsKey = hashKey(queryKeys.auditBuckets(filters, step ?? 0))
+  const bucketsQueryKey = queryKeys.auditBuckets(filters, step ?? 0)
+  const bucketsKey = hashKey(bucketsQueryKey)
   const search = useInfiniteQuery({
     queryKey: queryKeys.audit(filters),
     queryFn: async ({ pageParam, queryKey }): Promise<ReadPage> => {
@@ -138,6 +157,23 @@ export function AuditView({ link }: { link?: AuditLink }) {
     // readAt, so 마지막 읽음 stays the time those results were read.
     placeholderData: keepPreviousData,
   })
+  const counts = useQuery({
+    queryKey: bucketsQueryKey,
+    queryFn: async (): Promise<ReadBuckets> => ({
+      ...(await api.auditBuckets(filters, step ?? 0)),
+      readAt: Date.now(),
+    }),
+    enabled: step !== null,
+    // As the table's search does: the last counts drawn stay, marked, until the new ones
+    // land.
+    placeholderData: keepPreviousData,
+  })
+  // The runner reads this search's own counts left out: none while another search's stand
+  // in, and none when the counts are not read at all.
+  const hiddenRunnerReads =
+    step !== null && counts.isSuccess && !counts.isPlaceholderData
+      ? counts.data.hidden_runner_reads
+      : undefined
   const stale = search.isPlaceholderData
   const staleId = React.useId()
   const enter = useEnterAfterLoad(search.isPending)
@@ -158,7 +194,7 @@ export function AuditView({ link }: { link?: AuditLink }) {
     }
     const nextBucketsKey = queryKeys.auditBuckets(nextFilters, nextStep ?? 0)
     if (nextStep !== null && hashKey(nextBucketsKey) === bucketsKey) {
-      // The histogram reads its own query; the same window is re-read in place.
+      // The counts are their own query; the same window is re-read in place.
       void queryClient.refetchQueries({ queryKey: nextBucketsKey, exact: true })
     }
   }
@@ -194,8 +230,13 @@ export function AuditView({ link }: { link?: AuditLink }) {
           />
         </CardContent>
       </Card>
-      <AppliedBar appliedWindow={appliedWindow} conditions={conditions} />
-      <AuditHistogram filters={filters} step={step} onNarrow={narrow} />
+      <AppliedBar
+        appliedWindow={appliedWindow}
+        conditions={conditions}
+        bucketsRead={step !== null}
+        hiddenRunnerReads={hiddenRunnerReads}
+      />
+      <AuditHistogram query={counts} step={step} onNarrow={narrow} />
       {search.isPending && <Skeleton className="h-48 w-full" />}
       {search.isError && <ErrorAlert error={search.error} />}
       {/* The live status is always in the page, so a change to it is announced, and outside

@@ -17,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
 import { EMPTY_AUDIT_FILTERS, type AuditFilters } from "@/lib/api"
 import {
   appliedConditions,
@@ -114,9 +115,10 @@ function ChoiceSelect({
 }
 
 /**
- * The window (presets or 직접 지정) and the conditions (chips, edited through "필터 추가").
- * Nothing here searches by itself: every change goes through `onApply`, which resolves the
- * window at that moment.
+ * The window (presets or 직접 지정) and the conditions (chips, edited through "필터 추가";
+ * 자동 읽기 숨김, a switch applied as it is turned, as a period button is). Nothing here
+ * searches by itself: every change goes through `onApply`, which resolves the window at
+ * that moment.
  */
 export function AuditFilterBar({
   appliedWindow,
@@ -148,6 +150,11 @@ export function AuditFilterBar({
   function removeCondition(field: ConditionField) {
     setDraft((previous) => ({ ...previous, [field]: "" }))
     onApply(appliedWindow.range, { ...conditions, [field]: "" })
+  }
+
+  function hideRunnerReads(checked: boolean) {
+    setDraft((previous) => ({ ...previous, hideRunnerReads: checked }))
+    onApply(appliedWindow.range, { ...conditions, hideRunnerReads: checked })
   }
 
   function reset() {
@@ -196,6 +203,16 @@ export function AuditFilterBar({
             </Button>
           </span>
         ))}
+        <div className="flex items-center gap-2">
+          <Switch
+            id="audit-hide-runner-reads"
+            checked={conditions.hideRunnerReads}
+            onCheckedChange={hideRunnerReads}
+          />
+          <FieldLabel htmlFor="audit-hide-runner-reads">
+            자동 읽기 숨김
+          </FieldLabel>
+        </div>
         <Button size="sm" variant="ghost" onClick={reset}>
           초기화
         </Button>
