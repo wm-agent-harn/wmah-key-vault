@@ -464,6 +464,20 @@ http://localhost:18443/vault-admin/api/audit?path=<env>/<service>/<NAME>&operati
 http://localhost:18443/vault-admin/api/audit?service=wmah-vault-admin
 ```
 
+러너의 정기 읽기를 빼고 보려면 `/audit` 와 `/audit/buckets` 에 `hide_runner_reads=1` 을 붙인다(#135). 기본은
+`0` 이고, 그 밖의 값은 요청 검증에서 422 로 거절된다(오류 이름 `invalid_request`, 보낸 값은 돌려주지 않는다).
+빠지는 행은 `event_type=read_access`·`operation=read` 이면서 provenance 가 러너(`gateway_bootstrap`/
+`batch_bootstrap`, `bootstrap.py` `RUNNER_PROVENANCE_TO_PRINCIPAL_ENV`)인 것뿐이다. 거부된 러너 읽기
+(`permission_denied`), CLI `get`(provenance NULL), operation 이 없는 행은 남는다. 켜면 `/audit/buckets` 응답에
+창 전체에서 뺀 건수 `hidden_runner_reads` 가 붙는다(다른 조건은 같다). 값을 읽은 러너가 정상인지 비정상인지는 이
+조건으로 가를 수 없다. provenance 와 그것을 확인하는 principal 값은 모두 실행하는 프로세스의 env 에서 온다. 그래서
+마스터 키와 Redis 자격을 가진 호스트의 프로세스라면 어느 것이든 러너로 기록될 수 있고, 켠 동안에는 그런 값 읽기가
+모두 안 보인다. 침해를 살필 때는 끄고 본다.
+
+```
+http://localhost:18443/vault-admin/api/audit?hide_runner_reads=1&since=2026-12-01T00:00:00Z
+```
+
 ### 무엇을 보나
 
 감사 화면은 처음 열 때 **최근 24시간**을 적용한다. 기간은 「1시간」·「24시간」·「7일」·「직접 지정」 중에서 고른다.

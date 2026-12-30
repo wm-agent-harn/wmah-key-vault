@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
@@ -756,6 +756,7 @@ def create_app(
         until: datetime | None = None,
         cursor: str | None = None,
         limit: int = Query(AUDIT_PAGE_DEFAULT_LIMIT, ge=1, le=AUDIT_PAGE_MAX_LIMIT),
+        hide_runner_reads: Literal["0", "1"] = "0",
     ) -> dict[str, Any]:
         for name, moment in (("since", since), ("until", until)):
             if moment is not None and moment.tzinfo is None:
@@ -783,6 +784,7 @@ def create_app(
                 since=since,
                 until=until,
                 cursor=position,
+                hide_runner_reads=hide_runner_reads == "1",
             )
         )
 
@@ -799,6 +801,7 @@ def create_app(
         since: datetime = Query(),
         until: datetime = Query(),
         bucket_seconds: int = Query(ge=AUDIT_BUCKET_MIN_SECONDS),
+        hide_runner_reads: Literal["0", "1"] = "0",
     ) -> dict[str, Any]:
         # PostgreSQL only, like the search: counting the projection never reads the vault.
         _require_offsets(since, until)
@@ -821,6 +824,7 @@ def create_app(
                 action=action,
                 operation=operation,
                 result=result,
+                hide_runner_reads=hide_runner_reads == "1",
             )
         )
 
