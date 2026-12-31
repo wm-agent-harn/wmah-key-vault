@@ -215,6 +215,10 @@ describe("formatSpan", () => {
     expect(
       formatSpan("2026-12-30T15:00:00.000Z", "2027-01-01T15:00:00.000Z")
     ).toBe("2026.12.31 00:00 – 2027.01.02 00:00")
+    // Across a year in KST alone: the end is KST's 1 January, still 31 December in UTC.
+    expect(
+      formatSpan("2026-12-30T15:00:00.000Z", "2026-12-31T15:00:00.000Z")
+    ).toBe("2026.12.31 00:00 – 2027.01.01 00:00")
     // One bound with seconds: that bound alone shows them, whichever it is.
     expect(
       formatSpan("2026-12-04T10:00:07.000Z", "2026-12-05T10:00:00.000Z")

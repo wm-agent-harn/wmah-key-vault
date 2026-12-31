@@ -16,6 +16,7 @@ import {
   apiWrite,
   expandGroupOf,
   expect,
+  holdReads,
   pathIn,
   pgExec,
   settle,
@@ -282,32 +283,6 @@ async function sampleHeld(page: Page, phase: string) {
   await expect
     .poll(async () => (await stillLog(page)).samples[phase] ?? 0)
     .toBeGreaterThanOrEqual(from + HELD_FRAMES)
-}
-
-/**
- * Holds every request `matches` until released; each then goes on to the real backend, as
- * auth.spec.ts holds a read. Nothing is answered for them.
- */
-async function holdReads(page: Page, matches: (url: URL) => boolean) {
-  let release!: () => void
-  const held = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const onward: Promise<void>[] = []
-  await page.route(matches, (route) => {
-    const next = held.then(() => route.continue())
-    onward.push(next)
-    return next
-  })
-  return {
-    held: () => onward.length,
-    async release() {
-      release()
-      // Every held read on its way before the route goes: an unroute would answer them.
-      await Promise.all(onward)
-      await page.unroute(matches)
-    },
-  }
 }
 
 /** Opens the active version's reveal and shows its value. */
@@ -1045,55 +1020,58 @@ test.describe("motion", () => {
     await page.mouse.up()
   })
 
-  test("the overview's chart held while another period reads fades its line, its area and its dots alike, in the chart's colour", async ({
-    page,
-    lane,
-  }) => {
-    // Reduced motion: each mark's opacity is read at rest, not part-way through a fade.
-    await page.emulateMedia({ reducedMotion: "reduce" })
-    await signIn(page, lane.keyedUrl, "alice", "#/overview")
-    const chart = page.getByTestId("activity-chart")
-    await expect(chart.locator('[data-segment="reads-end"]')).toBeVisible()
-    const held = await holdReads(
+  // In both schemes: each has its own chart colour, and the faded marks must keep it.
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`the overview's chart held while another period reads fades its line, its area and its dots alike, in the chart's colour (${colorScheme})`, async ({
       page,
-      (url) => url.pathname === AUDIT_BUCKETS_PATH
-    )
-    await page
-      .getByRole("group", { name: "기간" })
-      .getByRole("button", { name: "24시간", exact: true })
-      .click()
-    await expect(page.getByTestId("activity-stale")).toHaveText(
-      STALE_STATUS_TEXT
-    )
-    const looks = await chart.evaluate((root) => {
-      const style = (selector: string) =>
-        getComputedStyle(root.querySelector(selector)!)
-      return {
-        fade: Number(
-          getComputedStyle(document.documentElement)
-            .getPropertyValue("--motion-stale-mark-opacity")
-            .trim()
-        ),
-        dot: style('[data-segment="reads-end"]').backgroundColor,
-        dotOpacity: Number(style('[data-segment="reads-end"]').opacity),
-        line: style('[data-line="reads"]').stroke,
-        area: style('[data-area="reads"]').fill,
-        plotOpacity: Number(style('[data-plot="reads"]').opacity),
-      }
+      lane,
+    }) => {
+      // Reduced motion: each mark's opacity is read at rest, not part-way through a fade.
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" })
+      await signIn(page, lane.keyedUrl, "alice", "#/overview")
+      const chart = page.getByTestId("activity-chart")
+      await expect(chart.locator('[data-segment="reads-end"]')).toBeVisible()
+      const held = await holdReads(
+        page,
+        (url) => url.pathname === AUDIT_BUCKETS_PATH
+      )
+      await page
+        .getByRole("group", { name: "기간" })
+        .getByRole("button", { name: "24시간", exact: true })
+        .click()
+      await expect(page.getByTestId("activity-stale")).toHaveText(
+        STALE_STATUS_TEXT
+      )
+      const looks = await chart.evaluate((root) => {
+        const style = (selector: string) =>
+          getComputedStyle(root.querySelector(selector)!)
+        return {
+          fade: Number(
+            getComputedStyle(document.documentElement)
+              .getPropertyValue("--motion-stale-mark-opacity")
+              .trim()
+          ),
+          dot: style('[data-segment="reads-end"]').backgroundColor,
+          dotOpacity: Number(style('[data-segment="reads-end"]').opacity),
+          line: style('[data-line="reads"]').stroke,
+          area: style('[data-area="reads"]').fill,
+          plotOpacity: Number(style('[data-plot="reads"]').opacity),
+        }
+      })
+      // A fade at all, so equal opacities below are not 1 = 1.
+      expect(looks.fade).toBeLessThan(1)
+      expect([looks.line, looks.area], "the line and the area").toEqual([
+        looks.dot,
+        looks.dot,
+      ])
+      expect([looks.plotOpacity, looks.dotOpacity], "their opacity").toEqual([
+        looks.fade,
+        looks.fade,
+      ])
+      await held.release()
+      await expect(chart).not.toHaveAttribute("aria-busy")
     })
-    // A fade at all, so equal opacities below are not 1 = 1.
-    expect(looks.fade).toBeLessThan(1)
-    expect([looks.line, looks.area], "the line and the area").toEqual([
-      looks.dot,
-      looks.dot,
-    ])
-    expect([looks.plotOpacity, looks.dotOpacity], "their opacity").toEqual([
-      looks.fade,
-      looks.fade,
-    ])
-    await held.release()
-    await expect(chart).not.toHaveAttribute("aria-busy")
-  })
+  }
 
   test("under reduced motion a route change runs no animation or transition", async ({
     page,

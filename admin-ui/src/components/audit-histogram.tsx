@@ -1,5 +1,5 @@
 import * as React from "react"
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import type { UseQueryResult } from "@tanstack/react-query"
 import { ChartColumnIcon, TableIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
@@ -20,7 +20,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { AuditFilters } from "@/lib/api"
 import type { AuditBucket, AuditBuckets } from "@/lib/api-types"
 import { bucketBounds, retentionBoundary, type Bounds } from "@/lib/audit-range"
 import {
@@ -31,8 +30,7 @@ import {
 } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
 import { useEnterAfterLoad } from "@/lib/motion"
-import { queryKeys } from "@/lib/query"
-import { useApi, useSession } from "@/session"
+import { useSession } from "@/session"
 
 // A failure (permission_denied or decrypt_failure, the overview's 거부·실패 signals) is the
 // one red on the chart, and never red alone: it is hatched and named in the legend.
@@ -50,7 +48,7 @@ const STALE = { [STALE_ATTR]: "" }
 
 // The counts with the time they were read: a placeholder's dataUpdatedAt is 0, and the
 // retention line of counts on show is measured from their own read.
-type ReadBuckets = AuditBuckets & { readAt: number }
+export type ReadBuckets = AuditBuckets & { readAt: number }
 
 const SECONDS_PER = { 일: 86400, 시간: 3600, 분: 60 } as const
 
@@ -335,6 +333,8 @@ function Chart({
         <p data-testid="histogram-total" className="text-sm">
           합계 <span className="font-semibold">{events}</span>건 · 성공{" "}
           {events - failed}건 · 실패 {failed}건
+          {data.hidden_runner_reads !== undefined &&
+            ` · 자동 읽기 ${data.hidden_runner_reads}건 숨김`}
         </p>
       )}
       <Bars
@@ -382,33 +382,22 @@ function Chart({
 
 /**
  * The audit histogram: the table's own search counted per bucket — same conditions, same window — above
- * it. PostgreSQL only, read with the table and re-read on the same 새로고침 (the audit
- * screen refetches this query's key). A bar narrows the search to its `[start, end)`.
+ * it. PostgreSQL only, read by the audit screen with the table and re-read on the same
+ * 새로고침 (views/audit.tsx owns the query, as its 적용 중 line names the count of runner
+ * reads it left out). A bar narrows the search to its `[start, end)`.
  */
 export function AuditHistogram({
-  filters,
+  query,
   step,
   onNarrow,
 }: {
-  // The table's own filters, window included.
-  filters: AuditFilters
+  // The counts of the table's own filters, window included.
+  query: UseQueryResult<ReadBuckets>
   // null: not drawn, and nothing read (histogramBucketSeconds).
   step: number | null
   onNarrow: (bounds: Bounds) => void
 }) {
-  const api = useApi()
   const limits = useSession().audit_limits
-  const query = useQuery({
-    queryKey: queryKeys.auditBuckets(filters, step ?? 0),
-    queryFn: async (): Promise<ReadBuckets> => ({
-      ...(await api.auditBuckets(filters, step ?? 0)),
-      readAt: Date.now(),
-    }),
-    enabled: step !== null,
-    // As the table's search does (views/audit.tsx): the last counts drawn stay, marked,
-    // until the new ones land.
-    placeholderData: keepPreviousData,
-  })
   const enter = useEnterAfterLoad(query.isPending)
   return (
     <Card size="sm" data-testid="audit-histogram">

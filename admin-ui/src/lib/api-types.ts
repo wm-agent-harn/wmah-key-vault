@@ -123,6 +123,9 @@ export type AuditBuckets = {
   buckets: AuditBucket[]
   // The newest event in the projection, whatever the filters (null: none at all).
   latest_event_at: string | null
+  // Only when the request set hide_runner_reads=1: the runner reads it left out, over the
+  // whole window, under the same other conditions.
+  hidden_runner_reads?: number
 }
 
 // GET /audit/path-series: per path, the reads (`read_access` with operation `read`) and the

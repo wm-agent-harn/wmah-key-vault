@@ -323,6 +323,25 @@ describe("auditBucketsParams", () => {
       ).toThrow(RangeError)
     }
   })
+
+  it("sends 자동 읽기 숨김 as hide_runner_reads=1 with the search and its buckets alike, and nothing when it is off", () => {
+    const page = { limit: 50, cursor: null }
+    const on = { ...EMPTY_AUDIT_FILTERS, ...window, hideRunnerReads: true }
+    for (const params of [
+      auditSearchParams(on, page),
+      auditBucketsParams(on, 3600),
+    ]) {
+      expect(params.getAll("hide_runner_reads")).toEqual(["1"])
+    }
+    const off = { ...EMPTY_AUDIT_FILTERS, ...window }
+    expect(off.hideRunnerReads).toBe(false)
+    for (const params of [
+      auditSearchParams(off, page),
+      auditBucketsParams(off, 3600),
+    ]) {
+      expect(params.has("hide_runner_reads")).toBe(false)
+    }
+  })
 })
 
 describe("auditPathSeriesParams", () => {
